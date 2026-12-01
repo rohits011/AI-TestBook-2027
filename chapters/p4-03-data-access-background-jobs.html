@@ -21,35 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph WEB["FastAPI pod"]
-    REQ["POST /documents"] --> SES["AsyncSession unit of work ❶"]
-    SES --> POOL["Engine and pool per process ❸"]
+flowchart TB
+  accDescr: Two stacked bands. In the FastAPI pod, POST /documents opens an AsyncSession unit of work, and the engine and pool, one per process, write the document row plus an outbox row in one transaction, while Alembic upgrade head manages the schema. The outbox relay then publishes to the Celery broker, the extract worker enqueues the next stage task, and the embed worker writes vectors to pgvector and the document.ingested event to Kafka for the Spring Boot consumers.
+  subgraph WEB["FastAPI pod and PostgreSQL"]
+    direction LR
+    REQ["POST /documents"] --> SES["Async unit of work ❶"] --> POOL["Pool per process ❸"] -->|"atomic"| ROW[("Document and outbox rows ❷")]
+    MIG["Alembic upgrade head ❻"] -->|"schema"| ROW
   end
-  subgraph PG["PostgreSQL"]
-    ROW[("Document row plus outbox row ❷")]
-    MIG["Alembic upgrade head ❻"]
-  end
-  subgraph PIPE["Celery pipeline"]
-    REL["Outbox relay"] --> BR[("Broker")]
-    BR --> EX["Worker: extract ❹"]
-    EX -->|"next stage task"| BR
+  subgraph PIPE["Celery pipeline to results"]
+    direction LR
+    REL["Outbox relay"] --> BR[("Broker")] --> EX["Worker: extract ❹"]
+    EX -->|"next stage"| BR
     BR --> EM["Worker: embed"]
+    EM --> VDB[("pgvector")]
+    EM --> K[("Kafka: document.ingested ❺")] --> SB["Spring consumers"]
   end
-  subgraph OUT["Results and the Spring estate"]
-    VDB[("pgvector")]
-    K[("Kafka: document.ingested ❺")] --> SB["Spring Boot consumers"]
-  end
-  POOL -->|"one transaction"| ROW
-  MIG -->|"schema"| ROW
-  ROW --> REL
-  EM --> VDB
-  EM --> K
-  class REQ client
+  WEB -->|"outbox rows"| PIPE
+  class REQ,SB client
   class SES,POOL,REL,EX,EM service
   class ROW,VDB data
   class BR,K,MIG infra
-  class SB client
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e

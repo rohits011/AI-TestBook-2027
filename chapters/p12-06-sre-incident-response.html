@@ -21,25 +21,25 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accDescr: Four stacked bands. Measure: critical user journeys define SLIs at edge-gateway and an SLO with an error budget. Detect: a multi-window burn-rate alert pages on-call with a runbook. Respond: declare the incident and its severity, assign the incident commander, ops lead, comms and scribe roles, mitigate first by rolling back, and resolve once SLIs are stable. Learn: a blameless postmortem produces tracked action items that make releases safer through canary analysis.
   subgraph MEASURE["Measure"]
-    direction TB
+    direction LR
     UJ["Critical user journeys"] --> SLI["SLI at edge-gateway ❶"] --> SLO["SLO and error budget ❷"]
   end
   subgraph DETECT["Detect"]
-    direction TB
+    direction LR
     BR["Multi-window burn-rate alert ❸"] --> PG["Page on-call, open runbook"]
   end
   subgraph RESPOND["Respond"]
-    direction TB
-    DEC["Declare incident and severity ❹"] --> ROLES["IC, ops lead, comms, scribe"] --> MIT["Mitigate first: roll back ❺"] --> RES["Resolved: SLIs stable"]
+    direction LR
+    DEC["Declare, set severity ❹"] --> ROLES["IC, ops, comms, scribe"] --> MIT["Mitigate: roll back ❺"] --> RES["Resolved: SLIs stable"]
   end
   subgraph LEARN["Learn"]
-    direction TB
+    direction LR
     PM["Blameless postmortem ❻"] --> AI["Tracked action items"] --> REL["Safer releases: canary analysis"]
   end
   MEASURE --> DETECT --> RESPOND --> LEARN
-  MEASURE <-.-|"action items feed back"| LEARN
   class UJ client
   class SLI,SLO data
   class BR,PG infra

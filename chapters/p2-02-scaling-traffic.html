@@ -22,32 +22,21 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart TB
-  C["Clients"]
-  subgraph EDGE["Edge"]
-    DNS["DNS: global distribution"]
-    L4["L4 balancer: per connection ❶"]
-  end
-  subgraph GWT["Gateway tier"]
-    GW["L7 gateway: per request ❷"]
-    RL[("Redis token bucket ❸")]
+  accDescr: Two stacked bands. Clients resolve through DNS for global distribution, reach the L4 balancer that balances per connection, then the L7 gateway that balances per request and runs an atomic Lua check against the Redis token bucket. In the stateless fleet, a power-of-two-choices balancer sends each request to whichever of two pods has fewer in-flight requests, sessions live in Redis, readiness probes and draining remove unready pods, and the autoscaler adds or removes pods.
+  subgraph EDGE["Edge and gateway tier"]
+    direction LR
+    C["Clients"] --> DNS["DNS"] --> L4["L4: per connection ❶"] --> GW["L7: per request ❷"] -->|"Lua"| RL[("Redis token bucket ❸")]
   end
   subgraph FLEET["Stateless fleet"]
-    LB{"P2C: fewer in-flight? ❹"}
-    P1["Pod A"]
-    P2["Pod B"]
-    SESS[("Sessions in Redis ❺")]
+    direction LR
+    HC["Readiness probes, draining ❻"] -.->|"remove unready"| LB{{"P2C: fewer in-flight? ❹"}}
+    LB --> P1["Pod A"]
+    LB --> P2["Pod B"]
+    P1 --> SESS[("Sessions in Redis ❺")]
+    P2 --> SESS
+    AS["Autoscaler"] -.->|"add or remove"| P2
   end
-  HC["Readiness probes and draining ❻"]
-  AS["Autoscaler"]
-  C --> DNS --> L4 --> GW
-  GW -->|"atomic Lua check"| RL
-  GW --> LB
-  LB --> P1
-  LB --> P2
-  P1 --> SESS
-  P2 --> SESS
-  HC -.->|"remove unready pods"| LB
-  AS -.->|"add or remove pods"| P2
+  EDGE --> FLEET
   class C client
   class DNS,L4,GW,HC,AS infra
   class LB decision

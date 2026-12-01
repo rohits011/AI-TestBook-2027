@@ -22,20 +22,26 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart TB
-  subgraph COM["A · E-commerce flash sale"]
-    WR["Virtual waiting room ❶"] --> GATE["Atomic Redis stock gate"] --> SAGA["Checkout saga ❷"]
+  accDescr: A shared toolkit of state machines, the transactional outbox and idempotent consumers sits above three designs. A, the e-commerce flash sale, runs a virtual waiting room, an atomic Redis stock gate and a checkout saga, which hands off to pay for the order. B, payments, uses a payment intent with an idempotency key, PSP authorization then capture, and a double-entry ledger. C, video streaming, goes from upload through a transcoding DAG and a CDN with origin shield to a player that picks a rendition.
+  FSM["State machines, outbox, idempotency"]
+  subgraph ALL["Three designs"]
+    direction TB
+    subgraph COM["A · E-commerce flash sale"]
+      direction LR
+      WR["Virtual waiting room ❶"] --> GATE["Atomic Redis stock gate"] --> SAGA["Checkout saga ❷"]
+    end
+    subgraph PAY["B · Payments"]
+      direction LR
+      PI["Idempotent payment intent ❸"] --> PSP["PSP authorize, then capture"] --> LED[("Double-entry ledger ❹")]
+    end
+    subgraph VID["C · Video streaming"]
+      direction LR
+      UP["Upload"] --> DAG["Transcoding DAG ❺"] --> CDN["CDN with origin shield ❻"] --> PL["Player picks rendition"]
+    end
+    COM -->|"pay for the order"| PAY
+    PAY ~~~ VID
   end
-  subgraph PAY["B · Payments"]
-    PI["Payment intent, idempotency key ❸"] --> PSP["PSP authorize, then capture"] --> LED[("Double-entry ledger ❹")]
-  end
-  subgraph VID["C · Video streaming"]
-    UP["Upload"] --> DAG["Transcoding DAG ❺"] --> CDN["CDN with origin shield ❻"] --> PL["Player picks rendition"]
-  end
-  FSM["State machines, outbox, idempotent consumers"]
-  SAGA -->|"pay for the order"| PI
-  FSM -.-> SAGA
-  FSM -.-> PI
-  FSM -.-> DAG
+  FSM -.-> ALL
   class WR,PL client
   class GATE,LED data
   class SAGA,PI,DAG,UP service

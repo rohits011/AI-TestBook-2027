@@ -21,36 +21,22 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accDescr: Three stacked bands. Choose: a measured quality gap leads to a private evaluation set, a check of the licence and model card, and the decision between prompting, RAG and fine-tuning, with knowledge or format problems going to prompting and RAG and behaviour or narrow tasks going to QLoRA, an NF4 base plus LoRA adapters, optionally followed by DPO on preference pairs. Serve: the adapter is merged and quantized with AWQ, GPTQ or GGUF, or kept separate, then vLLM serves it with paged KV and multi-LoRA behind an OpenAI-compatible API for the Spring AI service, and the evaluation set is re-run on every change.
   subgraph CHOOSE["Choose"]
-    GAP["Measured quality gap"]
-    EVAL["Private evaluation set ❶"]
-    LIC["Licence and model card ❷"]
-    DEC{"Prompt, RAG or fine-tune? ❸"}
+    direction LR
+    GAP["Measured quality gap"] --> EVAL["Private evaluation set ❶"] --> LIC["Licence and model card ❷"] --> DEC{{"Prompt, RAG or fine-tune? ❸"}}
   end
-  subgraph ADAPT["Adapt"]
+  subgraph ADAPT["Adapt: cheapest fix first"]
+    direction LR
     PR["Prompting and RAG"]
-    QL["QLoRA: NF4 base plus LoRA ❹"]
-    DPO["DPO on preference pairs"]
+    QL["QLoRA: NF4 base plus LoRA ❹"] -.->|"optional"| DPO["DPO on preference pairs"]
   end
   subgraph SERVE["Serve"]
-    QZ["Quantize: AWQ, GPTQ, GGUF ❺"]
-    VL["vLLM: paged KV, multi-LoRA ❻"]
-    APP["Spring AI service"]
+    direction LR
+    QZ["Quantize: AWQ, GPTQ, GGUF ❺"] --> VL["vLLM: paged KV, multi-LoRA ❻"] -->|"OpenAI API"| APP["Spring AI service"]
   end
-  GAP --> EVAL
-  EVAL --> LIC
-  LIC --> DEC
-  DEC -->|"knowledge or format"| PR
-  DEC -->|"behaviour or narrow task"| QL
-  QL -.->|"optional"| DPO
-  QL -->|"merge adapter"| QZ
-  DPO --> QZ
-  QL -->|"keep adapter separate"| VL
-  QZ --> VL
-  PR --> APP
-  VL -->|"OpenAI-compatible API"| APP
-  APP -.->|"re-run on every change"| EVAL
+  CHOOSE --> ADAPT --> SERVE
   class GAP,EVAL client
   class LIC risk
   class DEC decision

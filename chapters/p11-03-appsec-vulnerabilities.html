@@ -21,30 +21,24 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  U["Untrusted request ❶"]
-  subgraph EDGE["Edge: volume, shape, identity"]
-    RL["Gateway rate limits ❷"]
+flowchart TB
+  accDescr: Two stacked bands. An untrusted request passes gateway rate limits, DTO validation and binding, and authorization at the object, property and function levels, while SAST and DAST in CI catch regressions. It then reaches the interpreters where data must never become code: SQL with parameter binding, the browser with output encoding and CSP, a URL fetcher with SSRF checks, a deserializer with a class allow-list, and the file system with a normalised path.
+  subgraph SVC["Edge, then service"]
+    direction LR
+    U["Untrusted input ❶"] --> RL["Gateway rate limits ❷"] --> VAL["Validate, bind DTOs"] --> AZ["Three-level authorization ❸"]
+    CI["SAST, DAST in CI catch regressions"] -.-> VAL
   end
-  subgraph SVC["Service: decisions on server-held facts"]
-    VAL["Validate and bind DTOs"]
-    AZ["Object, property, function authorization ❸"]
+  subgraph SINKS["Interpreters: code ≠ data"]
+    direction TB
+    SQL["SQL: bind parameters ❹"]
+    BR["Browser: encode, CSP ❺"]
+    URL["URL fetch: SSRF checks ❻"]
+    DES["Deserializer allow-list"]
+    FS["Normalised file path"]
   end
-  subgraph SINKS["Interpreters: keep code and data apart"]
-    SQL["SQL: parameter binding ❹"]
-    BR["Browser: encoding and CSP ❺"]
-    URL["URL fetcher: SSRF checks ❻"]
-    DES["Deserializer: class allow-list"]
-    FS["File system: normalised path"]
-  end
-  CI["SAST and DAST in CI"]
-  U --> RL --> VAL --> AZ
-  AZ --> SQL
-  AZ --> BR
-  AZ --> URL
-  AZ --> DES
-  AZ --> FS
-  CI -.->|"catches regressions"| VAL
+  SQL ~~~ DES
+  BR ~~~ FS
+  SVC --> SINKS
   class U risk
   class RL,CI infra
   class VAL,AZ service

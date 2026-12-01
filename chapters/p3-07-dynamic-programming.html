@@ -22,19 +22,27 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart TB
-  P["Problem with choices"] --> Q{"Optimal substructure and overlapping subproblems? ❶"}
-  Q -->|"no: independent parts"| DC["Divide and conquer"]
-  Q -->|"no: exchange argument"| GR["Greedy"]
-  Q -->|"yes"| S1
-  subgraph METHOD["The five-step design method"]
-    S1["Define the state ❷"] --> S2["Transition: last decision ❸"] --> S3["Base cases"] --> S4["Evaluation order ❹"] --> S5["Answer and reconstruction ❻"]
+  accDescr: Three stacked bands. A problem with choices is tested for optimal substructure and overlapping subproblems: if the parts are independent, use divide and conquer, if an exchange argument holds, use greedy, otherwise it is a DP. The five-step design method then defines the state, writes the transition from the last decision, sets the base cases, fixes the evaluation order, and gives the answer with reconstruction. Evaluation runs top-down with memoised recursion or bottom-up with a table filled by loops, which can keep only the dependency window.
+  subgraph REC["Recognise a DP"]
+    direction LR
+    P["Problem with choices"] --> Q{{"Optimal substructure, overlapping subproblems? ❶"}}
+    Q -->|"no"| ALT["Divide and conquer, or greedy"]
   end
-  S4 --> TD["Top-down: memoised recursion"]
-  S4 --> BU["Bottom-up: table filled by loops"]
-  BU --> SP["Keep only the dependency window ❺"]
+  subgraph METHOD["Five-step method: steps 1–4"]
+    direction LR
+    S1["Define the state ❷"] --> S2["Transition: last decision ❸"] --> S3["Base cases"] --> S4["Evaluation order ❹"]
+  end
+  subgraph EVAL["Evaluate once, then step 5"]
+    direction LR
+    TD["Top-down: memoised recursion"] --> S5["Answer and reconstruction ❻"]
+    BU["Bottom-up: table by loops"] --> S5
+    BU --> SP["Keep dependency window ❺"]
+  end
+  REC -->|"yes"| METHOD
+  METHOD --> EVAL
   class P client
   class Q decision
-  class DC,GR infra
+  class ALT infra
   class S1,S2,S3,S4,S5 service
   class TD,BU,SP data
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e

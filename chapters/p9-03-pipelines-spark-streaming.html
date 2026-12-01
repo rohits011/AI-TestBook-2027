@@ -21,33 +21,25 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph SRC["Operational source"]
-    DB[("Postgres tables and outbox")]
-  end
+flowchart TB
+  accDescr: Postgres tables and the outbox are captured from the WAL by Debezium log-based CDC into Kafka, a replayable log. A sink connector lands raw changes in bronze, where a batch job is planned by Catalyst into stages separated by shuffles, while micro-batches feed event-time windows with a watermark. Both write idempotently, or through an exactly-once sink, into silver and gold tables via MERGE, and a backfill by logical date reruns one slice.
   subgraph CAP["Capture and transport"]
-    DBZ["Debezium log-based CDC ❶"]
-    K[("Kafka: replayable log ❷")]
+    direction LR
+    DB[("Postgres and outbox")] -->|"WAL"| DBZ["Debezium log-based CDC ❶"] --> K[("Kafka: replayable log ❷")]
   end
-  subgraph PROC["Process"]
-    CAT["Catalyst plan to stages ❸"]
-    SH["Shuffle at stage boundaries"]
+  subgraph PROC["Land and process"]
+    direction LR
+    BR[("Bronze: raw changes")] -->|"batch job"| CAT["Catalyst plan to stages ❸"] --> SH["Shuffle between stages"]
     WM["Event-time windows, watermark ❹"]
   end
   subgraph LAKE["Lakehouse tables"]
-    BR[("Bronze: raw changes")]
+    direction LR
     SV[("Silver and gold via MERGE ❺")]
   end
   BF["Backfill by logical date ❻"]
-  DB -->|"WAL"| DBZ
-  DBZ --> K
-  K -->|"sink connector"| BR
-  K -->|"micro-batches"| WM
-  BR -->|"batch job"| CAT
-  CAT --> SH
-  SH -->|"idempotent write"| SV
-  WM -->|"exactly-once sink"| SV
-  BF -.->|"rerun one slice"| CAT
+  CAP -->|"sink, micro-batches"| PROC
+  PROC -->|"idempotent writes"| LAKE
+  BF -.->|"rerun one slice"| PROC
   class DB,BR,SV data
   class DBZ,K infra
   class CAT,SH,WM service

@@ -22,40 +22,28 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph BUILD["Change flow: specify, draft, verify"]
-    direction TB
-    SP["Write the spec ❶"]
-    EV["Eval set as specification ❷"]
-    AG["Agent drafts and iterates"]
-    RV["Human review and CI eval gate ❸"]
+flowchart TB
+  accDescr: Three stacked bands. The change flow writes the spec, curates the eval set as the specification, lets the agent draft and iterate, and passes human review and the CI eval gate. After merge and canary, the runtime request redacts input, assembles context, calls the model through the LLM gateway at a per-token price, validates the output, and sends confident low-risk results onward automatically and the rest to a human queue. Telemetry then feeds new failing examples back into the eval set.
+  subgraph BUILD["Change flow"]
+    direction LR
+    SP["Write the spec ❶"] --> EV["Eval set as spec ❷"] --> AG["Agent drafts, iterates"] --> RV["Review and CI eval gate ❸"]
   end
-  subgraph RUN["Runtime: a model-backed request"]
-    direction TB
-    IN["Input handling and redaction"]
-    CX["Context assembly"]
-    GW["LLM gateway"]
-    INF["Inference, priced per token ❹"]
-    VAL["Output validation ❺"]
-    DEC{"Confident and low risk?"}
-    AUTO["Automatic result"]
-    HQ["Human queue"]
+  subgraph RUN["Runtime request"]
+    direction LR
+    CX["Redact, build context"] --> INF["LLM call, per-token price ❹"] --> VAL["Output validation ❺"]
+    VAL -->|"low risk"| AUTO["Automatic result"]
+    VAL -->|"otherwise"| HQ["Human queue"]
   end
   subgraph LEARN["Feedback"]
+    direction LR
     TEL["Telemetry feeds the eval set ❻"]
   end
-  SP --> EV --> AG --> RV
-  IN --> CX --> GW --> INF --> VAL --> DEC
-  DEC -->|"yes"| AUTO
-  DEC -->|"no"| HQ
   BUILD -->|"merge, canary"| RUN
   RUN --> LEARN
-  BUILD <-.-|"new failing examples"| LEARN
   class SP,AG,RV client
   class EV,TEL data
-  class IN,CX,VAL,AUTO,HQ service
-  class GW,INF infra
-  class DEC decision
+  class CX,VAL,AUTO,HQ service
+  class INF infra
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e

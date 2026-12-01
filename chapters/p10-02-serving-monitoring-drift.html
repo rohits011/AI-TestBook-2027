@@ -21,39 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accDescr: Three stacked bands. In the serving path a client request triggers an online feature lookup and model inference. Prediction events flow to monitoring, where an asynchronous prediction log feeds both a matured label join and drift measures (PSI, KS, JS), and either can fire the retraining trigger, which retrains the model behind an offline gate. The new version then moves through progressive rollout: shadow, canary, A/B test or bandit, and full rollout, which serves traffic again.
   subgraph SERVE["Serving path"]
-    RQ["Client request"] --> FS["Online feature lookup"]
-    FS --> M["Model inference ❶"]
+    direction LR
+    RQ["Client request"] --> FS["Online feature lookup"] --> M["Model inference ❶"]
+  end
+  subgraph MON["Monitoring and retraining"]
+    direction LR
+    LOG[("Async prediction log ❸")] --> LBL["Matured label join ❹"] --> TRG{{"Retraining trigger ❻"}}
+    LOG --> DR["Drift: PSI, KS, JS ❺"] --> TRG
+    TRG --> CT["Retrain, offline gate"]
   end
   subgraph ROLL["Progressive rollout"]
-    SH["Shadow"] --> CN["Canary ❷"]
-    CN --> AB["A/B test or bandit"]
-    AB --> FULL["Full rollout"]
+    direction LR
+    SH["Shadow"] --> CN["Canary ❷"] --> AB["A/B test or bandit"] --> FULL["Full rollout serves traffic"]
   end
-  subgraph MON["Monitoring"]
-    LOG[("Async prediction log ❸")]
-    LBL["Matured label join ❹"]
-    DR["Drift: PSI, KS, JS ❺"]
-  end
-  subgraph RT["Retraining"]
-    TRG["Retraining trigger ❻"]
-    CT["Retrain and offline gate"]
-  end
-  M -->|"prediction events"| LOG
-  LOG --> DR
-  LOG --> LBL
-  DR --> TRG
-  LBL --> TRG
-  TRG --> CT
-  CT -->|"new version"| SH
-  FULL -->|"serves traffic"| M
+  SERVE -->|"prediction events"| MON
+  MON -->|"new version"| ROLL
   class RQ client
   class FS,LOG data
-  class M,SH,CN,AB,FULL service
+  class M,SH,CN,AB,FULL,CT service
   class LBL,DR infra
   class TRG decision
-  class CT service
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e

@@ -21,23 +21,32 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  T["Token IDs"] --> E["Embedding table lookup ❶"]
-  subgraph BLK["Pre-norm block, repeated L times"]
-    direction TB
-    N1["RMSNorm"] --> A["Causal multi-head attention ❷"]
-    A --> R1["Add to residual stream ❸"]
-    R1 --> N2["RMSNorm"]
-    N2 --> F["SwiGLU feed-forward"]
-    F --> R2["Add to residual stream"]
+flowchart TB
+  accDescr: Token IDs go through the embedding table lookup into the pre-norm block repeated L times. Its attention sub-layer applies RMSNorm, causal multi-head attention that reuses past keys and values from the KV cache during decode, and an add to the residual stream. Its feed-forward sub-layer applies RMSNorm, the SwiGLU feed-forward network and another add to the residual stream. The decoder ends with the final norm, LM head and softmax, while encoder embedding models mean-pool the outputs into one vector.
+  subgraph IN["Input"]
+    direction LR
+    T["Token IDs"] --> E["Embedding table lookup ❶"]
   end
-  KV[("KV cache ❹")]
-  H["Final norm, LM head, softmax"]
-  P["Mean pooling to one vector ❺"]
-  E --> N1
-  A <-->|"decode reuses past K and V"| KV
-  R2 --> H
-  R2 -.->|"encoder embedding models"| P
+  subgraph ATT["Pre-norm block × L: attention"]
+    direction LR
+    N1["RMSNorm"] --> A["Causal attention ❷"] --> R1["Add to residual ❸"]
+    A <--> KV[("KV cache: reuse past K, V ❹")]
+  end
+  subgraph FFN["Same block: feed-forward"]
+    direction LR
+    N2["RMSNorm"] --> F["SwiGLU feed-forward"] --> R2["Add to residual"]
+  end
+  subgraph DECO["Decoder output"]
+    direction LR
+    H["Final norm, LM head, softmax"]
+  end
+  subgraph ENC["Encoder embedding models"]
+    direction LR
+    P["Mean pooling to one vector ❺"]
+  end
+  IN --> ATT --> FFN
+  FFN --> DECO
+  FFN -.-> ENC
   class T client
   class E,KV data
   class N1,N2,R1,R2 infra

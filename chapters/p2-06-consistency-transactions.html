@@ -21,36 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph EDGE["Client"]
-    C["Retry with Idempotency-Key ❶"]
+flowchart TB
+  accDescr: Three stacked bands. The client retries with an Idempotency-Key, the order service handles POST /orders in one local transaction that writes the order row plus an outbox row, and after commit a polling or Debezium CDC relay publishes the event to a Kafka topic at least once. Downstream, an inbox deduplicates by message id before each saga step runs as a local transaction, and the pivot decides whether retriable steps continue or compensations run in reverse.
+  subgraph ORDER["Client and order service"]
+    direction LR
+    C["Retry with Idempotency-Key ❶"] --> API["POST /orders"] --> TX["One local transaction ❷"] --> DB[("Order plus outbox row")]
   end
-  subgraph ORDER["Order service"]
-    API["POST /orders"] --> TX["One local transaction ❷"]
-    TX --> DB[("Order row plus outbox row")]
-  end
-  subgraph RELAY["Relay"]
-    R["Polling or Debezium CDC ❸"]
-  end
-  subgraph BUS["Broker"]
-    K[("Kafka topic")]
+  subgraph RELAY["Relay and broker"]
+    direction LR
+    R["Polling or Debezium CDC ❸"] -->|"at least once"| K[("Kafka topic")]
   end
   subgraph DOWN["Downstream services"]
-    IN["Inbox dedupe by message id ❹"] --> SG["Saga step: local transaction"]
-    SG --> PV{"Pivot commits? ❺"}
+    direction LR
+    IN["Inbox dedupe by message id ❹"] --> SG["Saga step: local transaction"] --> PV{{"Pivot commits? ❺"}}
     PV -->|"yes"| RT["Retriable steps"]
     PV -->|"no"| CMP["Compensate in reverse"]
   end
-  C --> API
-  DB -->|"after commit"| R
-  R -->|"at least once"| K
-  K --> IN
+  ORDER -->|"after commit"| RELAY
+  RELAY --> DOWN
   class C client
-  class API,TX,IN,SG service
+  class API,TX,IN,SG,RT service
   class DB,K data
   class R infra
   class PV decision
-  class RT service
   class CMP risk
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e

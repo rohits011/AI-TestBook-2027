@@ -21,33 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accDescr: Unsorted input either goes to the sorting band or, when the question is about contiguous ranges, straight to a sliding window that exploits monotone validity. Comparison sorts feed library sorts, and counting and radix sort handle small integer keys, all producing a sorted array. Sorted order is then exploited by binary search for a boundary, which with the same template and monotone feasibility searches the answer space, and by two pointers.
   subgraph IN["Input"]
+    direction LR
     A["Unsorted data"]
   end
   subgraph SORT["Create order"]
-    CMP["Comparison sorts ❶"]
-    DIST["Counting and radix sort ❷"]
-    LIB["Library sorts ❸"]
-    S[("Sorted array")]
+    direction LR
+    CMP["Comparison sorts ❶"] --> LIB["Library sorts ❸"] --> S[("Sorted array")]
+    DIST["Counting and radix sort ❷"] --> S
   end
   subgraph USE["Exploit order"]
-    BS["Binary search a boundary ❹"]
-    ANS["Search the answer space"]
+    direction LR
+    BS["Binary search a boundary ❹"] -->|"monotone feasibility"| ANS["Search the answer space"]
     TP["Two pointers ❺"]
   end
   subgraph WIN["Exploit monotone validity"]
+    direction LR
     SW["Sliding window ❻"]
   end
-  A --> CMP
-  A -->|"small integer keys"| DIST
-  CMP --> LIB
-  LIB --> S
-  DIST --> S
-  S --> BS
-  BS -->|"same template, monotone feasibility"| ANS
-  S --> TP
-  A -->|"contiguous ranges"| SW
+  IN -->|"sort"| SORT
+  SORT --> USE
+  IN -->|"contiguous ranges"| WIN
   class A client
   class CMP,DIST,LIB service
   class S data

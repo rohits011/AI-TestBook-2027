@@ -21,36 +21,23 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph BUILD["Build and package"]
-    SRC["Spring Boot service"] --> IMG["Multi-stage OCI image ❶"]
-    IMG --> REG[("Container registry")]
-    HELM["Helm chart and values ❷"]
+flowchart TB
+  accDescr: Two stacked bands. The Spring Boot service is built into a multi-stage OCI image and pushed to the container registry, while the Helm chart and values are rendered and applied to the API server, which persists to etcd and is watched by the controllers and the scheduler. In the worker node the kubelet, watching the API server, pulls the image and runs the Pod, which must pass its probes before it is added to the Service and EndpointSlice that the Gateway routes to.
+  subgraph BUILD["Build, package, declare"]
+    direction LR
+    SRC["Spring Boot service"] --> IMG["Multi-stage OCI image ❶"] --> REG[("Container registry")]
+    HELM["Helm chart and values ❷"] -->|"render, apply"| API["API server ❸"] --> ETCD[("etcd")]
+    API -->|"watch"| CTRL["Controllers, scheduler reconcile ❹"]
   end
-  subgraph CP["Control plane"]
-    API["API server ❸"] --> ETCD[("etcd")]
-    CTRL["Controllers reconcile ❹"]
-    SCHED["Scheduler"]
+  subgraph NODE["Worker node and traffic"]
+    direction LR
+    KL["kubelet pulls, runs image"] --> POD["Pod passes probes ❺"] -->|"ready"| SVC["Service and EndpointSlice ❻"]
+    GW["Gateway"] -->|"routes"| SVC
   end
-  subgraph NODE["Worker node"]
-    KL["kubelet and container runtime"]
-    POD["Pod passes probes ❺"]
-  end
-  subgraph NET["Traffic"]
-    GW["Gateway"]
-    SVC["Service and EndpointSlice ❻"]
-  end
-  HELM -->|"render and apply"| API
-  API -->|"watch"| CTRL
-  API -->|"watch"| SCHED
-  API -->|"watch"| KL
-  REG -->|"pull image"| KL
-  KL --> POD
-  POD -->|"ready: added to endpoints"| SVC
-  GW -->|"routes"| SVC
+  BUILD -->|"watch"| NODE
   class SRC,HELM client
   class IMG,REG,ETCD data
-  class API,CTRL,SCHED infra
+  class API,CTRL infra
   class KL,POD service
   class GW,SVC client
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e

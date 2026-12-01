@@ -22,26 +22,23 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart TB
+  accDescr: Two stacked bands. A REST producer reaches http.Server, which starts a goroutine per connection, and a middleware chain, while a Spring Boot gRPC client opens a grpc-go stream with flow control, and both converge on one step that validates and binds the tenant. At the bounded queue, if there is room the event is enqueued for N workers that batch events into a pgxpool unnest insert into PostgreSQL events. If it is full, a unary call is shed with 503 or RESOURCE_EXHAUSTED and a stream blocks in Submit.
   subgraph IN["Two transports"]
-    R["REST producer"] --> HS["http.Server: goroutine per connection ❶"] --> MW["Middleware chain ❷"]
-    J["Spring Boot gRPC client"] --> GS["grpc-go stream, flow control ❸"]
+    direction LR
+    R["REST producer"] --> HS["http.Server: goroutine per connection ❶"] --> MW["Middleware chain ❷"] --> V["Validate, bind tenant"]
+    J["Spring Boot gRPC client"] --> GS["grpc-go stream, flow control ❸"] --> V
   end
-  V["Validate and bind tenant"]
-  Q{"Bounded queue full? ❹"}
-  SHED["503 or RESOURCE_EXHAUSTED"]
-  subgraph OUT["Background side"]
-    W["N workers batch events ❺"] --> PG["pgxpool unnest batch insert ❻"] --> DB[("PostgreSQL events")]
+  subgraph CORE["One bounded queue"]
+    direction LR
+    Q{{"Queue full? ❹"}} -->|"no: enqueue"| W["N workers batch events ❺"] --> PG["pgxpool unnest insert ❻"] --> DB[("PostgreSQL events")]
+    Q -->|"yes, unary"| SHED["503 or RESOURCE_EXHAUSTED"]
+    Q -->|"yes, stream"| BLK["Submit blocks the stream"]
   end
-  MW --> V
-  GS --> V
-  V --> Q
-  Q -->|"no: enqueue"| W
-  Q -->|"yes, unary: shed"| SHED
-  Q -.->|"yes, stream: Submit blocks"| GS
+  IN --> CORE
   class R,J client
   class HS,MW,GS,V,W service
   class Q decision
-  class SHED risk
+  class SHED,BLK risk
   class PG,DB data
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e

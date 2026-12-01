@@ -21,32 +21,23 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accDescr: A labelled table of features and a target feeds linear models, which minimise a loss plus a penalty, and the decision tree grown by greedy splits. To fix a single tree, the random forest averages trees to reduce variance and gradient boosting fits gradients to reduce bias, as XGBoost, LightGBM and CatBoost do. Every model is validated on held-out data before it is served in Spring Boot.
   subgraph DATA["Data"]
+    direction LR
     X[("Labelled table: features, target")]
   end
-  subgraph FIT["Fit a function"]
+  subgraph FIT["Fit, then fix the tree"]
+    direction LR
     LIN["Linear models: loss plus penalty ❶"]
-    TREE["Decision tree: greedy splits ❷"]
-  end
-  subgraph ENS["Fix a single tree"]
-    RF["Random forest: averaging ❸"]
-    GB["Gradient boosting: fit gradients ❹"]
-    XGB["XGBoost, LightGBM, CatBoost ❺"]
+    TREE["Decision tree: greedy splits ❷"] -->|"reduce variance"| RF["Random forest: averaging ❸"]
+    TREE -->|"reduce bias"| GB["Gradient boosting: fit gradients ❹"] --> XGB["XGBoost, LightGBM, CatBoost ❺"]
   end
   subgraph PROD["Production"]
-    EVAL["Validate on held-out data"]
-    SRV["Serve in Spring Boot ❻"]
+    direction LR
+    EVAL["Validate on held-out data"] --> SRV["Serve in Spring Boot ❻"]
   end
-  X --> LIN
-  X --> TREE
-  TREE -->|"reduce variance"| RF
-  TREE -->|"reduce bias"| GB
-  GB --> XGB
-  LIN --> EVAL
-  RF --> EVAL
-  XGB --> EVAL
-  EVAL --> SRV
+  DATA --> FIT --> PROD
   class X data
   class LIN client
   class TREE,RF service

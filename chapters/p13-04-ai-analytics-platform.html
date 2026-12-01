@@ -21,26 +21,23 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph EDGE["Java edge"]
-    Q["Question in the browser"] --> API["insight-api: OIDC, entitlements ❶"]
+flowchart TB
+  accDescr: Three stacked bands. A question from the browser reaches insight-api, which checks OIDC identity and entitlements and passes an internal JWT to the LLM planner that emits a MetricQuery, compiled through the semantic layer. The five-layer guard checks the SQL, and the snapshot-keyed cache either answers directly or sends the query to Trino, which executes as the user over Iceberg tables. Facts are computed in code, a checked narrative and chart are produced, and the answer shows the number, the chart and the SQL.
+  subgraph EDGE["Java edge, then planning"]
+    direction LR
+    Q["Question"] --> API["insight-api: OIDC, entitlements ❶"] -->|"internal JWT"| PL["LLM planner ❷"] --> CO["Compile: semantic layer ❸"]
   end
-  subgraph PIPE["ask-service pipeline"]
-    PL["LLM planner: MetricQuery ❷"] --> CO["Compile via semantic layer ❸"]
-    CO --> GU["Five-layer guard ❹"]
-    GU --> CA{"Snapshot-keyed cache hit? ❺"}
-  end
-  subgraph LAKE["Lakehouse"]
-    TR["Trino executes as user"] -->|"reads"| ICE[("Iceberg tables")]
+  subgraph EXEC["Guard, cache, lakehouse"]
+    direction LR
+    GU["Five-layer guard ❹"] --> CA{{"Snapshot cache hit? ❺"}} -->|"no"| TR["Trino executes as user"] -->|"reads"| ICE[("Iceberg tables")]
   end
   subgraph OUT["Answer"]
-    FA["Facts computed in code"] --> NA["Checked narrative and chart ❻"]
-    NA --> ANS["Number, chart, SQL"]
+    direction LR
+    FA["Facts computed in code"] --> NA["Checked narrative, chart ❻"] --> ANS["Number, chart, SQL"]
   end
-  API -->|"internal JWT"| PL
-  CA -->|"no"| TR
-  TR -->|"rows, row filters applied"| FA
-  CA -->|"yes"| ANS
+  EDGE --> EXEC
+  EXEC -->|"rows"| OUT
+  EXEC -.->|"cache hit"| OUT
   class Q,API,ANS client
   class PL risk
   class CO,GU,FA,NA service

@@ -21,15 +21,14 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  SRC["Confluence, S3, SharePoint"]
+flowchart TB
+  accDescr: Content from Confluence, S3 and SharePoint enters the ingestion pipeline, which discovers changes and snapshots ACLs, parses, chunks and adds a contextual prefix, then embeds and swaps the index atomically. The shared retrieval core keeps pgvector, full text and ACLs in Postgres and runs hybrid retrieval with RRF and reranking. Four products sit on top: P1 Q and A with citations, P2 an assistant with memory, P3 support with tools, and P6 search within a budget, and evaluation and feedback measure them.
   subgraph ING["Ingestion pipeline ❶"]
-    direction TB
-    D["Discover changes, snapshot ACL"] --> PC["Parse, chunk, contextual prefix"]
-    PC --> EM["Embed, atomic index swap"]
+    direction LR
+    SRC["Confluence, S3, SharePoint"] --> D["Discover, snapshot ACL"] --> PC["Parse, chunk, prefix"] --> EM["Embed, atomic swap"]
   end
   subgraph CORE["Shared retrieval core"]
-    direction TB
+    direction LR
     DB[("Postgres: pgvector, full text, ACLs ❷")] --> HY["Hybrid retrieval, RRF, rerank ❸"]
   end
   subgraph PROD["Four products"]
@@ -40,12 +39,7 @@ flowchart LR
     P6["P6 search within a budget"]
   end
   EV["Evaluation and feedback ❺"]
-  SRC --> D
-  EM --> DB
-  HY --> P1
-  HY --> P2
-  HY --> P3
-  HY --> P6
+  ING --> CORE --> PROD
   PROD -.-> EV
   class SRC client
   class D,PC,EM service

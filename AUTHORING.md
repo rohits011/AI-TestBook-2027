@@ -206,6 +206,78 @@ sequenceDiagram
 
 `ref-kind` ∈ Book, Docs, Paper, Blog, Course, Talk, Spec, Video, Repo.
 
+## 4b. Visual-narrative components
+
+These components turn text-heavy passages into editorial compositions. They **reformat** existing content; they never replace it. Every sentence that was in the prose must still be in the component (or directly next to it). `p2-07-kafka-event-driven.html` uses all of them and is the reference.
+
+**The big picture (chapter hero figure).** One per chapter, inside `.chapter-head`, after `.chapter-meta`. The opener moves it into a wide card that overlaps the bottom of the midnight chapter opener, under the label "The big picture". Add `annotated` and an `ol.annotations` to get a numbered **Key** column beside the diagram. Mark the matching nodes with ❶ ❷ ❸ … in the Mermaid labels. Each note names the section that explains it. The caption starts "The big picture:" and is not numbered.
+
+```html
+<figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  P1["order-service ❶"] --> L["Leader P0 ❷"]
+  …
+</pre>
+  <ol class="annotations">
+    <li><b>Partition by key.</b> The key's hash chooses the partition … (§4.1).</li>
+    <li><b>Append to the leader.</b> … (§4.3).</li>
+  </ol>
+  <figcaption>The big picture: one record's journey through Kafka, …</figcaption>
+</figure>
+```
+
+`annotated` + `ol.annotations` also works on any ordinary numbered figure in the body (keep the "Reading the diagram" paragraph after it).
+
+**Storyboard** (connected, numbered panels). Use for a sequence of named stages, patterns, eras or steps that were written as `h4` + `p` runs. Each `.sb-step` keeps its original heading and paragraph word for word; `.sb-tag` is a 2–4 word label. Add `vertical` (`<div class="storyboard vertical">`) when each panel holds more than about 120 words.
+
+```html
+<div class="storyboard">
+  <div class="sb-step"><span class="sb-tag">Thin event</span><h4>Event notification</h4><p>…original text…</p></div>
+  <div class="sb-step"><span class="sb-tag">State in the event</span><h4>Event-carried state transfer</h4><p>…</p></div>
+</div>
+```
+
+**Infographic** (big numbers). Use only for numbers that already appear in the chapter (defaults, limits, measured results), with their units and the same wording. Never round, extrapolate or invent. 3–4 items.
+
+```html
+<div class="infographic">
+  <p class="ig-title">Storage defaults that shape every lookup</p>
+  <div class="ig-item"><b>1 GiB</b><span class="ig-unit">segment.bytes</span><p>The active segment rolls at this size …</p></div>
+</div>
+```
+
+**Compare** (side-by-side "X vs Y"). Two columns with a "vs" medallion. Use for a binary contrast. If the content came from a table, keep the table too.
+
+```html
+<div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">RabbitMQ classic, SQS, JMS</span><h4>Traditional queue</h4><ul><li>…</li></ul></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Kafka, Pulsar topics, Kinesis</span><h4>Distributed log</h4><ul><li>…</li></ul></div>
+</div>
+```
+
+**Feature spread** (asymmetric text + figure). Puts an explanation beside its diagram in a tinted full-width panel. Add `reverse` to put the figure on the left. Alternate the two along a chapter. The figure inside keeps its caption and the "Reading the diagram" paragraph goes inside `.feature-text` or straight after the spread.
+
+```html
+<div class="feature">
+  <div class="feature-text"><span class="ft-tag">How it works</span><h4>Title</h4><p>…original text…</p></div>
+  <figure class="diagram">…</figure>
+</div>
+```
+
+**Chart annotations.** Inside a chart figure (`xychart-beta` or `pie`), after the `<pre>`, add `ul.chart-notes`. Each note calls out one value **already in the chart data**, with the big number in `<b>`. They appear in the chart's insight column.
+
+```html
+<ul class="chart-notes">
+  <li><b>~5×</b> p99 rises from 12 ms to 61 ms between 60 % and 90 % utilisation (values from Table 6.2).</li>
+</ul>
+```
+
+**Concept map.** A Mermaid `mindmap` in a normal figure is labelled "Concept map" and given extra height. Good for §3 fundamentals overviews.
+
+**Figure numbering after inserting figures:** run `python3 tools/renumber_figures.py chapters/<file>.html` (add `--dry-run` first). It renumbers captions in reading order using the chapter's existing prefix and updates in-text "Figure …" references, and warns about any ambiguous ones.
+
 ## 5. Interactive widgets
 
 Embed with `<div class="widget" data-widget="NAME"></div>`, inside a `<figure class="diagram">` with a figcaption, followed by a paragraph that explains what to try. Available widgets:

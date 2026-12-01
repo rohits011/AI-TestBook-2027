@@ -194,8 +194,9 @@
           var mm = /^(\d+)\.\s*(.*)$/.exec(t) || [, "", t];
           return '<a href="#' + s.id + '"><b>' + mm[1] + "</b>" + esc(mm[2].split(":")[0]) + "</a>";
         }).join("");
-        var div = el("div", { class: "stage-divider", "data-stage": st, role: "presentation" },
-          '<span class="sd-label">' + STAGE_LABEL[st] + '</span><span class="sd-sub">' + STAGE_SUB[st] + '</span><nav class="sd-list" aria-label="' + STAGE_LABEL[st] + ' sections">' + list + "</nav>");
+        var stageNo = ["understand", "build", "apply", "practice", "explore"].indexOf(st) + 1;
+        var div = el("div", { class: "stage-divider", "data-stage": st, "data-num": "0" + stageNo, role: "presentation" },
+          '<span class="sd-eyebrow">Stage ' + stageNo + ' of 5</span><span class="sd-label">' + STAGE_LABEL[st] + '</span><span class="sd-sub">' + STAGE_SUB[st] + '</span><nav class="sd-list" aria-label="' + STAGE_LABEL[st] + ' sections">' + list + "</nav>");
         sec.parentNode.insertBefore(div, sec);
       }
       if (st) lastStage = st;
@@ -212,12 +213,21 @@
   function chapterOpener() {
     var head = content && content.querySelector(".chapter-head");
     if (!head || !meta) return;
-    var h1 = head.querySelector("h1");
     var count = function (sel) { return content.querySelectorAll(sel).length; };
-    // left column: kicker, title, lede, meta, figures counted from the chapter itself
-    var left = el("div", { class: "ch-left" });
-    if (partNo) left.appendChild(el("div", { class: "ch-kicker" }, "<b>" + (chapterNo < 10 ? "0" : "") + chapterNo + "</b><span>Part " + partNo + " · Chapter " + chapterNo + "<br>" + esc(meta.part.part.replace(/^Part \d+ — /, "")) + "</span>"));
-    Array.prototype.slice.call(head.childNodes).forEach(function (n) { left.appendChild(n); });
+    var h1 = head.querySelector("h1"), lede = head.querySelector(".lede"), metaList = head.querySelector(".chapter-meta");
+    var heroFig = head.querySelector("figure.hero-figure");
+    var leftovers = Array.prototype.filter.call(head.children, function (n) { return n !== h1 && n !== lede && n !== metaList && n !== heroFig && !n.classList.contains("eyebrow"); });
+    // full-page opener: chapter numeral, title, lede beside the learning contract, KPI strip
+    var hero = el("div", { class: "ch-hero" + (heroFig ? "" : " no-figure") });
+    if (partNo) hero.appendChild(el("div", { class: "ch-kicker" }, "<b>" + (chapterNo < 10 ? "0" : "") + chapterNo + "</b><span>Part " + partNo + " · Chapter " + chapterNo + "<br>" + esc(meta.part.part.replace(/^Part \d+ — /, "")) + "</span>"));
+    var eyebrow = head.querySelector(".eyebrow");
+    if (eyebrow) hero.appendChild(eyebrow);
+    if (h1) hero.appendChild(h1);
+    var cols = el("div", { class: "ch-hero-cols" });
+    if (lede) cols.appendChild(lede);
+    if (metaList) cols.appendChild(metaList);
+    hero.appendChild(cols);
+    leftovers.forEach(function (n) { hero.appendChild(n); });
     var kpis = [
       [meta.mins ? "~" + meta.mins : "–", "min read"],
       [count("pre.mermaid") + count(".widget"), "figures"],
@@ -225,24 +235,28 @@
       [count("details.qa"), "interview Q&As"],
       [count(".quiz"), "quiz"]
     ].filter(function (k) { return k[0] !== 0; });
-    left.appendChild(el("div", { class: "kpi-row" }, kpis.map(function (k) { return '<div class="kpi"><b>' + k[0] + "</b><span>" + k[1] + "</span></div>"; }).join("")));
-    // right column: the chapter's route, a connected map of its sections by stage
+    hero.appendChild(el("div", { class: "kpi-row" }, kpis.map(function (k) { return '<div class="kpi"><b>' + k[0] + "</b><span>" + k[1] + "</span></div>"; }).join("")));
+    head.appendChild(hero);
+    // the chapter's "big picture" illustration overlaps the bottom of the opener
+    var under = el("div", { class: "ch-under" });
+    if (heroFig) under.appendChild(heroFig);
+    head.appendChild(under);
+    var ROUTE_SHORT = { introduction: "Intro", history: "History", fundamentals: "Basics", internals: "Internals", architecture: "Design", math: "Math", code: "Code", applications: "Uses", "case-studies": "Cases", "tradeoffs-limits": "Limits", tradeoffs: "Trade-offs", mistakes: "Mistakes", production: "Ops", exercises: "Exercises", interview: "Interview", "knowledge-check": "Quiz", "further-reading": "Reading" };
+    // horizontal connected route through the chapter's 17 sections, grouped by stage
     var secs = content.querySelectorAll("section[id] > h2:first-child");
-    var route = el("nav", { class: "ch-route", "aria-label": "Chapter route" });
-    var r = "<h2>Chapter route</h2><ol>", prev = null;
-    secs.forEach(function (hh) {
-      var sec = hh.parentNode, st = sec.getAttribute("data-stage") || "";
-      var t = (hh.getAttribute("data-title") || "").replace(/^\d+\.\s*/, "").split(":")[0];
-      var n = (/^(\d+)\./.exec(hh.getAttribute("data-title") || "") || [, ""])[1];
-      if (st !== prev) r += '<li data-stage="' + st + '"><span class="stage-tag">' + (STAGE_LABEL[st] || "") + "</span></li>";
-      prev = st;
-      r += '<li data-stage="' + st + '"><a href="#' + sec.id + '"><i>' + n + "</i><span>" + esc(t) + "</span></a></li>";
-    });
-    route.innerHTML = r + "</ol>";
-    var spread = el("div", { class: "ch-spread" });
-    spread.appendChild(left);
-    if (secs.length) spread.appendChild(route);
-    head.appendChild(spread);
+    if (secs.length) {
+      var groups = [], cur = null;
+      secs.forEach(function (hh) {
+        var sec = hh.parentNode, st = sec.getAttribute("data-stage") || "";
+        if (!cur || cur.st !== st) { cur = { st: st, items: [] }; groups.push(cur); }
+        var t = (hh.getAttribute("data-title") || "").replace(/^\d+\.\s*/, "").split(":")[0];
+        var n = (/^(\d+)\./.exec(hh.getAttribute("data-title") || "") || [, ""])[1];
+        var short = ROUTE_SHORT[sec.id] || t.split(/[\s,]/)[0];
+        cur.items.push('<li><a href="#' + sec.id + '" title="' + esc(t) + '"><i>' + n + "</i><span>" + esc(short) + "</span></a></li>");
+      });
+      head.appendChild(el("nav", { class: "route-strip", "aria-label": "Chapter route" }, "<h2>Chapter route · " + secs.length + " sections in 5 stages</h2><div class=\"route-stages\">" +
+        groups.map(function (g) { return '<div class="route-stage" data-stage="' + g.st + '" style="--n:' + g.items.length + '"><b>' + (STAGE_LABEL[g.st] || "") + "</b><ol>" + g.items.join("") + "</ol></div>"; }).join("") + "</div>"));
+    }
     // takeaway band: the chapter's own first five key takeaways
     var tk = content.querySelector("#knowledge-check ul.takeaways");
     if (tk) {
@@ -285,7 +299,7 @@
       var kind = f.querySelector(".widget") ? "Interactive" :
         /^xychart/.test(first) ? "Chart" : first === "pie" ? "Chart" : first === "timeline" ? "Timeline" :
         first === "sequenceDiagram" ? "Sequence" : /^stateDiagram/.test(first) ? "Lifecycle" : first === "erDiagram" ? "Data model" :
-        first === "gantt" ? "Schedule" : /^(flowchart|graph)/.test(first) ? (/\{[^}]*\?/.test(src) ? "Decision" : /subgraph/.test(src) ? "Architecture" : "Flow") : "";
+        first === "gantt" ? "Schedule" : first === "mindmap" ? "Concept map" : /^(flowchart|graph)/.test(first) ? (/\{[^}]*\?/.test(src) ? "Decision" : /subgraph/.test(src) ? "Architecture" : "Flow") : "";
       if (kind) f.setAttribute("data-kind", kind);
       if (kind === "Chart") f.classList.add("fig-chart");
       var cap = f.querySelector("figcaption");
@@ -313,6 +327,11 @@
     // short notes and tips move into the margin column
     content.querySelectorAll(".callout.note, .callout.tip").forEach(function (c) {
       if (c.textContent.length < 520 && !c.querySelector("pre, table, ul, ol, figure")) c.classList.add("sidenote");
+    });
+    // each section's opening paragraph becomes a serif standfirst
+    content.querySelectorAll("section[id] > h2:first-child + p").forEach(function (p) {
+      var len = p.textContent.trim().length;
+      if (len > 80 && len < 700 && !p.closest("#introduction")) p.classList.add("standfirst");
     });
     // the chapter's first paragraph opens with a drop cap
     var intro = content.querySelector("#introduction > p");
@@ -510,8 +529,8 @@
     var prBtn = el("button", { class: "chip-btn", type: "button" }, ICON.print + "Print / PDF");
     prBtn.addEventListener("click", function () { window.print(); });
     [doneBtn, bmBtn, expBtn, prBtn].forEach(function (b) { tools.appendChild(b); });
-    var leftCol = head.querySelector(".ch-left");
-    (leftCol || head).appendChild(tools);
+    var heroEl = head.querySelector(".ch-hero");
+    if (heroEl) heroEl.insertBefore(tools, heroEl.querySelector(".kpi-row")); else head.appendChild(tools);
   }
 
   // ------------------------------------------------------------- prev / next

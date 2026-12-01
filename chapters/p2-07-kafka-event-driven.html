@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> <a href="p2-05-replication-sharding.html">Chapter 5 (replication &amp; partitioning)</a>, <a href="p2-06-consistency-transactions.html">Chapter 6 (outbox, idempotency, exactly-once myth)</a>; basic Spring Kafka usage.</li>
     <li><strong>You will be able to:</strong> choose between event notification, event-carried state transfer, event sourcing and CQRS; choose between RabbitMQ, SQS/SNS, Pulsar and Kafka; explain how producers batch, partition and retry without reordering; explain segment and index files; reason about ISR, high watermark and <code>min.insync.replicas</code> for durability; compare eager, cooperative and KIP-848 rebalancing; implement at-least-once and exactly-once pipelines; design retry topics and DLQs; evolve schemas safely; and size and monitor a cluster.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph PROD["Producers"]
+    P1["order-service ❶"]
+  end
+  subgraph CL["Kafka cluster (KRaft)"]
+    direction TB
+    C["Controller quorum ❺"]
+    subgraph T["Topic orders · 3 partitions"]
+      L0["P0 leader ❷"]
+      L1["P1 leader"]
+      L2["P2 leader"]
+    end
+    F["Followers in the ISR ❸"]
+  end
+  subgraph CG["Consumer groups ❹"]
+    G1["payment-service"]
+    G2["search-indexer"]
+  end
+  P1 -->|"key hash picks partition"| L0
+  P1 --> L1
+  P1 --> L2
+  L0 -->|"replicate"| F
+  C -.->|"metadata log"| T
+  L0 --> G1
+  L1 --> G1
+  L2 --> G1
+  L0 --> G2
+  L1 --> G2
+  L2 --> G2
+  class P1 client
+  class L0,L1,L2 service
+  class F data
+  class C infra
+  class G1,G2 client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Partition by key.</b> The producer batches records per partition; the record key's hash chooses the partition, so all events for one key stay in order (§4.1).</li>
+    <li><b>Append to the leader.</b> The leader appends batches to the active segment of its log, a directory of segment, index and time-index files (§4.3).</li>
+    <li><b>Replicate and commit.</b> Followers fetch from the leader; a record is committed once every in-sync replica has it, and consumers only read up to the high watermark (§4.4).</li>
+    <li><b>Read independently.</b> Each consumer group tracks its own offsets, so many groups read the same partitions without affecting each other (§4.7).</li>
+    <li><b>Metadata via KRaft.</b> A Raft controller quorum owns cluster metadata and leadership; brokers learn changes by tailing its metadata log (§4.5).</li>
+  </ol>
+  <figcaption>The big picture: one record's journey through Kafka, from a keyed write to a partition leader, through replication, to independent consumer groups.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -86,14 +136,12 @@ timeline
 
   <h3>3.2 Four patterns that all get called "event-driven"</h3>
   <p>Martin Fowler's 2017 essay distinguishes patterns that teams conflate. Knowing which one you are using changes schema design, retention and coupling.</p>
-  <h4>Event notification</h4>
-  <p>The event is a thin signal: <code>{"type":"CustomerAddressChanged","customerId":"c-9"}</code>. Consumers that need details call back the producer's API. Low coupling of schemas, but consumers depend on the producer's availability at processing time, and a burst of events produces a burst of callbacks ("thundering herd").</p>
-  <h4>Event-carried state transfer (ECST)</h4>
-  <p>The event carries the state consumers need: the full new address. Consumers maintain their own local replica (a read model) and never call back. This maximises availability and autonomy at the cost of data duplication and larger, more tightly specified schemas. Compacted Kafka topics keyed by entity id are the natural implementation: a new consumer can bootstrap the latest state of every entity by reading the compacted topic from the beginning.</p>
-  <h4>Event sourcing</h4>
-  <p>The events <em>are</em> the system of record. An aggregate's current state is computed by folding its event history (<code>OrderPlaced, ItemAdded, ItemRemoved, OrderPaid</code>). You gain a perfect audit trail, temporal queries and the ability to rebuild new projections from history; you pay with event schema evolution forever, snapshotting for long streams, and eventual consistency for reads. Event stores (EventStoreDB, Axon Server) or a relational table per aggregate stream are typical. Kafka is a good <em>distribution</em> log for event-sourced systems but a weak primary event store, because it lacks per-aggregate optimistic concurrency ("append if the stream is at version 17").</p>
-  <h4>CQRS</h4>
-  <p>Command Query Responsibility Segregation separates the write model (validates commands, enforces invariants) from one or more read models optimised for queries (denormalised views in Elasticsearch, Redis, a reporting database). Read models are updated from events, so they lag. CQRS does not require event sourcing, and event sourcing almost always uses CQRS. Use it when read and write shapes differ greatly or scale very differently, not by default.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Thin event</span><h4>Event notification</h4><p>The event is a thin signal: <code>{"type":"CustomerAddressChanged","customerId":"c-9"}</code>. Consumers that need details call back the producer's API. Low coupling of schemas, but consumers depend on the producer's availability at processing time, and a burst of events produces a burst of callbacks ("thundering herd").</p></div>
+    <div class="sb-step"><span class="sb-tag">State in the event</span><h4>Event-carried state transfer (ECST)</h4><p>The event carries the state consumers need: the full new address. Consumers maintain their own local replica (a read model) and never call back. This maximises availability and autonomy at the cost of data duplication and larger, more tightly specified schemas. Compacted Kafka topics keyed by entity id are the natural implementation: a new consumer can bootstrap the latest state of every entity by reading the compacted topic from the beginning.</p></div>
+    <div class="sb-step"><span class="sb-tag">Events are the record</span><h4>Event sourcing</h4><p>The events <em>are</em> the system of record. An aggregate's current state is computed by folding its event history (<code>OrderPlaced, ItemAdded, ItemRemoved, OrderPaid</code>). You gain a perfect audit trail, temporal queries and the ability to rebuild new projections from history; you pay with event schema evolution forever, snapshotting for long streams, and eventual consistency for reads. Event stores (EventStoreDB, Axon Server) or a relational table per aggregate stream are typical. Kafka is a good <em>distribution</em> log for event-sourced systems but a weak primary event store, because it lacks per-aggregate optimistic concurrency ("append if the stream is at version 17").</p></div>
+    <div class="sb-step"><span class="sb-tag">Split read and write</span><h4>CQRS</h4><p>Command Query Responsibility Segregation separates the write model (validates commands, enforces invariants) from one or more read models optimised for queries (denormalised views in Elasticsearch, Redis, a reporting database). Read models are updated from events, so they lag. CQRS does not require event sourcing, and event sourcing almost always uses CQRS. Use it when read and write shapes differ greatly or scale very differently, not by default.</p></div>
+  </div>
 
   <div class="table-wrap"><table>
     <thead><tr><th>Pattern</th><th>What the event carries</th><th>You gain</th><th>You pay</th></tr></thead>
@@ -108,6 +156,21 @@ timeline
   <div class="callout java"><p class="callout-title">Spring angle</p><p>Spring Modulith's <code>@ApplicationModuleListener</code> plus its Event Publication Registry is an in-process outbox: events published inside a transaction are recorded in a table and delivered after commit, and can be externalised to Kafka. It is a gentle way to start event-driven design inside a modular monolith before splitting services (Chapter 8).</p></div>
 
   <h3>3.3 Queues versus logs</h3>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">RabbitMQ classic, SQS, JMS</span><h4>Traditional queue</h4><ul>
+      <li>Message removed (or hidden) once acknowledged</li>
+      <li>One queue per subscriber; competing consumers scale freely</li>
+      <li>Per-message ack, redelivery, delay, priority and TTL are native</li>
+      <li>No replay after ack</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Kafka, Pulsar topics, Kinesis</span><h4>Distributed log</h4><ul>
+      <li>Records retained by time, size or compaction; consumers track offsets</li>
+      <li>Any number of consumer groups read the same partitions</li>
+      <li>Strict ordering within a partition; parallelism bounded by partitions</li>
+      <li>Reset offsets to replay any retained point</li>
+    </ul></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Property</th><th>Traditional queue (RabbitMQ classic, SQS, JMS)</th><th>Distributed log (Kafka, Pulsar topics, Kinesis)</th></tr></thead>
     <tbody>
@@ -209,6 +272,34 @@ timeline
   <p>Only the newest segment (the <em>active</em> segment) is written. It is rolled when it reaches <code>segment.bytes</code> (default 1 GiB) or <code>segment.ms</code> elapses. Retention and compaction operate on closed segments only, which is why a low-traffic topic with a 1 GiB segment may retain data far beyond <code>retention.ms</code>.</p>
   <p>The <code>.log</code> file stores <strong>record batches</strong> exactly as producers sent them (the v2 format: a batch header with base offset, length, partition leader epoch, CRC, attributes for compression and transactional/control flags, producer id/epoch, base sequence, then the possibly-compressed records with varint-encoded deltas for offset and timestamp). Because the broker stores the producer's compressed bytes as-is (unless the topic's <code>compression.type</code> differs), it avoids recompression, and it can send them to consumers with <code>sendfile</code>/zero-copy from the OS page cache when TLS is not in use.</p>
   <p>The <code>.index</code> file is <strong>sparse</strong>: an entry is added roughly every <code>index.interval.bytes</code> (default 4 KiB) of log data. Each entry is 8 bytes: a 4-byte offset relative to the segment base and a 4-byte file position. Index files are memory-mapped. To serve a fetch at offset <em>o</em>, the broker (1) finds the segment whose base offset is the greatest ≤ <em>o</em> (a skip-list/floor lookup over segments), (2) binary-searches the index for the greatest entry ≤ <em>o</em>, and (3) scans forward in the log from that position, at most a few KiB. The <code>.timeindex</code> works the same way for <code>offsetsForTimes</code> lookups (e.g., "reset group to 2 hours ago") and time-based retention.</p>
+  <div class="infographic">
+    <p class="ig-title">Storage defaults that shape every lookup</p>
+    <div class="ig-item"><b>1 GiB</b><span class="ig-unit">segment.bytes</span><p>The active segment rolls at this size (or after <code>segment.ms</code>); retention and compaction only touch closed segments.</p></div>
+    <div class="ig-item"><b>4 KiB</b><span class="ig-unit">index.interval.bytes</span><p>Roughly how much log data separates two sparse index entries.</p></div>
+    <div class="ig-item"><b>8 B</b><span class="ig-unit">per index entry</span><p>A 4-byte relative offset plus a 4-byte file position, memory-mapped.</p></div>
+  </div>
+  <figure class="diagram annotated">
+<pre class="mermaid">
+flowchart LR
+  Q["Fetch at offset o"] --> S["❶ Pick segment"]
+  S --> I["❷ Binary-search index"]
+  I --> L["❸ Scan the log"]
+  L --> R["Return batches"]
+  class Q,R client
+  class S,I data
+  class L service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Pick the segment</b> whose base offset is the greatest ≤ <em>o</em>, a floor lookup over segments.</li>
+    <li><b>Binary-search the sparse index</b> for the greatest entry ≤ <em>o</em>.</li>
+    <li><b>Scan forward in the log</b> from that file position, at most a few KiB.</li>
+  </ol>
+  <figcaption>Figure 7.2 — Serving a fetch: three steps from an offset to the bytes on disk, which is why any offset is cheap to find.</figcaption>
+  </figure>
+  <p><strong>Reading the diagram:</strong> the numbered steps match the three-step lookup described above. Only the final step touches the log file itself, and it reads at most a few KiB.</p>
   <div class="callout insight"><p class="callout-title">Insight: why Kafka is fast</p><p>Sequential appends to the page cache, batching end to end (producer batch = on-disk batch = fetch response), compression of whole batches, zero-copy transfer, and an O(1)-ish lookup via sparse mmap'd indexes. Kafka does not fsync each message; durability comes from replication across brokers, with flushing left to the OS by default.</p></div>
 
   <h3>4.4 Replication: leaders, followers, ISR and the high watermark</h3>
@@ -375,7 +466,7 @@ flowchart LR
   class G1,G2,KS service
   class SR data
 </pre>
-  <figcaption>Figure 7.2 — A KRaft cluster with producers, multiple consumer groups and a schema registry (RF=2 shown for brevity; use 3 in production). The controller quorum runs Raft over the <code>__cluster_metadata</code> topic.</figcaption>
+  <figcaption>Figure 7.3 — A KRaft cluster with producers, multiple consumer groups and a schema registry (RF=2 shown for brevity; use 3 in production). The controller quorum runs Raft over the <code>__cluster_metadata</code> topic.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> each partition has one leader (L) spread across brokers so that load is balanced; followers (F) replicate from leaders. Brokers learn about leadership changes by tailing the controller quorum's metadata log rather than via ZooKeeper. The same partitions are read by several groups independently: payment-service spreads the three partitions across its three members, while search-indexer's single member reads all of them. Producers and consumers only exchange schema ids with the registry, not full schemas per message.</p>
 
@@ -399,7 +490,7 @@ sequenceDiagram
   L-->>S: ProduceResponse(baseOffset)
   S-->>App: complete future, run callback
 </pre>
-  <figcaption>Figure 7.3 — Produce path with an idempotent producer and acks=all.</figcaption>
+  <figcaption>Figure 7.4 — Produce path with an idempotent producer and acks=all.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the application thread only serialises, partitions and appends to a buffer; network I/O happens on the sender thread. The leader cannot acknowledge until the follower's <em>next</em> fetch proves it has the batch, which advances the high watermark. That extra fetch round trip is the latency cost of <code>acks=all</code>; batching amortises it over many records.</p>
 
@@ -416,7 +507,7 @@ flowchart LR
   class F,SEND client
   class SEG,POS,SCAN data
 </pre>
-  <figcaption>Figure 7.4 — Locating an offset with segments and sparse indexes. Step 1 picks the segment with the greatest base offset not above 4,720,000; step 2 binary-searches its <code>.index</code> for relative offset 1727 and finds the entry for relative offset 1712 at byte 2,093,056; step 3 scans the <code>.log</code> forward from that byte; step 4 uses <code>sendfile</code> from page cache to the socket, up to the high watermark.</figcaption>
+  <figcaption>Figure 7.5 — Locating an offset with segments and sparse indexes. Step 1 picks the segment with the greatest base offset not above 4,720,000; step 2 binary-searches its <code>.index</code> for relative offset 1727 and finds the entry for relative offset 1712 at byte 2,093,056; step 3 scans the <code>.log</code> forward from that byte; step 4 uses <code>sendfile</code> from page cache to the socket, up to the high watermark.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> two logarithmic lookups (segments, then index entries) and a short linear scan find any offset, regardless of partition size. Catch-up consumers reading old data cause disk reads that are not in page cache, which is why a backfill by one consumer group can increase latency for everyone on the broker; tiered storage moves such reads to object storage.</p>
 
@@ -430,7 +521,7 @@ stateDiagram-v2
   OutOfSync --> Leader: only if unclean.leader.election.enable=true
   Leader --> InSync: leadership moved, becomes follower
 </pre>
-  <figcaption>Figure 7.5 — Replica states and leader eligibility.</figcaption>
+  <figcaption>Figure 7.6 — Replica states and leader eligibility.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> a replica's eligibility for leadership depends on ISR membership. The edge from OutOfSync to Leader is the unclean election: it trades durability for availability. Watch ISR shrink/expand rates: frequent flapping means followers are barely keeping up (network saturation, disk, or GC pauses), and every shrink weakens your durability margin.</p>
 
@@ -453,13 +544,13 @@ sequenceDiagram
   GC-->>C2: assign p2
   Note over C1: p0 and p1 never stopped
 </pre>
-  <figcaption>Figure 7.6 — Incremental reconciliation under the KIP-848 consumer protocol.</figcaption>
+  <figcaption>Figure 7.7 — Incremental reconciliation under the KIP-848 consumer protocol.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the coordinator, not a client leader, computes the target assignment, and each member converges through ordinary heartbeats. Partition p2 is only given to C2 after C1 confirms release, so there is never double ownership; p0 and p1 keep flowing throughout. Under the eager protocol all three partitions would have paused for the full rebalance.</p>
 
   <figure class="diagram">
     <div class="widget" data-widget="kafka-consumer-group"></div>
-    <figcaption>Figure 7.7 — Interactive: partition assignment strategies and rebalancing.</figcaption>
+    <figcaption>Figure 7.8 — Interactive: partition assignment strategies and rebalancing.</figcaption>
   </figure>
   <p><strong>What to try:</strong> start with 6 partitions and 3 consumers under range, round-robin and sticky assignment and compare the distributions (range assigns per topic in contiguous blocks, which skews when a group subscribes to several topics). Add a fourth consumer and count how many partitions move under each strategy: sticky moves the minimum. Add a seventh consumer to 6 partitions and observe one idle member, the partition-count ceiling on parallelism. Then remove a consumer and note which partitions an eager protocol would pause versus a cooperative one.</p>
 
@@ -481,7 +572,7 @@ sequenceDiagram
   TC->>TC: log COMPLETE_COMMIT
   Note over Out: read_committed consumers now see records up to the new LSO
 </pre>
-  <figcaption>Figure 7.8 — Kafka transaction commit: consume-transform-produce made atomic.</figcaption>
+  <figcaption>Figure 7.9 — Kafka transaction commit: consume-transform-produce made atomic.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> output records and input offsets become visible together via markers. If the app crashes before commit, the coordinator aborts on timeout or when a new instance with the same transactional id initialises, and <code>read_committed</code> consumers never see the partial output. The epoch bump is what stops a paused "zombie" instance from committing after its replacement has taken over.</p>
 
@@ -505,7 +596,7 @@ flowchart LR
   class DLT risk
   class OPS infra
 </pre>
-  <figcaption>Figure 7.9 — Non-blocking retry topics with a dead-letter topic.</figcaption>
+  <figcaption>Figure 7.10 — Non-blocking retry topics with a dead-letter topic.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> failures leave the main topic immediately, so healthy records keep flowing. Each retry topic adds delay by having its consumer pause until the record's due time. Non-retriable errors skip straight to the DLT. The operational box at the end is not optional: a DLT nobody looks at is a silent data-loss mechanism.</p>
 
@@ -529,7 +620,7 @@ flowchart LR
   class ES,RM1,RM2,RM3 data
   class K infra
 </pre>
-  <figcaption>Figure 7.10 — CQRS with event-sourced or outbox-fed projections, including an AI retrieval read model.</figcaption>
+  <figcaption>Figure 7.11 — CQRS with event-sourced or outbox-fed projections, including an AI retrieval read model.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> one write path, many purpose-built read models, all derived from the same ordered event stream and all rebuildable by replaying it. Adding a new projection (say, embeddings for a chatbot) is a new consumer group reading from offset zero or from a compacted snapshot, with no change to the write side.</p>
 </section>
@@ -560,7 +651,7 @@ xychart-beta
   y-axis "Throughput (MB/s)" 0 --> 350
   bar [50, 100, 200, 300]
 </pre>
-  <figcaption>Figure 7.11 — Network traffic for the sizing example above: ingress \( W = 50 \) MB/s, replication \( W(RF-1) = 100 \) MB/s, consumer reads \( W \cdot G = 200 \) MB/s, total egress 300 MB/s. <span class="tag illus">Illustrative</span></figcaption>
+  <figcaption>Figure 7.12 — Network traffic for the sizing example above: ingress \( W = 50 \) MB/s, replication \( W(RF-1) = 100 \) MB/s, consumer reads \( W \cdot G = 200 \) MB/s, total egress 300 MB/s. <span class="tag illus">Illustrative</span></figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> each consumer group re-reads the full ingress stream, so consumer egress grows linearly with \( G \) and here is already twice the replication traffic. That is the arithmetic behind "consumers, not producers, usually dominate network cost".</p>
 
@@ -1099,7 +1190,7 @@ flowchart TD
   class A,B,C,D,F,G decision
   class K,E,R,S,SG service
 </pre>
-  <figcaption>Figure 7.12 — Choosing a messaging technology.</figcaption>
+  <figcaption>Figure 7.13 — Choosing a messaging technology.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the first fork is the log-versus-queue question: replay and fan-out push you to a log. Below that, operations capacity and existing infrastructure decide more than raw features do. A team that already runs Kafka well should rarely add a second broker just for task queues now that share groups exist; a team with no Kafka should not adopt it for a single low-volume work queue.</p>
 

@@ -201,7 +201,9 @@ All fonts are vendored in `assets/vendor/fonts/` (OFL licences included).
 
 | You write (AUTHORING.md) | Reader sees |
 |---|---|
-| `.chapter-head` with `h1`, `.lede`, `.chapter-meta` | Chapter-opening spread: amber chapter numeral, display-serif title, serif lede, counts of figures, exercises, Q&As and quizzes, and a connected **chapter route** of all 17 sections coloured by stage |
+| `.chapter-head` with `h1`, `.lede`, `.chapter-meta` | Full-page midnight **chapter opener**: outlined amber chapter numeral, large white display title, serif lede beside the prerequisites/outcomes column, counts of figures, exercises, Q&As and quizzes, and a horizontal **chapter route** of all 17 sections grouped into the five stages |
+| `figure.diagram.hero-figure` in `.chapter-head` (AUTHORING.md §4b) | **The big picture**: a wide annotated illustration overlapping the bottom of the opener. Every chapter should have one. |
+| `.storyboard`, `.infographic`, `.compare`, `.feature`, `figure.annotated` + `ol.annotations`, `ul.chart-notes` (AUTHORING.md §4b) | Visual narratives: connected numbered panels, big-number infographics, side-by-side contrasts, asymmetric text-and-figure spreads, numbered diagram keys and chart call-outs. They reformat existing content; they never replace it. |
 | §16 `ul.takeaways` | Its first five items become the **At a glance** band on the opening spread |
 | The first chapter of a part | A full-bleed midnight **part opener** listing the part's chapters |
 | `<h2>N. Title</h2>` in each section | Stage label, large serif numeral, display-serif title. A full-width **stage divider** (Understand → Build → Apply → Practice → Explore) opens each new stage. |
@@ -267,7 +269,9 @@ Four or more consecutive plain paragraphs with no visual should be restructured:
 - turn enumerations into lists or tables;
 - add a diagram.
 
-Never delete sentences while doing this.
+- convert a run of named stages or patterns into a `.storyboard`, a binary contrast into a `.compare`, key numbers already in the text into an `.infographic`, or an explanation plus its diagram into a `.feature` spread (AUTHORING.md §4b).
+
+Never delete sentences while doing this. After adding figures, run `python3 tools/renumber_figures.py chapters/<file>.html`.
 
 ### Interactive widgets
 

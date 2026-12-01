@@ -21,37 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph AG["Systems that act"]
-    direction TB
-    P4["P4 coding assistant: edit–test loop ❶"]
-    SB["Sandbox runs the tests"]
-    P5["P5 agent: durable state machine ❷"]
-    HL["Human approval for risky steps"]
-    TR["Tool registry and MCP servers ❸"]
+    direction LR
+    P4["P4 coding assistant: edit–test loop, indexer in P8 style ❶"] --> SB["Sandbox runs the tests"]
+    P5["P5 agent: durable state machine ❷"] --> TR["Tool registry and MCP servers ❸"]
+    P5 --> HL["Human approval for risky steps"]
   end
   subgraph JV["P7 · Java order-service"]
     direction TB
-    AI["Spring AI features, typed contracts ❹"]
-    R4["Resilience4j: timeouts, bulkhead"]
-    DOM["Existing Spring beans"]
+    AI["Spring AI features, typed contracts ❹"] --> R4["Resilience4j: timeouts, bulkhead"]
+    AI --> DOM["Existing Spring domain beans, never calling AI"]
+    R4 --> GW["LLM gateway to a hosted frontier model"]
   end
   subgraph PY["P8 · Python ai-service"]
     direction TB
     GR["gRPC with dynamic batching ❺"]
-    JW["Kafka job worker"]
+    JW["Kafka job worker for async jobs"]
   end
-  GW["LLM gateway"]
-  P4 --> SB
-  P4 -->|"indexer, P8 style"| GR
-  P5 --> TR
-  P5 --> HL
-  TR -->|"tools as Spring beans"| DOM
-  AI --> DOM
-  AI --> R4
-  R4 --> GW
-  R4 -->|"deadline and fallback"| GR
-  AI -->|"async jobs"| JW
+  AG -->|"P5: tools as Spring beans"| JV
+  JV -->|"deadline and fallback, async jobs"| PY
   class P4,P5 service
   class SB,HL risk
   class TR infra

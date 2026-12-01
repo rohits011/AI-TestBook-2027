@@ -28,6 +28,14 @@ Measure it with `node tools/diagram_scale.js <chapter-id>`. The hero must report
 - Keep node labels to 2–5 words; no edge labels longer than 3 words.
 - Avoid long back-edges that run across the whole diagram; a dotted `-.->` loop to an adjacent band is fine.
 
+Layout facts learned on all 70 heroes (Mermaid 11.4.1, dagre):
+
+- `book.js` puts the Key **beside** a diagram whose width/height is 1.6 or less (552px column: natural width must be ≤ ~766px) and **below** a wider one (880px column: ≤ ~1222px).
+- A subgraph's `direction LR` is ignored as soon as any node inside it links outside the subgraph. Link band to band (`DATA --> EXP`) instead.
+- Back-edges between bands usually wreck the order; state the loop in a node label and the annotation instead. A dotted loop only lays out correctly if the target band is declared after the source band. `<-.-` draws the arrowhead at the wrong end.
+- Each edge label in an LR band adds its own width; band titles over ~200px are cut off.
+- Shortening labels lowers the word count that `quality_guard.py` measures. Add an `accTitle:` / `accDescr:` screen-reader description that keeps the detail of the former labels (restating only what the chapter says).
+
 ### 2. Convert text-heavy passages into visual narratives (at least 3 per chapter)
 
 Find the passages that look most like a conventional document: runs of `h3`/`h4` + paragraphs describing named patterns, stages, eras, generations, options or steps; long "X vs Y" prose; paragraphs full of key numbers; long explanations sitting apart from the diagram that illustrates them. Restructure them with the §4b components:

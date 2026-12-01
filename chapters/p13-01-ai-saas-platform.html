@@ -21,26 +21,28 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph CP["Control plane"]
     PL["Plans and entitlements"]
   end
-  subgraph DP["Data plane"]
-    direction TB
+  subgraph DP["Data plane: edge and app"]
+    direction LR
     E["API edge: JWT or key ❶"] --> S["App service, tenant context"]
     S --> PG[("Postgres with RLS ❷")]
-    S --> GW["LLM gateway ❸"]
-    GW <--> R[("Redis buckets, reservations")]
   end
-  PR["Model provider or fallback"]
+  subgraph GWB["Data plane: LLM gateway"]
+    direction LR
+    GW["LLM gateway ❸"] <--> R[("Redis buckets, reservations")]
+    GW --> PR["Model provider or fallback"]
+  end
   subgraph MET["Metering"]
-    direction TB
+    direction LR
     K[("Kafka usage events ❹")] --> DD["Dedupe, hourly aggregates"]
     DD --> BL["Billing provider ❺"]
   end
-  PL -.->|"entitlements"| GW
-  GW --> PR
-  GW -->|"settle, emit event"| K
+  DP -->|"AI request"| GWB
+  CP -.->|"entitlements"| GWB
+  GWB -->|"settle, emit event"| MET
   class PL infra
   class E client
   class S service
@@ -54,6 +56,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Resolve the tenant at the edge.</b> A user JWT or API key resolves to tenant, principal and plan; services trust only the signed internal token (§4.1).</li>

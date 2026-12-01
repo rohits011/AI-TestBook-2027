@@ -21,38 +21,28 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph IN["Input pipeline"]
-    direction TB
-    DS[("Dataset on disk")]
-    DL["DataLoader workers, ahead of GPU ❶"]
+flowchart TB
+  subgraph IN["Input pipeline: keep GPU fed"]
+    direction LR
+    DS[("Training dataset on disk")] --> DL["DataLoader workers run in parallel, ahead of the GPU ❶"]
   end
-  subgraph STEP["One training step on each GPU"]
-    direction TB
-    FW["Forward in BF16 on Tensor Cores ❷"]
-    LO["Loss"]
-    BW["Backward: gradients"]
-    AR["All-reduce gradients via NCCL ❸"]
-    OP["Optimizer step and LR schedule"]
+  subgraph STEP["Training step on each GPU"]
+    direction LR
+    FW["BF16 forward and loss ❷"] --> BW["Backward: gradients"]
+    BW --> AR["NCCL all-reduce ❸"]
+    AR --> OP["Optimizer step, LR schedule"]
+    OP -.->|"next batch"| FW
   end
-  subgraph SAFE["Survive and judge"]
+  subgraph SAFE["Survive failure and judge"]
     direction TB
-    CK[("Atomic checkpoint ❹")]
-    EV{"Held-out evaluation ❺"}
+    CK[("Atomic checkpoint holds everything to resume after failure ❹")]
+    EV["Held-out evaluation and early stopping decide what ships ❺"]
   end
-  DS --> DL
-  DL --> FW
-  FW --> LO
-  LO --> BW
-  BW --> AR
-  AR --> OP
-  OP -->|"next batch"| FW
-  OP --> CK
-  OP --> EV
-  CK -.->|"resume after failure"| OP
+  IN -->|"ready batches"| STEP
+  STEP -->|"save, then evaluate"| SAFE
   class DS data
   class DL client
-  class FW,LO,BW,OP service
+  class FW,BW,OP service
   class AR infra
   class CK data
   class EV decision

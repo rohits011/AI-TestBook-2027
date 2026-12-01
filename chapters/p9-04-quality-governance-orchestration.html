@@ -21,40 +21,31 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph PRODUCE["Producers"]
-    PROD["Producer service"]
-    CON["Data contract ❶"]
+    direction LR
+    PROD["Producer service"] --> CON["Data contract ❶"]
+    CON -->|"validated before publish"| RAW["Raw tables"]
   end
   subgraph PIPE["Orchestrated pipelines"]
-    AF["Airflow DAG runs ❷"]
-    RAW["Raw tables"]
-    DBT["dbt staging to marts ❸"]
-    TEST{"Blocking tests pass? ❹"}
-  end
-  subgraph SERVE["Consumers"]
-    MART["Published marts"]
-    BI["Dashboards"]
-    FS["Feature store ❺"]
-    ML["Model serving"]
+    direction LR
+    AF["Airflow DAG runs ❷"] -->|"schedules, retries"| DBT["dbt staging to marts ❸"]
+    DBT --> TEST["Blocking tests pass? ❹"]
+    TEST -.->|"no, alert"| AF
   end
   subgraph GOV["Governance"]
-    LIN["Lineage and catalog ❻"]
-    ACL["Tag-based access policies"]
+    direction TB
+    LIN["Lineage and catalog propagate PII tags ❻"] --> ACL["Tag-based access policies on published marts"]
   end
-  PROD --> CON
-  CON -->|"validated before publish"| RAW
-  AF -->|"schedules, retries"| DBT
-  RAW --> DBT
-  DBT --> TEST
-  TEST -->|"yes, publish"| MART
-  TEST -->|"no, alert"| AF
-  MART --> BI
-  MART --> FS
-  FS -->|"online lookup"| ML
-  DBT -.->|"run events"| LIN
-  LIN -.-> ACL
-  ACL -.-> MART
+  subgraph SERVE["Consumers"]
+    direction LR
+    MART["Published marts"] --> BI["Dashboards"]
+    MART --> FS["Feature store ❺"]
+    FS -->|"online lookup"| ML["Model serving"]
+  end
+  PRODUCE -->|"raw tables feed dbt"| PIPE
+  PIPE -.->|"run events"| GOV
+  PIPE -->|"yes, publish"| SERVE
   class PROD client
   class CON risk
   class AF infra

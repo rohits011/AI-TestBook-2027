@@ -21,36 +21,23 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph BUILD["Test and build"]
-    SRC["docflow source"]
-    T["pytest suite with fixtures ❶"]
-    TC["Testcontainers: real PostgreSQL"]
-    LK["pyproject.toml and uv.lock ❷"]
+flowchart TB
+  subgraph BUILD["Test, lock and build"]
+    direction LR
+    SRC["docflow source"] --> T["pytest suite with fixtures ❶"]
+    T -->|"session fixture"| TC["Testcontainers: real PostgreSQL"]
+    SRC --> LK["pyproject.toml and uv.lock ❷"]
+    LK -->|"uv sync --frozen"| IMG["Multi-stage container image ❸"]
   end
-  subgraph SHIP["Ship"]
-    IMG["Multi-stage container image ❸"]
+  subgraph RUN["Run beside Spring Boot"]
+    direction LR
+    J["Java clients, stubs from the same .proto ❻"] -->|"REST and gRPC"| W["Uvicorn or Gunicorn workers ❹"]
+    W -->|"hot path found"| PF["Sampling profilers: py-spy, memray, then optimise ❺"]
+    W --> OT["OpenTelemetry traces and logs"]
+    W -->|"publish events"| K[("Kafka topics consumed by Java")]
+    K -.-> J
   end
-  subgraph RUN["Run in production"]
-    W["Uvicorn or Gunicorn workers ❹"]
-    PF["Sampling profilers: py-spy, memray ❺"]
-    OT["OpenTelemetry traces and logs"]
-  end
-  subgraph JVM["Spring Boot estate"]
-    J["Java clients ❻"]
-    K[("Kafka topics")]
-  end
-  SRC --> T
-  T -->|"session fixture"| TC
-  SRC --> LK
-  LK -->|"uv sync --frozen"| IMG
-  IMG --> W
-  W -->|"hot path found"| PF
-  PF -.->|"optimise"| SRC
-  W --> OT
-  J -->|"REST and gRPC"| W
-  W -->|"publish events"| K
-  K --> J
+  BUILD -->|"deploy image"| RUN
   class SRC,T,LK client
   class TC,K data
   class IMG,OT infra
@@ -60,6 +47,8 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Fixtures are test DI.</b> Fixtures are cached by scope, so an expensive session fixture (a PostgreSQL container) is started once, while a function-scoped fixture (a transaction rolled back after each test) isolates tests (§3.1, §4.1).</li>

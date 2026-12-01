@@ -22,28 +22,28 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph HUM["Human: specify"]
-    T["Ticket"] --> S["Spec with verification plan ❶"]
+flowchart TB
+  subgraph HUM["Human: spec and context"]
+    direction LR
+    T["Ticket"] --> S["Spec and verification plan ❶"]
     S --> K["Human writes key tests"]
+    K --> CTX["Project context file ❷"]
   end
-  subgraph AG["Agent loop"]
-    direction TB
-    CTX["Context file and spec ❷"] --> M["Model plans, calls tool"]
-    M --> P["Runtime permission check ❸"]
-    P --> X["Execute, observe test output"]
-    X --> M
+  subgraph AG["Agent loop and CI gates"]
+    direction LR
+    M["Model plans, calls tool"] --> P["Permission check ❸"]
+    P --> X["Execute, observe tests"]
+    X -.-> M
+    X --> G{"CI gates pass? ❹"}
+    G -.->|"fail"| M
   end
-  subgraph GATE["Verify and ship"]
-    G{"CI gates pass? ❹"} -->|"pass"| R["Human review and approval"]
-    R --> D["Merge and deploy"]
+  subgraph SHIP["Approve, ship, measure"]
+    direction LR
+    R["Human review and approval"] --> D["Merge and deploy"]
+    D --> DM["DORA metrics close loop ❺"]
   end
-  DM["DORA metrics ❺"]
-  K --> CTX
-  X --> G
-  G -->|"fail"| M
-  D --> DM
-  DM -.-> S
+  HUM -->|"spec, tests, context"| AG
+  AG -->|"gates pass"| SHIP
   class T,S,K,R client
   class CTX,M,X risk
   class P infra

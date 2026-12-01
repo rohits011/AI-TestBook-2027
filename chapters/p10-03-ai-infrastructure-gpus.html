@@ -21,32 +21,19 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph WORK["Workloads"]
-    RQ["Chat request"]
-    JOB["Training job pods"]
-  end
+flowchart TB
   subgraph CP["Kubernetes control plane"]
-    Q["Kueue admits whole workload ❶"]
-    SCH["Scheduler allocates devices ❷"]
-    KP["Karpenter provisions GPU nodes"]
+    direction LR
+    Q["Kueue admits a queued training job only when its full request fits quota ❶"] --> SCH["Scheduler allocates devices ❷"]
+    SCH -.->|"pending pods"| KP["Karpenter provisions GPU nodes"]
   end
-  subgraph NODE["Tainted GPU node pool"]
-    GPU["GPU: HBM and Tensor Cores ❸"]
-    ENG["vLLM continuous batching ❹"]
-    KV["Paged KV cache ❺"]
-    TR["FSDP ranks over NCCL ❻"]
+  subgraph NODE["Shared, tainted GPU node pool"]
+    direction LR
+    ENG["Chat requests: vLLM continuous batching ❹"] --> KV["Paged KV cache ❺"]
+    KV -->|"lives in HBM"| GPU["GPU: HBM and Tensor Cores; decode is memory-bound ❸"]
+    TR["FSDP training ranks shard state over NCCL ❻"] -->|"run on"| GPU
   end
-  JOB -->|"queued"| Q
-  Q -->|"quota fits"| SCH
-  SCH -.->|"pending pods"| KP
-  KP -.->|"adds nodes"| GPU
-  SCH -->|"bind GPUs"| GPU
-  RQ --> ENG
-  ENG --> KV
-  KV -->|"lives in HBM"| GPU
-  GPU --> TR
-  class RQ,JOB client
+  CP -->|"bind GPUs, add nodes"| NODE
   class Q,SCH,KP infra
   class GPU data
   class ENG,KV,TR service
@@ -54,6 +41,8 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Admit all or nothing.</b> Kueue unsuspends a whole workload only when its full resource request fits a ClusterQueue's quota, so a 16-pod job never runs with 15 pods holding GPUs idle (§3.10, §4.3).</li>

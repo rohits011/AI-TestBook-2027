@@ -21,39 +21,38 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph BASE["Tree foundations"]
-    RT["Rooted tree of nodes"]
-    TV["Traversals and recursion ❶"]
+    direction LR
+    RT["Rooted tree of nodes"] --> TV["Traversals and recursion ❶"]
   end
   subgraph ORD["Ordered keys"]
-    BST["BST invariant ❷"]
-    BAL["Rotations: AVL, red-black ❸"]
-    TM["TreeMap, NavigableMap"]
+    direction LR
+    BST["BST invariant ❷"] --> BAL["Rotations: AVL, red-black ❸"]
+    BAL --> TM["TreeMap, NavigableMap"]
   end
   subgraph PRI["Priority"]
-    HP["Array heap invariant ❹"]
-    PQ["PriorityQueue: top-k, merge, median"]
+    direction LR
+    HP["Array heap invariant ❹"] --> PQ["PriorityQueue: top-k, merge, median"]
   end
   subgraph PRE["Prefixes"]
-    TRI["Trie: path spells prefix ❺"]
-    AC["Ranked autocomplete"]
+    direction LR
+    TRI["Trie: path spells prefix ❺"] --> AC["Ranked autocomplete"]
   end
-  RT --> TV
-  RT -->|"left smaller, right greater"| BST
-  BST --> BAL
-  BAL --> TM
-  RT -->|"complete shape in array"| HP
-  HP --> PQ
-  RT -->|"character edges"| TRI
-  TRI --> AC
-  HP -.->|"heap of size k"| AC
+  BASE -->|"left smaller, right greater"| ORD
+  ORD ~~~ PRI
+  BASE -->|"complete shape in array"| PRI
+  BASE -->|"character edges"| PRE
+  PRI -.->|"heap of size k"| PRE
   class RT,TV client
   class BST,BAL,HP,TRI service
   class TM,PQ,AC infra
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Traverse and recurse.</b> Depth-first traversals differ only in when the node is visited relative to its subtrees, and every recursive traversal can be made iterative with an explicit stack (§3.3, §4.1).</li>

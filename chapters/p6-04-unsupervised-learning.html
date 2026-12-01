@@ -21,35 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph REP["Represent"]
-    DATA[("Unlabelled data")]
-    SIM["Similarity and scaling ❶"]
+flowchart TB
+  subgraph REP["Represent, reduce and view"]
+    direction LR
+    DATA[("Unlabelled data")] --> SIM["Similarity and scaling are a choice ❶"]
+    SIM --> PCA["PCA: keep top variance directions ❺"]
+    PCA --> VIZ["t-SNE, UMAP plots for viewing"]
   end
-  subgraph GRP["Group"]
-    KM["k-means: assign, update ❷"]
-    DB["DBSCAN, HDBSCAN: density ❸"]
-    GMM["GMM via EM: soft ❹"]
+  subgraph GRP["Group or detect"]
+    direction TB
+    KM["k-means: assign, then update ❷"]
+    DB["DBSCAN, HDBSCAN: density, with noise ❸"]
+    GMM["GMM via EM: soft assignments ❹"]
+    IF["Isolation forest: short paths are anomalous ❻"]
   end
-  subgraph RD["Reduce and view"]
-    PCA["PCA: top variance directions ❺"]
-    VIZ["t-SNE, UMAP plots"]
+  subgraph JUDGE["Judge without labels"]
+    direction TB
+    VAL["Validate: internal, external, stability, usefulness"]
   end
-  subgraph DET["Detect"]
-    IF["Isolation forest: short paths ❻"]
-  end
-  VAL["Validate: internal, external, stability, usefulness"]
-  DATA --> SIM
-  SIM --> PCA
-  PCA -->|"reduce first"| KM
-  SIM --> DB
-  SIM --> GMM
-  PCA --> VIZ
-  SIM --> IF
-  KM --> VAL
-  DB --> VAL
-  GMM --> VAL
-  IF -->|"precision at k"| VAL
+  REP -->|"PCA before k-means"| GRP
+  GRP -->|"incl. precision at k"| JUDGE
   class DATA data
   class SIM client
   class KM,DB,GMM service

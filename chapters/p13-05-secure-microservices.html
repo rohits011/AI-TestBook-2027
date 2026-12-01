@@ -21,35 +21,31 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph EDGE["Edge zone"]
-    U["Browser or API client"]
-    GW["Gateway verifies token ❶"]
+    direction LR
+    U["Browser or API client"] --> GW["Gateway verifies token ❶"]
   end
-  subgraph MESH["Mesh zone: mTLS STRICT, default deny"]
-    PAY["payments-service"]
-    OPA["OPA decides, fails closed ❷"]
-    LED["ledger-service ❹"]
-  end
-  subgraph PLAT["Platform services"]
-    KC["Keycloak token exchange ❸"]
-    VA["Vault dynamic credentials ❺"]
+  subgraph ADMZ["Platform admission"]
     ADM["Admission: signed images only ❻"]
   end
-  subgraph DATA["Data and audit"]
-    DB[("PostgreSQL")]
-    AUD[("Hash-chained audit log")]
+  subgraph MESH["mTLS STRICT, default deny"]
+    direction LR
+    PAY["payments-service"] -->|"input document"| OPA["OPA decides, fails closed ❷"]
+    PAY -->|"exchange for ledger audience"| KC["Keycloak token exchange ❸"]
   end
-  U --> GW
-  GW -->|"user token"| PAY
-  PAY -->|"input document"| OPA
-  PAY -->|"exchange for ledger audience"| KC
-  PAY -->|"delegated token over mTLS"| LED
-  VA -->|"expiring DB user"| LED
-  LED --> DB
-  PAY -->|"decision id"| AUD
-  ADM -.->|"admits pods"| PAY
-  ADM -.->|"admits pods"| LED
+  subgraph LEDB["Ledger hop and its data"]
+    direction LR
+    VA["Vault dynamic credentials ❺"] -->|"expiring DB user"| LED["ledger-service ❹"]
+    LED --> DB[("PostgreSQL")]
+  end
+  subgraph AUDB["Audit"]
+    AUD[("Hash-chained audit log of decision ids")]
+  end
+  EDGE -->|"user token"| MESH
+  ADMZ -.->|"admits pods"| MESH
+  MESH -->|"delegated token over mTLS"| LEDB
+  MESH -->|"decision id"| AUDB
   class U risk
   class GW client
   class PAY,OPA,LED service
@@ -60,6 +56,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Authenticate at the edge.</b> The gateway verifies tokens, applies rate limits, strips inbound headers that internal services treat as trusted, and makes no business authorisation decision (§4.2).</li>

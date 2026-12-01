@@ -21,27 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph SUP["Supply chain"]
-    direction TB
+    direction LR
     R["Reviewed source, pinned deps"] --> B["Ephemeral CI build"]
     B --> SG["Sign, SBOM, provenance ❶"]
     SG --> RG["Registry"]
   end
   subgraph K8S["Cluster"]
-    direction TB
-    AD{"Admission verifies ❷"} --> POD["Restricted, non-root pod"]
+    direction LR
+    AD["Admission verifies ❷"] --> POD["Restricted, non-root pod"]
+    POD -->|"TLS 1.3"| PEER["Peer service via mTLS ❺"]
   end
   subgraph CLOUD["Cloud identity and keys"]
-    direction TB
+    direction LR
     WI["Workload identity token ❸"] --> STS["Short-lived role credentials"]
     STS --> SM["Secret manager"]
     STS --> KMS["KMS envelope encryption ❹"]
   end
-  PEER["Peer service via mTLS ❺"]
-  RG --> AD
-  POD --> WI
-  POD -->|"TLS 1.3"| PEER
+  SUP -->|"pull signed image"| K8S
+  K8S -->|"pod exchanges token"| CLOUD
   class R,RG data
   class B,SG infra
   class AD decision
@@ -53,6 +52,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

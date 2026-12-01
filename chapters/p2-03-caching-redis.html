@@ -21,26 +21,25 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph EDGE["Edge layers ❶"]
-    direction TB
+    direction LR
     CC["Client cache"] --> CDN["CDN or edge cache"]
     CDN --> GWC["Gateway micro-cache"]
   end
   subgraph APP["Application instance"]
-    direction TB
+    direction LR
     L1["Caffeine L1"] --> SF["Single-flight on miss ❷"]
   end
   subgraph RED["Redis or Valkey L2"]
-    direction TB
-    P["Primary: event loop, eviction ❸"] -->|"async replication"| RP["Replica ❹"]
+    P["Primary: event loop, eviction ❸"] -->|"async"| RP["Replica ❹"]
   end
-  DB[("Database, source of truth")]
-  CDC["CDC invalidation stream ❺"]
-  GWC --> L1
-  SF --> P
+  subgraph SOT["Source of truth"]
+    DB[("Database")] -->|"commit"| CDC["CDC invalidation stream ❺"]
+  end
+  EDGE -->|"miss"| APP
+  SF -->|"L1 miss"| P
   SF -->|"miss: load"| DB
-  DB --> CDC
   CDC -.->|"delete keys"| P
   CDC -.->|"broadcast"| L1
   class CC,CDN,GWC client
@@ -53,6 +52,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Layers before the app.</b> Client, CDN and gateway caches each have different scope, latency and invalidation characteristics; a client cache cannot be reliably invalidated (§3.2).</li>

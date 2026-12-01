@@ -21,37 +21,31 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph CI["CI: GitHub Actions"]
-    C["Small commit to main"]
-    T["Test stages, fast first ❶"]
-    B["Build once, scan, sign ❷"]
+    direction LR
+    C["Small commit to main"] --> T["Test stages, fast first ❶"]
+    T --> B["Build once, scan, sign ❷"]
   end
   subgraph DS["Artifacts and desired state"]
+    direction TB
     REG[("Registry: image by digest")]
     G[("GitOps repo: env directories ❸")]
   end
-  subgraph CL["Cluster"]
-    ACD["Argo CD pulls and reconciles ❹"]
-    RO["Rollouts canary with analysis ❺"]
-    P["Production traffic"]
-  end
   subgraph IAC["Infrastructure as code"]
-    TF["Terraform plan in PR, apply ❻"]
-    ST[("Remote state with lock")]
-    INF["VPC, cluster, database"]
+    direction LR
+    TF["Terraform plan in PR, apply ❻"] --> ST[("Remote state with lock")]
+    TF --> INF["VPC, cluster, database"]
   end
-  C --> T
-  T --> B
-  B -->|"push by digest"| REG
-  B -->|"PR bumps digest"| G
-  G -->|"pull"| ACD
-  REG -.->|"pull image"| RO
-  ACD --> RO
-  RO -->|"promote on success"| P
-  TF --> ST
-  TF --> INF
-  INF -.->|"hosts"| ACD
+  subgraph CL["Cluster"]
+    direction LR
+    ACD["Argo CD pulls and reconciles ❹"] --> RO["Rollouts canary with analysis ❺"]
+    RO -->|"promote on success"| P["Production traffic"]
+  end
+  CI -->|"push by digest; PR bumps digest"| DS
+  CI ~~~ IAC
+  DS -->|"pull desired state and image"| CL
+  IAC -.->|"hosts"| CL
   class C client
   class T,B,ACD,RO infra
   class REG,G,ST data
@@ -61,6 +55,8 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Fast feedback first.</b> Commit checks run unit tests, lint and secret scanning within minutes; integration tests with real dependencies follow, and flaky tests are treated as pipeline bugs (§3.2, §3.3).</li>

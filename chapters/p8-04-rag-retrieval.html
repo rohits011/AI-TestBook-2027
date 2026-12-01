@@ -21,38 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph IDXP["Indexing pipeline (asynchronous)"]
-    SRC["Source documents"]
-    PARSE["Parse to Markdown ❶"]
-    CHUNK["Chunk and enrich ❷"]
-    EMB["Embed passages"]
+flowchart TB
+  subgraph IDXP["Indexing pipeline: async"]
+    direction LR
+    SRC["Source documents"] --> PARSE["Parse to Markdown ❶"]
+    PARSE --> CHUNK["Chunk and enrich ❷"]
+    CHUNK --> EMB["Embed passages"]
   end
-  STORE[("Vector and lexical indexes")]
-  subgraph QP["Query pipeline (per request)"]
-    Q["User query"]
-    AUTH["Auth and ACL filter ❸"]
-    REW["Rewrite query"]
-    DENSE["Dense ANN search ❹"]
-    LEX["BM25 lexical search"]
-    FUSE["RRF fuse"]
-    RR["Cross-encoder rerank ❺"]
-    GEN["Generate, cite, validate ❻"]
+  subgraph QP["Query pipeline: per request"]
+    direction LR
+    Q["User query"] --> AUTH["Auth and ACL filter ❸"]
+    AUTH --> REW["Rewrite query"]
+    REW --> DENSE["Dense ANN search ❹"]
+    REW --> LEX["BM25 lexical search"]
+    STORE[("Shared vector and lexical indexes")] -.-> DENSE
+    STORE -.-> LEX
   end
-  SRC --> PARSE
-  PARSE --> CHUNK
-  CHUNK --> EMB
-  EMB --> STORE
-  Q --> AUTH
-  AUTH --> REW
-  REW --> DENSE
-  REW --> LEX
-  STORE -.-> DENSE
-  STORE -.-> LEX
-  DENSE --> FUSE
-  LEX --> FUSE
-  FUSE --> RR
-  RR -->|"pack to token budget"| GEN
+  subgraph ANS["Rank and answer"]
+    direction LR
+    FUSE["RRF fuse"] --> RR["Cross-encoder rerank ❺"]
+    RR -->|"token budget"| GEN["Generate, cite, validate ❻"]
+  end
+  IDXP -->|"write indexes"| QP
+  QP -->|"two candidate lists"| ANS
   class SRC,Q client
   class PARSE,CHUNK,EMB service
   class STORE data
@@ -64,6 +55,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Parse first.</b> Parsing quality caps everything downstream; convert everything to a normalised intermediate form such as Markdown with headings and tables preserved (§3.2).</li>

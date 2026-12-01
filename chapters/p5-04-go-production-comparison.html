@@ -21,27 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph TEST["go test"]
-    direction TB
+    direction LR
     U["Table tests, race detector ❶"] --> FZ["Fuzzing, httptest, testcontainers"]
     FZ --> BS{"benchstat gate ❷"}
+    BS -.->|"significant regression"| U
   end
-  subgraph BUILD["go build"]
-    direction TB
-    SB["Static binary with default.pgo ❸"] --> IMG["Distroless non-root image"]
-  end
-  subgraph RUN["Kubernetes pod"]
-    direction TB
-    RT["GOMAXPROCS, GOMEMLIMIT set ❹"] --> SD["Graceful shutdown budget"]
+  subgraph BR["go build, run in pod"]
+    direction LR
+    SB["PGO static binary ❸"] --> IMG["Distroless non-root image"]
+    IMG --> RT["GOMAXPROCS, GOMEMLIMIT set ❹"]
+    RT --> SD["Graceful shutdown budget"]
     RT --> OBS["pprof, tracer, OTel ❺"]
+    OBS -.-> SB
   end
-  DEC(["Language decision: Java, Go or Python ❻"])
-  BS -->|"no significant regression"| SB
-  BS -.->|"significant regression"| U
-  IMG --> RT
-  OBS -->|"production CPU profile"| SB
-  OBS -.->|"measurements inform"| DEC
+  subgraph DECIDE["Decide"]
+    DEC(["Language decision: Java, Go or Python, from your own measurements ❻"])
+  end
+  TEST -->|"no regression"| BR
+  BR -.->|"measurements inform"| DECIDE
   class U,FZ service
   class BS decision
   class DEC client
@@ -52,6 +51,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

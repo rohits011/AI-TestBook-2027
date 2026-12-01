@@ -21,29 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  K[("Kafka backbone ❶")]
+flowchart TB
   subgraph RIDE["A · Ride-sharing"]
-    direction TB
-    DRV["Driver location pings"] --> LOC["H3 location index shards ❷"]
+    direction LR
+    DRV["Driver location pings"] -->|"via Kafka"| LOC["H3 location index shards ❷"]
     LOC --> DISP["Dispatch and offers"]
     DISP --> TRIP[("Trip service, system of record")]
   end
   subgraph AN["B · Real-time analytics"]
-    direction TB
-    FL["Flink: watermarks, windows ❸"] --> OL[("Columnar OLAP store")]
+    direction LR
+    K[("Kafka backbone for A, B and C ❶")] --> FL["Flink: watermarks, windows ❸"]
+    FL --> OL[("Columnar OLAP store, sub-second queries")]
   end
   subgraph AI["C · AI chatbot platform"]
-    direction TB
+    direction LR
     U["Chat user"] --> GW["Gateway: token quotas ❹"]
     GW --> RET["Hybrid retrieval and rerank"]
     RET --> LLM["Model streams tokens via SSE ❺"]
   end
-  DRV --> K
-  K --> LOC
-  K --> FL
-  TRIP -->|"trip events"| K
-  K -.->|"backbone"| AI
+  RIDE -->|"pings and trip events"| AN
+  AN -.->|"backbone"| AI
   class DRV,U client
   class LOC,DISP,FL,GW,RET service
   class LLM risk
@@ -54,6 +51,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>One backbone.</b> Kafka is the backbone of all three systems, decoupling producers from processing and providing replay (§5.1, §5.2).</li>

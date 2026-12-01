@@ -21,34 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
   subgraph EDGE["Edge"]
-    U["User request"]
-    GW["Gateway sheds load ❶"]
+    direction LR
+    U["User request"] --> GW["Gateway sheds load ❶"]
   end
-  subgraph CALLER["Calling service: resilience layers"]
-    RT["Budgeted retry, jitter ❷"]
-    CB["Circuit breaker ❸"]
-    TL["Per-attempt timeout ❹"]
-    BH["Bulkhead permit ❺"]
+  subgraph CALLER["Calling service layers"]
+    direction LR
+    RT["Budgeted retry, jitter ❷"] --> CB["Circuit breaker ❸"]
+    CB -->|"closed, half-open"| TL["Per-attempt timeout ❹"]
+    TL --> BH["Bulkhead permit ❺"]
+  end
+  subgraph FAIL["Open breaker, full bulkhead"]
     FB["Fallback or fail fast"]
   end
   subgraph DEPS["Owner service and its data"]
-    SVC["Dependency service"]
-    LK["Lock service lease"]
-    ST[("Storage checks fencing token ❻")]
+    direction LR
+    SVC["Dependency service"] -->|"acquire lock"| LK["Lock service lease"]
+    LK -->|"grant with token"| SVC
+    SVC -->|"write with token"| ST[("Storage checks fencing token ❻")]
   end
-  U --> GW
-  GW -->|"admitted"| RT
-  RT --> CB
-  CB -->|"closed or half-open"| TL
-  CB -->|"open"| FB
-  TL --> BH
-  BH -->|"permit"| SVC
-  BH -->|"full"| FB
-  SVC -->|"acquire lock"| LK
-  LK -->|"grant with token"| SVC
-  SVC -->|"write with token"| ST
+  EDGE -->|"admitted"| CALLER
+  CALLER -->|"permit"| DEPS
+  CALLER -->|"open or full"| FAIL
   class U client
   class GW,LK infra
   class RT,TL,SVC service

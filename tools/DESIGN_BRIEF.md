@@ -85,12 +85,12 @@ Keep every sentence's meaning. Moving and reformatting text is fine; deleting su
   - quote any label that contains punctuation: `A["Label (detail)"]`;
   - HTML-escape `<`, `>` and `&`.
 - Run `python3 tools/build.py chapters/<file>.html` and fix every error.
-- Render-check your chapters (the server may already be running):
+- Run `python3 tools/quality_guard.py` and confirm no chapter lost content (see AGENTS.md section 1).
+- Render-check your chapters from the repository root. The script starts its own local server:
   ```
-  cd the repository root && (curl -s -o /dev/null localhost:8765 || (nohup python3 -m http.server 8765 >/dev/null 2>&1 &))
-  node /tmp/claude-0/-home-user-rohits011/154aedb6-2577-5bc8-beb2-b5c96324087a/scratchpad/check_all.js <chapter-id-prefix> ...
+  node tools/check_render.js <chapter-id-prefix> ...
   ```
-  This reports Mermaid render failures. Fix every one until it says "0 with problems".
+  This reports Mermaid render failures, widget failures and KaTeX errors. Fix every one until it says "0 with problems". First-time setup: `npm install --no-save playwright && npx playwright install chromium`.
 
 ## Rules
 

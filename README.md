@@ -60,14 +60,25 @@ assets/js/widgets*.js      interactive simulations (algo and ML bundles load on 
 assets/js/search-index.js  generated full-text index
 assets/vendor/             highlight.js 11.9.0, Mermaid 11.4.1, KaTeX 0.16.11 (MIT licences included)
 tools/build.py             validator + search-index generator (Python 3, no dependencies)
-AUTHORING.md               the contract every chapter follows (structure, components, quality bar)
+tools/quality_guard.py     quality ratchet: fails if an edited chapter lost content
+tools/check_render.js      headless-browser render check (Playwright)
+AGENTS.md                  conventions for AI tools and contributors (start here)
+AUTHORING.md               the HTML markup contract every chapter follows
 ```
 
-## Editing or adding chapters
+## Editing or adding chapters (people and AI tools)
 
-1. Add or modify the entry in `assets/js/toc.js`.
-2. Write `chapters/<id>.html` following [AUTHORING.md](AUTHORING.md). Every chapter has the same 17 sections, from Introduction through Further Reading.
-3. Run `python3 tools/build.py`. It validates structure, HTML escaping inside code and diagrams, and quiz answers, then regenerates the search index.
+**Read [AGENTS.md](AGENTS.md) first.** It holds all the conventions this book was written with, and any AI tool (Claude Code, Codex, Cursor, Copilot, Gemini, …) picks it up automatically. [AUTHORING.md](AUTHORING.md) has the exact HTML markup.
+
+The core rule is the **quality ratchet**: content may only be added or improved, never removed, shortened or simplified. Every change must pass three checks:
+
+```bash
+python3 tools/build.py                       # structure, escaping, quizzes, Mermaid lint; rebuilds search
+python3 tools/quality_guard.py               # fails if any edited chapter lost content
+node tools/check_render.js <chapter-ids>     # every diagram, widget and formula renders in a browser
+```
+
+The render check needs Playwright once: `npm install --no-save playwright && npx playwright install chromium`.
 
 ## Content policy
 

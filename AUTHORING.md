@@ -235,10 +235,15 @@ Embed with `<div class="widget" data-widget="NAME"></div>`, inside a `<figure cl
 
 ## 6. Quality bar
 
-* **Depth over breadth.** If a topic has subtopics, explain every subtopic — do not just name them. A chapter is typically 9,000–16,000 words of HTML content.
+> Read [`AGENTS.md`](AGENTS.md) too: it holds the full conventions, including the **quality ratchet** (content may only increase, enforced by `tools/quality_guard.py`) and the diagram, chart and colour-class conventions (AGENTS.md section 6).
+
+* **Depth over breadth.** If a topic has subtopics, explain every subtopic — do not just name them. Chapters run roughly 9,000–29,000 words, code included.
 * **Executable code.** Imports, package declarations, and versions where relevant. Mark partial snippets explicitly.
 * **No fabrication.** No invented quotes, statistics, URLs, benchmarks, or company stories. If you cannot verify a claim, either drop it or label it `Illustrative` / `Opinion`. Prefer linking to original sources (company engineering blogs, official docs, papers on arXiv/ACM/USENIX).
 * **Version-sensitive claims** (library versions, cloud limits, pricing, model names) get a `version` tag.
 * **Diagrams earn their place.** Every diagram is explained right after it.
 * **Security-defensive only.** Attack techniques are described so they can be prevented, with secure implementations; lab examples run locally.
-* Run `python3 tools/build.py` before finishing; it validates sections, escaping, and regenerates the search index.
+* Before finishing, run all three checks:
+  * `python3 tools/build.py` validates sections, escaping, quiz answers and Mermaid syntax, and regenerates the search index;
+  * `python3 tools/quality_guard.py` confirms no chapter lost content;
+  * `node tools/check_render.js <chapter-ids>` confirms every diagram, widget and formula renders in a real browser.

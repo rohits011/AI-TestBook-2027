@@ -2,3 +2,6 @@
 firebase-debug.log
 firebase-debug.*.log
 .firebase/
+__pycache__/
+*.pyc
+node_modules/

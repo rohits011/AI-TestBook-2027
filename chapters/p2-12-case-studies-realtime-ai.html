@@ -19,6 +19,51 @@
     <li><strong>Prerequisites:</strong> <a href="p2-05-replication-sharding.html">partitioning</a>, <a href="p2-07-kafka-event-driven.html">Kafka</a>, <a href="p2-02-scaling-traffic.html">rate limiting</a>, <a href="p2-03-caching-redis.html">caching</a>, and the design method of <a href="p2-10-case-studies-messaging.html">Chapter 2.10</a>. For the AI parts, <a href="p8-02-prompting-structured-tools.html">tool use</a>, <a href="p8-04-rag-retrieval.html">RAG</a> and <a href="p8-05-llm-reliability-operations.html">LLM reliability</a> go deeper.</li>
     <li><strong>You will be able to:</strong> choose and implement a geospatial index (geohash, quadtree, S2, H3) for moving objects; design dispatch and surge pricing; build a streaming pipeline with event time, watermarks and exactly-once sinks; choose an OLAP store and defend lambda versus kappa; and design a production LLM platform with a gateway, retrieval, SSE streaming, tool calling, guardrails, quotas, semantic caching, evaluation and model fallback.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  K[("Kafka backbone ❶")]
+  subgraph RIDE["A · Ride-sharing"]
+    direction TB
+    DRV["Driver location pings"] --> LOC["H3 location index shards ❷"]
+    LOC --> DISP["Dispatch and offers"]
+    DISP --> TRIP[("Trip service, system of record")]
+  end
+  subgraph AN["B · Real-time analytics"]
+    direction TB
+    FL["Flink: watermarks, windows ❸"] --> OL[("Columnar OLAP store")]
+  end
+  subgraph AI["C · AI chatbot platform"]
+    direction TB
+    U["Chat user"] --> GW["Gateway: token quotas ❹"]
+    GW --> RET["Hybrid retrieval and rerank"]
+    RET --> LLM["Model streams tokens via SSE ❺"]
+  end
+  DRV --> K
+  K --> LOC
+  K --> FL
+  TRIP -->|"trip events"| K
+  K -.->|"backbone"| AI
+  class DRV,U client
+  class LOC,DISP,FL,GW,RET service
+  class LLM risk
+  class TRIP,OL data
+  class K infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>One backbone.</b> Kafka is the backbone of all three systems, decoupling producers from processing and providing replay (§5.1, §5.2).</li>
+    <li><b>Spatial index in memory.</b> Locations are partitioned by city into in-memory H3 index shards, co-sharded with dispatch so candidate search is a local lookup (§3.1, §5.1).</li>
+    <li><b>Event time, not arrival time.</b> Watermarks decide when an event-time window can fire; checkpoints give exactly-once state (§3.3, §3.5, §5.2).</li>
+    <li><b>Quotas in tokens.</b> The gateway enforces token-aware rate limits and per-tenant budgets before any model call (§3.9, §5.3).</li>
+    <li><b>Stream the answer.</b> Retrieved context is assembled into the prompt and the model's tokens are streamed to the user with SSE (§3.8, §5.3).</li>
+  </ol>
+  <figcaption>The big picture: the three time-critical systems of this chapter around one event backbone: moving objects matched in under a second, events aggregated in event time, and an AI answer retrieved, metered and streamed.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -93,12 +138,12 @@ timeline
   <p>Every event has an <strong>event time</strong> (when it happened on the device) and a <strong>processing time</strong> (when your system saw it). Mobile events can arrive minutes late (tunnels, airplane mode). Aggregating by processing time is easy but wrong for "rides per minute"; aggregating by event time is correct but requires knowing when a window is complete. A <strong>watermark</strong> is the processor's assertion "I believe I have seen all events with event time ≤ t". Windows fire when the watermark passes their end; events arriving after that are <em>late</em> and are dropped, sent to a side output, or used to update an already-emitted result (allowed lateness). Watermarks are heuristics: too aggressive loses data, too conservative adds latency.</p>
 
   <h3>3.4 Windows</h3>
-  <ul>
-    <li><strong>Tumbling</strong> — fixed, non-overlapping (every minute).</li>
-    <li><strong>Sliding/hopping</strong> — fixed length, overlapping (5-minute window every minute).</li>
-    <li><strong>Session</strong> — bounded by inactivity gaps (a user's browsing session).</li>
-    <li><strong>Global with triggers</strong> — custom emission rules.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Non-overlapping</span><h4>Tumbling</h4><p><strong>Tumbling</strong> — fixed, non-overlapping (every minute).</p></div>
+    <div class="sb-step"><span class="sb-tag">Overlapping</span><h4>Sliding/hopping</h4><p><strong>Sliding/hopping</strong> — fixed length, overlapping (5-minute window every minute).</p></div>
+    <div class="sb-step"><span class="sb-tag">Gap-bounded</span><h4>Session</h4><p><strong>Session</strong> — bounded by inactivity gaps (a user's browsing session).</p></div>
+    <div class="sb-step"><span class="sb-tag">Custom</span><h4>Global with triggers</h4><p><strong>Global with triggers</strong> — custom emission rules.</p></div>
+  </div>
 
   <h3>3.5 Exactly-once in stream processing</h3>
   <p>"Exactly-once" in Flink means <em>exactly-once state</em>: after a failure, operator state is restored from a consistent checkpoint and input is replayed from the offsets recorded in that checkpoint, so each event affects state once. Flink's checkpoints are an adaptation of the Chandy–Lamport snapshot algorithm: barriers flow with the data and each operator snapshots its state when barriers from all inputs arrive. End-to-end exactly-once additionally requires the sink to participate: either <em>transactional</em> (Kafka transactions committed when the checkpoint completes — two-phase commit) or <em>idempotent</em> (upserts keyed by a deterministic ID, which OLAP stores such as Pinot support with upsert tables).</p>
@@ -123,12 +168,17 @@ timeline
 
   <h3>3.10 Top-K, heavy hitters and skewed keys</h3>
   <p>"Show the top 100 trending hashtags, songs or ads in the last 5 minutes" is one of the most common analytics interview prompts. It is hard for a reason the word "top" hides: to know the top 100 exactly, you must count <em>every</em> key, and the long tail of keys that appear once or twice can be far larger than memory.</p>
-  <p><strong>Exact approach, when it fits.</strong> If the number of distinct keys per window is manageable (millions, not billions), use a two-stage stream job: partition by key, count per key per window (a keyed tumbling or sliding window in Flink), then send each partition's local top K to a single global operator that merges them into the final top K. The local top-K step is correct because any key in the global top K must also be in the top K of the one partition that owns it, since a key is counted in exactly one partition.</p>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Millions of distinct keys</span><h4>Exact top K</h4>
+  <p><strong>Exact approach, when it fits.</strong> If the number of distinct keys per window is manageable (millions, not billions), use a two-stage stream job: partition by key, count per key per window (a keyed tumbling or sliding window in Flink), then send each partition's local top K to a single global operator that merges them into the final top K. The local top-K step is correct because any key in the global top K must also be in the top K of the one partition that owns it, since a key is counted in exactly one partition.</p></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Billions of distinct keys</span><h4>Approximate top K</h4>
   <p><strong>Approximate approach, when it does not.</strong> Two sketches dominate:</p>
   <ul>
     <li><strong>Count-min sketch</strong> (Cormode and Muthukrishnan, 2005): a \(d \times w\) array of counters with \(d\) hash functions. Each event increments one counter per row, and the estimate for a key is the <em>minimum</em> across its \(d\) counters. Estimates never undercount and overcount by at most \(\varepsilon N\) with probability \(1-\delta\) when \(w = \lceil e/\varepsilon \rceil\) and \(d = \lceil \ln(1/\delta) \rceil\), where \(N\) is the total count. For \(\varepsilon = 0.0001\) and \(\delta = 0.001\), that is about 27,183 × 7 counters, under a megabyte, whatever the number of keys. Pair it with a min-heap of the current K best candidates.</li>
     <li><strong>Space-Saving</strong> (Metwally, Agrawal and El Abbadi, 2005): keep exactly \(m\) counters. A new key that does not fit replaces the smallest counter and inherits its count plus one, which records an upper bound on its error. It is simple and accurate for skewed distributions, which is what "trending" data usually is.</li>
-  </ul>
+  </ul></div>
+  </div>
   <p>Sketches with identical dimensions and hash functions can be merged by adding them, so each partition keeps its own and a final operator combines them. For a "last 24 hours" ranking, keep per-minute sketches and add them up, or combine per-minute top-1000 lists. The latter is approximate because a key that is never in a minute's top 1000 is invisible. When counts drive money (ads billing), use sketches only for the dashboard and compute billable counts exactly in batch from raw events (the reconciliation path).</p>
   <p><strong>Skew.</strong> Partitioning by key sends a viral hashtag or a celebrity's ad to one partition, so one task does most of the work while the others sit idle, and the job's checkpoints wait for it. The standard fix is <strong>two-phase aggregation</strong>: add a random salt (<code>key#0..key#15</code>) so the hot key spreads over 16 tasks, pre-aggregate per salted key per window, then aggregate a second time by the real key. The second stage receives only 16 partial sums per window instead of millions of events. Flink and Spark SQL support local/global (two-phase) aggregation for exactly this reason. Detect skew with per-subtask records-in and busy-time metrics, not with job-level averages.</p>
 </section>
@@ -391,6 +441,21 @@ erDiagram
 
   <h4>Lambda versus kappa</h4>
   <p><strong>Lambda</strong> runs two code paths: streaming for fresh approximate results and batch for complete accurate ones, merged at query time. It tolerates a weak streaming layer but doubles logic (and the two implementations drift). <strong>Kappa</strong> runs one streaming code path; to fix a bug or change logic you deploy a new job version that re-reads the retained log (or the lake, with a bounded source) into a new output table, then switch readers. Kappa depends on (1) a replayable source with enough retention (Kafka with tiered storage, or a lakehouse table), (2) a stream processor with correct event-time semantics, and (3) idempotent or versioned sinks. Most modern platforms are kappa-shaped with a batch backfill path that runs the <em>same</em> code (Flink can run bounded sources), which keeps the main benefit — one codebase — while acknowledging that some historical recomputation is easier from the lake. Financially audited numbers (billing, payouts) are often still produced in batch from the lake for traceability.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Two code paths</span><h4>Lambda</h4><ul>
+      <li>Streaming for fresh approximate results, batch for complete accurate ones</li>
+      <li>Results merged at query time</li>
+      <li>Tolerates a weak streaming layer</li>
+      <li>Doubles logic, and the two implementations drift</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">One streaming code path</span><h4>Kappa</h4><ul>
+      <li>Fix a bug by deploying a new job version that re-reads the retained log into a new table, then switch readers</li>
+      <li>Needs a replayable source with enough retention</li>
+      <li>Needs correct event-time semantics in the stream processor</li>
+      <li>Needs idempotent or versioned sinks</li>
+    </ul></div>
+  </div>
 
   <h3>4.3 Case study C — Multi-tenant AI chatbot platform</h3>
   <p>We design a platform that lets many business tenants (internal product teams or external customers) deploy assistants grounded in their own documents, able to call tools (look up an order, create a ticket), embedded in their apps, with per-tenant controls on cost, safety and data isolation.</p>
@@ -1066,6 +1131,10 @@ xychart-beta
   bar [1, 7, 19, 37]
   line [1, 7, 19, 37]
 </pre>
+  <ul class="chart-notes">
+    <li><b>7</b> cells in a k = 1 disk: about 35 drivers at downtown density, enough for a match.</li>
+    <li><b>37</b> cells at k = 3: each extra ring adds 6k cells, so the lookup cost grows quadratically.</li>
+  </ul>
   <figcaption>Figure 12.15 — Ring growth from §6.2: the number of cells, and therefore the number of candidate lookups, grows quadratically with the search radius.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> each extra ring adds \(6k\) cells, so widening the search in sparse areas is affordable for a few steps but not unboundedly; this is why dispatch widens \(k\) incrementally (1..3 in Figure 12.8) rather than starting wide.</p>
@@ -1092,12 +1161,23 @@ xychart-beta
   y-axis "US$ per message" 0 --> 0.007
   bar [0.0064, 0.0039]
 </pre>
+  <ul class="chart-notes">
+    <li><b>$0.0064</b> per message with no prompt caching.</li>
+    <li><b>$0.0039</b> with a 60% cached prefix at a 90% discount: a 39% saving purely from prompt ordering.</li>
+  </ul>
   <figcaption>Figure 12.16 — Token economics from §6.5: about $0.0064 per message without caching versus about $0.0039 with a stable cached prefix. <span class="tag illus">Illustrative</span></figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the saving comes entirely from the input side; output tokens (\(t_o p_o = \$0.00175\)) are untouched by prompt caching, so concise answers are the other lever.</p>
 
   <h3>6.6 Concurrency of streams</h3>
   <p>Little's law again: open streams \(L = \lambda \cdot W\). With \(\lambda = 1{,}500\)/s and mean stream duration \(W = \text{TTFT} + t_o / \text{tokens per second} \approx 1 + 350/50 = 8\) s, \(L = 12{,}000\). Halving output length (concise answers) halves concurrency and output cost.</p>
+  <div class="infographic">
+    <p class="ig-title">One number from each system (worked examples in 6.2–6.6)</p>
+    <div class="ig-item"><b>~35</b><span class="ig-unit">drivers in a k = 1 disk</span><p>At 50 available drivers/km² downtown with resolution-9 cells; the suburbs need k ≈ 6 to 8.</p></div>
+    <div class="ig-item"><b>~1%</b><span class="ig-unit">events dropped or re-emitted</span><p>With δ = 30 s when the lateness distribution's 99th percentile is 25 s.</p></div>
+    <div class="ig-item"><b>39%</b><span class="ig-unit">saving per message</span><p>From a stable cached prompt prefix: about $0.0064 down to about $0.0039 (illustrative prices).</p></div>
+    <div class="ig-item"><b>12,000</b><span class="ig-unit">open streams</span><p>Little's law at 1,500 requests/s and a mean stream duration of about 8 s.</p></div>
+  </div>
 
   <h3>6.7 Reciprocal rank fusion</h3>
   <p>Hybrid retrieval fuses ranked lists without calibrating scores: each document's fused score is</p>

@@ -19,6 +19,62 @@
     <li><strong>Prerequisites:</strong> Comfortable with Spring Boot, Spring Security basics (you have configured a <code>SecurityFilterChain</code>), REST APIs, relational databases, CI pipelines.</li>
     <li><strong>You will be able to:</strong> apply CIA/AAA and least privilege to a design; run a STRIDE threat model on a data-flow diagram in a design review; explain and mitigate every OWASP Top 10:2025 category in a Spring service; design security logging that helps incident response without leaking secrets; triage vulnerabilities with CVSS, EPSS and CISA KEV and set realistic patch SLAs.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph OUT["Untrusted"]
+    U["Client or attacker"]
+  end
+  subgraph EDGE["Edge"]
+    GW["Gateway: TLS, rate limits ❶"]
+  end
+  subgraph APP["Spring service (trust boundary)"]
+    FC["Security filter chain ❷"]
+    AZ["Deny-by-default authorization"]
+    SVC["Ownership check in service ❸"]
+    REPO["Parameterised queries"]
+  end
+  subgraph DATA["Data"]
+    DB[("Database with RLS")]
+  end
+  subgraph OPS["Design and operations"]
+    TM["Threat model: DFD and STRIDE ❻"]
+    LOG["Audit log and alerts ❹"]
+    DEPS["Dependencies and build ❺"]
+    VM["Triage by CVSS, EPSS, KEV"]
+  end
+  U --> GW
+  GW --> FC
+  FC --> AZ
+  AZ --> SVC
+  SVC --> REPO
+  REPO --> DB
+  SVC -.->|"security events"| LOG
+  DEPS -->|"new CVE"| VM
+  VM -.->|"patch, redeploy"| APP
+  TM -.->|"controls placed"| APP
+  class U risk
+  class GW infra
+  class FC,AZ,SVC,REPO service
+  class DB data
+  class TM,LOG,VM client
+  class DEPS risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Layers that are independent.</b> Defense in depth layers gateway rate limiting, TLS, JWT validation, authorization, ownership checks, row-level security and audit logging; two layers that share a single point of failure are really one layer (§3.4).</li>
+    <li><b>The filter chain runs in order.</b> Headers, CORS, CSRF, authentication and finally <code>AuthorizationFilter</code> run before the <code>DispatcherServlet</code> invokes the controller (§4.1).</li>
+    <li><b>Authorization is business logic.</b> Spring will authenticate Alice and then let her read Bob's order unless the service checks ownership, which is why Broken Access Control is #1 (§3.2, §4.2).</li>
+    <li><b>Log and alert.</b> Accounting records who did what, when, from where and with what outcome; never sample authentication and authorization events (§3.2, §6.6).</li>
+    <li><b>Supply chain.</b> A single transitive dependency can make services remotely exploitable overnight; CVSS says how bad, EPSS how likely, KEV that it is being exploited (§2.5, §3.14).</li>
+    <li><b>Threat model first.</b> Draw a data-flow diagram with trust boundaries and apply STRIDE per element before it is built (§3.9, §3.10).</li>
+  </ol>
+  <figcaption>The big picture: one request crossing trust boundaries through layered, independent controls into the data store, with threat modeling, security logging and vulnerability management around it.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -101,11 +157,11 @@ timeline
 
   <h3>3.1 The CIA triad — what you are protecting</h3>
   <p>Every security requirement ultimately protects one of three properties of information or service:</p>
-  <ul>
-    <li><strong>Confidentiality</strong> — only authorised parties can read the data. Violations: a tenant reading another tenant's invoices, a stack trace leaking a connection string, an S3 bucket readable by the world, a log line containing a bearer token.</li>
-    <li><strong>Integrity</strong> — data and behaviour change only through authorised, correct operations. Violations: a user changing the <code>price</code> field in a checkout request, a mass-assignment bug that lets a user set <code>role=ADMIN</code>, a tampered build artifact, an unsigned webhook that lets anyone mark an order as paid.</li>
-    <li><strong>Availability</strong> — the system serves legitimate users when they need it. Violations: an unbounded <code>page_size</code> that makes the database scan ten million rows, a regular expression with catastrophic backtracking (ReDoS), a ransomware infection, a credential-stuffing wave that locks out real users.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Who can read</span><h4>Confidentiality</h4><p><strong>Confidentiality</strong> — only authorised parties can read the data. Violations: a tenant reading another tenant's invoices, a stack trace leaking a connection string, an S3 bucket readable by the world, a log line containing a bearer token.</p></div>
+    <div class="sb-step"><span class="sb-tag">Who can change</span><h4>Integrity</h4><p><strong>Integrity</strong> — data and behaviour change only through authorised, correct operations. Violations: a user changing the <code>price</code> field in a checkout request, a mass-assignment bug that lets a user set <code>role=ADMIN</code>, a tampered build artifact, an unsigned webhook that lets anyone mark an order as paid.</p></div>
+    <div class="sb-step"><span class="sb-tag">Who can use</span><h4>Availability</h4><p><strong>Availability</strong> — the system serves legitimate users when they need it. Violations: an unbounded <code>page_size</code> that makes the database scan ten million rows, a regular expression with catastrophic backtracking (ReDoS), a ransomware infection, a credential-stuffing wave that locks out real users.</p></div>
+  </div>
   <p>Two further properties are commonly added. <strong>Authenticity</strong> means you can trust the claimed origin of a message (a signed JWT, an HMAC-signed webhook). <strong>Non-repudiation</strong> means a party cannot credibly deny an action they took — usually achieved by digital signatures plus tamper-evident audit logs. For financial and healthcare backends, non-repudiation is often a regulatory requirement rather than a nice-to-have.</p>
   <div class="callout insight"><p class="callout-title">Insight</p><p>CIA properties conflict. Maximum confidentiality (encrypt everything, require MFA on every call) costs availability and usability. Maximum availability (fail open when the auth server is down) costs confidentiality and integrity. Security design is the explicit choice of where to sit on these trade-offs for each asset — not maximising all three.</p></div>
 
@@ -211,17 +267,30 @@ timeline
   <div class="callout warn"><p class="callout-title">The Top 10 is an awareness document, not a standard</p><p>OWASP itself says the Top 10 is not a complete checklist. If you need verifiable requirements for a security review or procurement, use the OWASP <strong>Application Security Verification Standard (ASVS)</strong>, whose version 5.0 was released in May 2025. For APIs also consult the API Security Top 10 2023 (Chapter 11.3) and for LLM features the LLM Top 10 2025 (Chapter 11.5).</p></div>
 
   <h3>3.14 Vulnerability identifiers and scores: CVE, CWE, CVSS, EPSS, KEV</h3>
-  <ul>
-    <li><strong>CVE</strong> — an identifier for a specific vulnerability in a specific product, e.g. CVE-2021-44228 (Log4Shell). Assigned by CVE Numbering Authorities (CNAs); enriched by NIST's National Vulnerability Database (NVD) and other databases (GitHub Advisory Database, OSV).</li>
-    <li><strong>CWE</strong> — Common Weakness Enumeration: a <em>class</em> of weakness, e.g. CWE-89 (SQL injection), CWE-639 (authorization bypass through user-controlled key, i.e. IDOR). OWASP categories are groups of CWEs.</li>
-    <li><strong>CVSS</strong> — Common Vulnerability Scoring System from FIRST. Version 4.0 was published in November 2023; much tooling still emits v3.1. The <em>Base</em> score (0.0–10.0) describes intrinsic severity; <em>Threat</em> (v4; "Temporal" in v3.1) and <em>Environmental</em> metrics adjust it for exploit maturity and your deployment. Most organisations wrongly use the Base score alone.</li>
-    <li><strong>EPSS</strong> — Exploit Prediction Scoring System, also from FIRST: a daily-updated probability (0–1) that a CVE will be exploited in the wild in the next 30 days, derived from a model trained on observed exploitation. Version 4 was released in March 2025.</li>
-    <li><strong>CISA KEV</strong> — the US Cybersecurity and Infrastructure Security Agency's Known Exploited Vulnerabilities catalog: CVEs with reliable evidence of active exploitation. US federal civilian agencies are required (Binding Operational Directive 22-01) to remediate them by a listed due date; everyone else should treat KEV membership as "patch now".</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">The vulnerability</span><h4>CVE</h4><p><strong>CVE</strong> — an identifier for a specific vulnerability in a specific product, e.g. CVE-2021-44228 (Log4Shell). Assigned by CVE Numbering Authorities (CNAs); enriched by NIST's National Vulnerability Database (NVD) and other databases (GitHub Advisory Database, OSV).</p></div>
+    <div class="sb-step"><span class="sb-tag">The weakness class</span><h4>CWE</h4><p><strong>CWE</strong> — Common Weakness Enumeration: a <em>class</em> of weakness, e.g. CWE-89 (SQL injection), CWE-639 (authorization bypass through user-controlled key, i.e. IDOR). OWASP categories are groups of CWEs.</p></div>
+    <div class="sb-step"><span class="sb-tag">How bad it could be</span><h4>CVSS</h4><p><strong>CVSS</strong> — Common Vulnerability Scoring System from FIRST. Version 4.0 was published in November 2023; much tooling still emits v3.1. The <em>Base</em> score (0.0–10.0) describes intrinsic severity; <em>Threat</em> (v4; "Temporal" in v3.1) and <em>Environmental</em> metrics adjust it for exploit maturity and your deployment. Most organisations wrongly use the Base score alone.</p></div>
+    <div class="sb-step"><span class="sb-tag">How likely, soon</span><h4>EPSS</h4><p><strong>EPSS</strong> — Exploit Prediction Scoring System, also from FIRST: a daily-updated probability (0–1) that a CVE will be exploited in the wild in the next 30 days, derived from a model trained on observed exploitation. Version 4 was released in March 2025.</p></div>
+    <div class="sb-step"><span class="sb-tag">Exploited now</span><h4>CISA KEV</h4><p><strong>CISA KEV</strong> — the US Cybersecurity and Infrastructure Security Agency's Known Exploited Vulnerabilities catalog: CVEs with reliable evidence of active exploitation. US federal civilian agencies are required (Binding Operational Directive 22-01) to remediate them by a listed due date; everyone else should treat KEV membership as "patch now".</p></div>
+  </div>
   <p>The combination matters: CVSS says how bad it <em>could</em> be, EPSS says how likely it is to be exploited soon, KEV says it <em>is</em> being exploited. Only a small minority of published CVEs are ever exploited in the wild, so prioritising purely by CVSS wastes effort on unexploited "criticals" while leaving exploited "highs" open.</p>
 
   <h3>3.15 Zero trust</h3>
   <p>The older model of network security was a castle and moat: a hard perimeter (firewall, VPN) and a trusted interior where anything on the corporate network or inside the VPC could call anything else. Zero trust rejects the trusted interior. Its core idea, set out in NIST SP 800-207 (2020) and popularised by Google's BeyondCorp papers (from 2014), is that <strong>network location grants no trust</strong>: every request is authenticated, authorised and encrypted on its own merits, using the identity of the user, the workload and the device, evaluated against policy at the time of the request.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">The older model</span><h4>Castle and moat</h4><ul>
+      <li>A hard perimeter: firewall, VPN</li>
+      <li>A trusted interior: anything on the corporate network or inside the VPC could call anything else</li>
+      <li>Network location grants trust</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">NIST SP 800-207, BeyondCorp</span><h4>Zero trust</h4><ul>
+      <li>Rejects the trusted interior: network location grants no trust</li>
+      <li>Every request is authenticated, authorised and encrypted on its own merits</li>
+      <li>Uses the identity of the user, the workload and the device, evaluated against policy at the time of the request</li>
+    </ul></div>
+  </div>
   <p>For a backend engineer this becomes concrete design rules rather than a product you buy:</p>
   <ul>
     <li><strong>Service-to-service calls carry identity</strong>: mTLS with workload certificates (a service mesh or SPIFFE IDs), or OAuth client-credentials tokens validated by the callee. "It came from inside the cluster" is not an authorisation decision.</li>
@@ -590,6 +659,11 @@ xychart-beta
   y-axis "Annual amount (currency units)" 0 --> 110000
   bar [100000, 30000, 10000]
 </pre>
+  <ul class="chart-notes">
+    <li><b>100,000</b> ALE without controls: SLE 40,000 × ARO 2.5.</li>
+    <li><b>30,000</b> the yearly cost of the bot-protection and MFA rollout.</li>
+    <li><b>10,000</b> ALE with controls, once ARO falls to 0.25.</li>
+  </ul>
   <figcaption>Figure 1.8 — Illustrative numbers from the paragraph above: SLE 40,000 × ARO 2.5 = 100,000; with a 30,000/year control ARO falls to 0.25 and ALE to 10,000.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the control is worth buying because the drop in ALE (100,000 − 10,000 = 90,000) exceeds its cost (30,000), leaving the net benefit of about 60,000. If the control cost bar were taller than the gap between the first and third bars, the control would not pay for itself on these numbers.</p>
@@ -614,6 +688,13 @@ xychart-beta
     <li><strong>Token entropy:</strong> 128 random bits gives \(2^{128} \approx 3.4\times10^{38}\) values; guessing is infeasible. A 32-bit value (e.g. <code>Random.nextInt()</code>) has 4.3 billion and is brute-forceable.</li>
     <li><strong>Log volume:</strong> <span class="tag illus">Illustrative</span> 2,000 req/s × 1 KB structured log line ≈ 2 MB/s ≈ 170 GB/day. Security logging is a capacity decision; sample access logs, but never sample authentication and authorization events.</li>
   </ul>
+  <div class="infographic">
+    <p class="ig-title">Security operations, back of the envelope</p>
+    <div class="ig-item"><b>5 × 10<sup>−6</sup></b><span class="ig-unit">success chance per OTP code</span><p>A 6-digit OTP has 10<sup>6</sup> values; with 5 attempts per code lifetime this is the attacker's chance.</p></div>
+    <div class="ig-item"><b>&lt; 3 hours</b><span class="ig-unit">to enumerate without throttling</span><p>At 100 requests/s, which is why rate limiting is part of authentication.</p></div>
+    <div class="ig-item"><b>≈ 3.4 × 10<sup>38</sup></b><span class="ig-unit">values in 128 random bits</span><p>Guessing is infeasible; a 32-bit value has 4.3 billion and is brute-forceable.</p></div>
+    <div class="ig-item"><b>≈ 170 GB/day</b><span class="ig-unit">2,000 req/s × 1 KB log line</span><p>Security logging is a capacity decision (illustrative).</p></div>
+  </div>
 </section>
 
 <section id="code">

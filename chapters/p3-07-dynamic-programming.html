@@ -19,6 +19,41 @@
     <li><strong>Prerequisites:</strong> <a href="p3-01-complexity-arrays-hashing.html">Chapter 1 (complexity, hashing)</a>, <a href="p3-04-trees-heaps-tries.html">Chapter 4 (tree recursion)</a>, <a href="p3-05-graphs.html">Chapter 5 (topological sort)</a> and especially <a href="p3-06-recursion-backtracking-greedy.html">Chapter 6 (recursion, backtracking, greedy)</a>.</li>
     <li><strong>You will be able to:</strong> decide quickly whether a problem is a DP; define a state that captures exactly the information the future needs; write the recurrence, base cases and evaluation order; convert between memoised recursion and tabulation; shrink tables to rolling arrays without breaking dependencies; solve the knapsack family, LIS in \(O(n \log n)\), LCS, edit distance, interval, tree, bitmask and DAG problems; reconstruct the optimal choice sequence, not just its value; and explain where DP runs inside real systems such as diff tools, fuzzy search and query optimisers.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  P["Problem with choices"] --> Q{"Optimal substructure and overlapping subproblems? ❶"}
+  Q -->|"no: independent parts"| DC["Divide and conquer"]
+  Q -->|"no: exchange argument"| GR["Greedy"]
+  Q -->|"yes"| S1
+  subgraph METHOD["The five-step design method"]
+    S1["Define the state ❷"] --> S2["Transition: last decision ❸"] --> S3["Base cases"] --> S4["Evaluation order ❹"] --> S5["Answer and reconstruction ❻"]
+  end
+  S4 --> TD["Top-down: memoised recursion"]
+  S4 --> BU["Bottom-up: table filled by loops"]
+  BU --> SP["Keep only the dependency window ❺"]
+  class P client
+  class Q decision
+  class DC,GR infra
+  class S1,S2,S3,S4,S5 service
+  class TD,BU,SP data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Recognise a DP.</b> Optimal substructure lets the best answer be built from best answers to strictly smaller subproblems; overlapping subproblems means there are far fewer distinct states than recursive calls (§3.1, §3.6).</li>
+    <li><b>Name the state precisely.</b> Write a sentence of the form "dp[i][j] is the minimum/maximum/number of ways/whether ... for ..."; ambiguity here is the root of most wrong answers (§3.2).</li>
+    <li><b>Ask about the last decision.</b> Each option for the final choice leaves a smaller subproblem, combined with min, max, + or || (§3.2, §3.7).</li>
+    <li><b>Order the evaluation.</b> Every state is computed after the states it reads: top-down memoisation finds the order automatically, bottom-up tabulation needs it worked out (§3.3).</li>
+    <li><b>Compress the table.</b> If row i reads only row i−1, a rolling array suffices; in 0/1 knapsack capacities must then be visited from high to low (§3.4).</li>
+    <li><b>Recover the choices.</b> Re-derive decisions backwards from the full table, or keep parent pointers when the table has been compressed (§3.8).</li>
+  </ol>
+  <figcaption>The big picture: from "is this a DP?" to a reconstructed answer: the five-step method turns a recurrence into a state graph that is evaluated once per state, top-down or bottom-up, and then compressed and walked back.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -90,8 +125,15 @@ timeline
   <h2>3. Fundamentals: The Method Behind Every Recurrence</h2>
 
   <h3>3.1 Optimal substructure and overlapping subproblems, precisely</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Condition 1 · correctness</span><h4>Optimal substructure</h4>
   <p>Let a problem instance be described by some parameters. A <strong>subproblem</strong> is the same question asked about smaller parameters. <strong>Optimal substructure</strong> holds when there is a recurrence expressing the optimal value for the parameters in terms of optimal values for strictly smaller parameters, combined with a cheap local decision. The standard proof technique is <em>cut and paste</em>: suppose the optimal solution used a sub-solution that was not optimal for its subproblem; cut that sub-solution out, paste in a better one, and the whole solution improves, contradicting optimality. The paste step only works if the subproblems are <em>independent</em>: the choice made in one must not constrain the other. That is exactly what fails for longest simple paths: the best path from A to B and the best path from B to C may share vertices, so gluing them does not give a simple path.</p>
+  </div>
+  <div class="cmp-vs" aria-hidden="true">and</div>
+  <div class="cmp-col"><span class="cmp-tag">Condition 2 · efficiency</span><h4>Overlapping subproblems</h4>
   <p><strong>Overlapping subproblems</strong> means the number of distinct subproblems is much smaller than the number of recursive calls. Naive Fibonacci makes \(\Theta(\varphi^n)\) calls but has only \(n+1\) distinct arguments. When you can count the distinct states and that count is polynomial, DP will be polynomial.</p>
+  </div>
+  </div>
 
   <h3>3.2 A five-step design method</h3>
   <p>Every DP in this chapter is designed by the same five steps. Write them down explicitly in an interview; they are also the outline of your explanation.</p>
@@ -105,8 +147,15 @@ timeline
   <p>MIT's 6.006 course teaches the same idea under the acronym SRTBOT (Subproblems, Relations, Topological order, Base cases, Original problem, Time); the names differ but the discipline is identical.</p>
 
   <h3>3.3 Top-down (memoisation) versus bottom-up (tabulation)</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Memoisation</span><h4>Top-down</h4>
   <p><strong>Top-down</strong> writes the recurrence as a recursive function and caches results. Its advantages: it is a direct transcription of the reasoning, it computes only the states that are actually reachable (useful when the state space is sparse), and the evaluation order is automatic. Its costs: recursion depth equals the longest dependency chain (a 10<sup>5</sup>-long chain will overflow a default JVM thread stack), each call has overhead, and a hash-map memo is slow.</p>
+  </div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Tabulation</span><h4>Bottom-up</h4>
   <p><strong>Bottom-up</strong> allocates the table and fills it with loops in an order that respects dependencies. Its advantages: no recursion, tight cache-friendly loops, and visible dependency structure, which is what makes space optimisation possible. Its costs: you must work out the order yourself, and it computes every state even if most are unreachable.</p>
+  </div>
+  </div>
   <p>In interviews, a good default is to reason top-down, code whichever form you are more fluent in, and be ready to convert. Conversion is mechanical: the memo array becomes the table, the base cases become initial assignments, the recursive calls become array reads, and the evaluation order becomes loop bounds.</p>
 
   <h3>3.4 Space optimisation: keep only the dependency window</h3>
@@ -473,6 +522,13 @@ stateDiagram-v2
 
   <h3>6.8 Back-of-envelope: what fits in an interview time limit</h3>
   <p>A Java solution doing simple array arithmetic runs roughly \(10^8\) to \(10^9\) inner-loop iterations per second on modern hardware <span class="tag illus">Illustrative</span>. Memory: a <code>long[5001][5001]</code> table is 200&nbsp;MB, which exceeds typical judge limits; a <code>long[2][5001]</code> rolling table is 80&nbsp;KB. Counting problems overflow fast: the number of lattice paths in a 34 &times; 34 grid, \(\binom{66}{33} \approx 7.2 \times 10^{18}\), is already near <code>Long.MAX_VALUE</code> (\(9.2 \times 10^{18}\)), which is why such problems specify a modulus such as \(10^9+7\).</p>
+  <div class="infographic">
+    <p class="ig-title">State counts that decide whether a DP fits</p>
+    <div class="ig-item"><b>2.7×10<sup>8</sup></b><span class="ig-unit">naive Fibonacci calls, n = 40</span><p>Naive recursion makes Θ(1.618<sup>n</sup>) calls; with memoisation there are at most 2n − 1 (§6.2).</p></div>
+    <div class="ig-item"><b>2×10<sup>7</sup></b><span class="ig-unit">interval DP, n = 500</span><p>About Θ(n<sup>3</sup>/6) operations, fine; for n = 5000 it is 2×10<sup>10</sup>, not fine (§6.5).</p></div>
+    <div class="ig-item"><b>n ≤ 20</b><span class="ig-unit">signals bitmask DP</span><p>2<sup>20</sup>·20 ≈ 2.1×10<sup>7</sup> states (84 MB as int); at n = 25 the memory alone is 3.4 GB (§6.7).</p></div>
+    <div class="ig-item"><b>200 MB</b><span class="ig-unit">long[5001][5001]</span><p>Exceeds typical judge limits; a long[2][5001] rolling table is 80 KB (§6.8).</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1334,23 +1390,38 @@ public class DagDp {
 <section id="applications">
   <h2>8. Applications: Where DP Runs in Backend Systems</h2>
 
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">LCS and edit distance</span>
   <h3>8.1 Diffing, patching and merging</h3>
   <p>Every code review tool, configuration drift detector and "show changes" feature computes a minimal edit script between two sequences of lines, which is the LCS / edit-distance family. Production implementations add three things to the textbook table: they work on <em>lines</em> (or tokens) hashed to integers so comparisons are cheap; they strip the common prefix and suffix first, which in typical edits removes almost everything; and they use the Myers \(O((n+m)D)\) algorithm or heuristics such as patience and histogram diff rather than the full \(O(nm)\) table. Three-way merge (what <code>git merge</code> does per file) runs a diff of base against each side and combines the edit scripts. Database schema migration tools and Kubernetes' <code>kubectl diff</code> rely on the same idea of a minimal, human-readable change set.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">String distance</span>
   <h3>8.2 Fuzzy search, spell correction and record matching</h3>
   <p>"Did you mean", typo-tolerant product search, deduplicating customer records and matching addresses all need a string distance. Levenshtein is the base; Damerau–Levenshtein adds transpositions (the most common typing error); weighted variants make keyboard-adjacent substitutions cheaper. Computing a full DP against every term in a large dictionary is too slow, so search engines bound the distance (Lucene and Elasticsearch allow at most 2 edits) and use Levenshtein automata or a BK-tree to prune candidates; with a bound <var>k</var>, Ukkonen's banded DP computes only the cells within <var>k</var> of the diagonal, \(O(k \cdot \min(n,m))\).</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Knapsack</span>
   <h3>8.3 Resource allocation: knapsacks in disguise</h3>
   <p>Many planning features are knapsack problems with business words: choose which batch jobs to run tonight within a CPU-hour budget to maximise value; pick which features or caches to fit in a fixed memory budget; select ad placements under a spend cap; decide which tests to run in a time-boxed CI stage to maximise covered risk; pack containers onto a node (a multi-dimensional variant, usually solved heuristically). When the capacity is small and integral (minutes, gigabytes rounded), the exact \(O(nW)\) DP is entirely practical and gives a provably optimal plan, which is easier to defend than a heuristic.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">DP over subsets</span>
   <h3>8.4 Query optimisation</h3>
   <p>A relational optimiser choosing the join order for <var>n</var> tables faces \(n!\) orders and Catalan-many tree shapes. System R's insight was a DP over <em>subsets</em> of tables: the best plan for joining the set <var>S</var> is the cheapest combination of a best plan for <var>S</var>\{<var>t</var>} with a join to <var>t</var> (left-deep trees) or of best plans for any split of <var>S</var> (bushy trees). It is a bitmask DP, so it is exponential in the number of tables; this is why PostgreSQL switches to a genetic heuristic beyond a threshold and why queries joining dozens of tables sometimes get surprising plans.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">DP over positions and states</span>
   <h3>8.5 Decoding and segmentation</h3>
   <p>Viterbi decoding (most likely hidden-state sequence) is a DP over (position, state) and underlies classic speech recognition, part-of-speech tagging and error-correcting codes. Word segmentation for languages without spaces, and search-query segmentation ("newyorkhotels" into "new york hotels"), is a 1-D DP over split points maximising a language-model score. Text justification in TeX and in some rich-text editors is a DAG shortest path over breakpoints. Even pricing problems, such as "cheapest combination of 1-day, 7-day and 30-day passes to cover these dates", are 1-D DPs over the calendar.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Longest path in a DAG</span>
   <h3>8.6 Workflow and build scheduling</h3>
   <p>As §7.9 shows, the earliest-finish time of a DAG of jobs is a longest-path DP. Build systems use it to prioritise jobs on the critical path when workers are scarce; CI dashboards use it to explain why a pipeline takes 24 minutes; workflow engines such as Airflow or Temporal-based orchestrators expose the same dependency graphs on which you can run it. Caching of intermediate build artefacts (Bazel, Gradle's build cache) is memoisation at the scale of a whole build: a task's output is keyed by a hash of its inputs, so a task is executed once per distinct input state.</p>
+  </div>
+  </div>
+
 </section>
 
 <section id="case-studies">

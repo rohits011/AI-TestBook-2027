@@ -19,6 +19,50 @@
     <li><strong>Prerequisites:</strong> <a href="p2-01-system-design-foundations.html">Chapter 1</a> (latency numbers, percentiles), <a href="p2-02-scaling-traffic.html">Chapter 2</a> (stateless services, Redis + Lua). You have used Spring's <code>@Cacheable</code> and Spring Data Redis.</li>
     <li><strong>You will be able to:</strong> pick the right caching layer and pattern for a workload; reason about consistency between cache and database including race conditions; prevent stampedes with locking, coalescing and probabilistic early expiration; handle hot keys, penetration and avalanches; choose eviction policies from workload shape; build a Caffeine + Redis two-level cache in Spring with cross-instance invalidation; and explain Redis's threading model, encodings, persistence, replication, Sentinel and Cluster at interview depth.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Edge layers ❶"]
+    direction TB
+    CC["Client cache"] --> CDN["CDN or edge cache"]
+    CDN --> GWC["Gateway micro-cache"]
+  end
+  subgraph APP["Application instance"]
+    direction TB
+    L1["Caffeine L1"] --> SF["Single-flight on miss ❷"]
+  end
+  subgraph RED["Redis or Valkey L2"]
+    direction TB
+    P["Primary: event loop, eviction ❸"] -->|"async replication"| RP["Replica ❹"]
+  end
+  DB[("Database, source of truth")]
+  CDC["CDC invalidation stream ❺"]
+  GWC --> L1
+  SF --> P
+  SF -->|"miss: load"| DB
+  DB --> CDC
+  CDC -.->|"delete keys"| P
+  CDC -.->|"broadcast"| L1
+  class CC,CDN,GWC client
+  class L1,SF service
+  class P,RP infra
+  class DB data
+  class CDC risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Layers before the app.</b> Client, CDN and gateway caches each have different scope, latency and invalidation characteristics; a client cache cannot be reliably invalidated (§3.2).</li>
+    <li><b>Collapse the herd.</b> On a miss, only one caller recomputes (single-flight or a short Redis lock), or a reader refreshes early with XFetch, so a stampede never forms (§3.6, §6.4).</li>
+    <li><b>One thread, sampled eviction.</b> Redis executes commands on a single event loop and evicts by sampling approximated LRU or LFU (§4.1, §4.4).</li>
+    <li><b>Asynchronous replicas.</b> Clients are acknowledged before replicas receive a write, so a failover can lose acknowledged writes (§4.6).</li>
+    <li><b>Invalidate on commit.</b> Write the database first, then delete; CDC invalidation catches every writer, with a TTL as the safety net (§3.4, §3.5).</li>
+  </ol>
+  <figcaption>The big picture: a read's path through client, edge, in-process and Redis caches to the database, and how a committed write flows back as invalidations.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -105,13 +149,13 @@ timeline
   <p><strong>Pull versus push CDNs.</strong> Most CDN use today is <em>pull</em> (origin-pull): the edge fetches an object from your origin on the first miss, caches it according to <code>Cache-Control</code> or CDN rules, and serves later requests itself. You upload nothing and storage at the edge follows demand, but the first user in each region pays the miss, and a sudden purge sends a burst of misses to the origin (use an origin shield, a mid-tier cache that collapses those misses). A <em>push</em> CDN (or "CDN storage") has you upload content ahead of time; the CDN serves it without ever calling an origin. Push suits large, rarely changing files (installers, video renditions, game patches) and launches where the first-request miss storm is unacceptable; it costs you an upload pipeline and explicit lifecycle management. Many sites use both: pull for the web app and API responses, push or object-storage origins for big media. For versioned static assets, the simplest invalidation strategy is none at all: put a content hash in the file name (<code>app.3f9a1c.js</code>), cache it for a year as <code>immutable</code>, and change the reference in the short-lived HTML.</p>
 
   <h3>3.3 Read and write patterns</h3>
-  <ul>
-    <li><strong>Cache-aside (lazy loading).</strong> The application checks the cache; on a miss it reads the database and populates the cache; on a write it updates the database and then <em>deletes</em> (invalidates) the cache entry. The cache is a passive store. This is the default for Redis and what Spring's <code>@Cacheable</code>/<code>@CacheEvict</code> implement. Strengths: only requested data is cached; a cache outage degrades to database reads rather than failure; simple. Weaknesses: every miss costs three steps; stale data is possible in races (§3.5); a cold cache sends all traffic to the database.</li>
-    <li><strong>Read-through.</strong> The application asks the cache, and the cache itself loads from the data source on a miss using a configured loader. Caffeine's <code>LoadingCache</code> is read-through; so are some managed caching proxies. The application code is simpler and loading can be coalesced inside the cache. The cache must know how to reach the data source.</li>
-    <li><strong>Write-through.</strong> Writes go to the cache, which synchronously writes to the data source before acknowledging. The cache is always populated with fresh data for written keys. Costs write latency (two writes per write) and caches data that may never be read. Useful when reads immediately follow writes.</li>
-    <li><strong>Write-behind (write-back).</strong> Writes go to the cache and are acknowledged immediately; the cache flushes to the data source asynchronously, often batched and coalesced (ten updates to a counter become one database write). Very low write latency and reduced database load, at the cost of durability risk (writes in the cache are lost if it fails before flushing) and eventual consistency for anyone reading the database directly. Suitable for counters, analytics, view counts, rate-limit state; dangerous for orders and payments.</li>
-    <li><strong>Refresh-ahead.</strong> The cache proactively reloads entries that are about to expire if they are still being accessed, so popular keys never experience a miss. Caffeine's <code>refreshAfterWrite</code> does this: after the refresh interval, the next read returns the current (slightly stale) value immediately and triggers an asynchronous reload. Reduces latency spikes and stampedes on hot keys; wastes work if the prediction is wrong.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">App loads on miss</span><h4>Cache-aside</h4><p><strong>Cache-aside (lazy loading).</strong> The application checks the cache; on a miss it reads the database and populates the cache; on a write it updates the database and then <em>deletes</em> (invalidates) the cache entry. The cache is a passive store. This is the default for Redis and what Spring's <code>@Cacheable</code>/<code>@CacheEvict</code> implement. Strengths: only requested data is cached; a cache outage degrades to database reads rather than failure; simple. Weaknesses: every miss costs three steps; stale data is possible in races (§3.5); a cold cache sends all traffic to the database.</p></div>
+    <div class="sb-step"><span class="sb-tag">Cache loads on miss</span><h4>Read-through</h4><p><strong>Read-through.</strong> The application asks the cache, and the cache itself loads from the data source on a miss using a configured loader. Caffeine's <code>LoadingCache</code> is read-through; so are some managed caching proxies. The application code is simpler and loading can be coalesced inside the cache. The cache must know how to reach the data source.</p></div>
+    <div class="sb-step"><span class="sb-tag">Synchronous write</span><h4>Write-through</h4><p><strong>Write-through.</strong> Writes go to the cache, which synchronously writes to the data source before acknowledging. The cache is always populated with fresh data for written keys. Costs write latency (two writes per write) and caches data that may never be read. Useful when reads immediately follow writes.</p></div>
+    <div class="sb-step"><span class="sb-tag">Asynchronous write</span><h4>Write-behind</h4><p><strong>Write-behind (write-back).</strong> Writes go to the cache and are acknowledged immediately; the cache flushes to the data source asynchronously, often batched and coalesced (ten updates to a counter become one database write). Very low write latency and reduced database load, at the cost of durability risk (writes in the cache are lost if it fails before flushing) and eventual consistency for anyone reading the database directly. Suitable for counters, analytics, view counts, rate-limit state; dangerous for orders and payments.</p></div>
+    <div class="sb-step"><span class="sb-tag">Reload before expiry</span><h4>Refresh-ahead</h4><p><strong>Refresh-ahead.</strong> The cache proactively reloads entries that are about to expire if they are still being accessed, so popular keys never experience a miss. Caffeine's <code>refreshAfterWrite</code> does this: after the refresh interval, the next read returns the current (slightly stale) value immediately and triggers an asynchronous reload. Reduces latency spikes and stampedes on hot keys; wastes work if the prediction is wrong.</p></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Pattern</th><th>Who loads on miss</th><th>Write path</th><th>Staleness</th><th>Failure mode</th></tr></thead>
     <tbody>
@@ -183,11 +227,11 @@ flowchart LR
 
   <h3>3.8 Penetration, breakdown and avalanche</h3>
   <p>Three failure modes are often grouped together, especially in Chinese-language engineering literature where the terms originated:</p>
-  <ul>
-    <li><strong>Cache penetration</strong>: requests for keys that do not exist in the database (random IDs from a scraper or attacker, or a bug) always miss the cache and always hit the database. Fixes: <strong>negative caching</strong> (cache "not found" with a short TTL, e.g. 30–60 s); a <strong>Bloom filter</strong> of all valid IDs checked before the cache (a "definitely not present" answer skips both cache and database; Redis 8 and Valkey both offer Bloom filters, or keep one in memory); input validation and rate limiting.</li>
-    <li><strong>Cache breakdown</strong>: a single hot key expires and the stampede of §3.6 follows. Fixes: as in §3.6, plus never expiring the hottest keys and refreshing them proactively.</li>
-    <li><strong>Cache avalanche</strong>: many keys expire at once (all loaded at startup with the same TTL, or a bulk import), or the whole cache becomes unavailable (node failure, flush, restart), so the database receives a large fraction of all reads simultaneously. Fixes: <strong>TTL jitter</strong> (TTL = base ± random 10–20%); highly available cache tiers (replicas, Cluster); circuit breakers and load shedding in front of the database; gradual warm-up (pre-populate the hottest keys before taking traffic); and capacity planning that knows what the database can serve with a cold cache.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Keys that don't exist</span><h4>Penetration</h4><p><strong>Cache penetration</strong>: requests for keys that do not exist in the database (random IDs from a scraper or attacker, or a bug) always miss the cache and always hit the database. Fixes: <strong>negative caching</strong> (cache "not found" with a short TTL, e.g. 30–60 s); a <strong>Bloom filter</strong> of all valid IDs checked before the cache (a "definitely not present" answer skips both cache and database; Redis 8 and Valkey both offer Bloom filters, or keep one in memory); input validation and rate limiting.</p></div>
+    <div class="sb-step"><span class="sb-tag">One hot key expires</span><h4>Breakdown</h4><p><strong>Cache breakdown</strong>: a single hot key expires and the stampede of §3.6 follows. Fixes: as in §3.6, plus never expiring the hottest keys and refreshing them proactively.</p></div>
+    <div class="sb-step"><span class="sb-tag">Many keys at once</span><h4>Avalanche</h4><p><strong>Cache avalanche</strong>: many keys expire at once (all loaded at startup with the same TTL, or a bulk import), or the whole cache becomes unavailable (node failure, flush, restart), so the database receives a large fraction of all reads simultaneously. Fixes: <strong>TTL jitter</strong> (TTL = base ± random 10–20%); highly available cache tiers (replicas, Cluster); circuit breakers and load shedding in front of the database; gradual warm-up (pre-populate the hottest keys before taking traffic); and capacity planning that knows what the database can serve with a cold cache.</p></div>
+  </div>
 
   <h3>3.9 Eviction policies</h3>
   <p>When the cache is full, the eviction policy decides what to remove. Belady's optimal policy evicts the item whose next use is furthest in the future; real policies estimate that from history.</p>
@@ -377,8 +421,13 @@ sequenceDiagram
   <div class="callout tip"><p class="callout-title">Tip</p><p>For read-modify-write logic, a Lua script is usually simpler and faster than <code>WATCH</code> loops.</p></div>
 
   <h3>4.11 Pub/Sub versus Streams</h3>
-  <p><strong>Pub/Sub</strong> is fire-and-forget fan-out: messages published to a channel are pushed to currently connected subscribers and then forgotten. A subscriber that is disconnected, slow (its output buffer exceeds <code>client-output-buffer-limit pubsub</code>, after which it is disconnected) or not yet started misses messages. In Cluster, classic pub/sub broadcasts every message to every node; <strong>sharded pub/sub</strong> (7.0+, <code>SPUBLISH</code>/<code>SSUBSCRIBE</code>) routes channels by slot instead. Good for cache invalidation broadcasts (where a missed message is backstopped by TTL) and ephemeral notifications.</p>
-  <p><strong>Streams</strong> (5.0+) are an append-only log data type: entries with IDs (<code>millisecondsTime-sequence</code>) stored in a radix tree of listpacks. Consumers read by ID (<code>XREAD</code>), can block for new entries, and <strong>consumer groups</strong> (<code>XREADGROUP</code>) distribute entries among consumers with per-consumer pending entries lists, explicit acknowledgement (<code>XACK</code>), and reclaiming of stuck messages (<code>XAUTOCLAIM</code>). Streams are persistent (subject to Redis persistence) and replayable, with length caps (<code>XADD ... MAXLEN ~ 1000000</code>). They are a lightweight alternative to Kafka for modest volumes within one Redis node's memory; Chapter 7 compares them properly.</p>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Ephemeral fan-out</span><h4>Pub/Sub</h4>
+  <p><strong>Pub/Sub</strong> is fire-and-forget fan-out: messages published to a channel are pushed to currently connected subscribers and then forgotten. A subscriber that is disconnected, slow (its output buffer exceeds <code>client-output-buffer-limit pubsub</code>, after which it is disconnected) or not yet started misses messages. In Cluster, classic pub/sub broadcasts every message to every node; <strong>sharded pub/sub</strong> (7.0+, <code>SPUBLISH</code>/<code>SSUBSCRIBE</code>) routes channels by slot instead. Good for cache invalidation broadcasts (where a missed message is backstopped by TTL) and ephemeral notifications.</p></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Persistent log</span><h4>Streams</h4>
+  <p><strong>Streams</strong> (5.0+) are an append-only log data type: entries with IDs (<code>millisecondsTime-sequence</code>) stored in a radix tree of listpacks. Consumers read by ID (<code>XREAD</code>), can block for new entries, and <strong>consumer groups</strong> (<code>XREADGROUP</code>) distribute entries among consumers with per-consumer pending entries lists, explicit acknowledgement (<code>XACK</code>), and reclaiming of stuck messages (<code>XAUTOCLAIM</code>). Streams are persistent (subject to Redis persistence) and replayable, with length caps (<code>XADD ... MAXLEN ~ 1000000</code>). They are a lightweight alternative to Kafka for modest volumes within one Redis node's memory; Chapter 7 compares them properly.</p></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Property</th><th>Pub/Sub</th><th>Streams</th></tr></thead>
     <tbody>
@@ -584,6 +633,13 @@ flowchart TD
 
   <h3>6.8 Replication backlog sizing</h3>
   <p>To allow partial resync after a replica disconnects for up to \(T_d\) seconds while the primary writes \(w\) bytes per second of replication stream: backlog \(\ge w\,T_d\). At 20 MB/s and a 60 s tolerance, at least 1.2 GB. The default 1 MB covers only 50 ms of such a stream, guaranteeing full resyncs on any blip.</p>
+  <div class="infographic">
+    <p class="ig-title">The worked numbers of this section</p>
+    <div class="ig-item"><b>10×</b><span class="ig-unit">database reads</span><p>Going from 90% to 99% hit ratio reduces database reads tenfold; the reverse multiplies them by ten (§6.1).</p></div>
+    <div class="ig-item"><b>600</b><span class="ig-unit">identical queries</span><p>A key read 2,000 times per second whose recomputation takes 0.3 s, with no stampede protection; a distributed lock makes it 1 (§6.3).</p></div>
+    <div class="ig-item"><b>≈ 1,400/s</b><span class="ig-unit">misses with 10% jitter</span><p>A million keys with a 3,600 s TTL, instead of a million misses in one instant (§6.5).</p></div>
+    <div class="ig-item"><b>≥ 1.2 GB</b><span class="ig-unit">replication backlog</span><p>At 20 MB/s and a 60 s tolerance; the 1 MB default covers only 50 ms (§6.8).</p></div>
+  </div>
 </section>
 
 <section id="code">

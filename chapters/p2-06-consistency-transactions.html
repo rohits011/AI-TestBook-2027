@@ -19,6 +19,55 @@
     <li><strong>Prerequisites:</strong> <a href="p2-04-databases-indexing.html">Chapter 4 (databases, isolation levels)</a> and <a href="p2-05-replication-sharding.html">Chapter 5 (replication &amp; partitioning)</a>; working knowledge of Spring <code>@Transactional</code>, JPA and Kafka or RabbitMQ.</li>
     <li><strong>You will be able to:</strong> name the consistency model a system actually offers; state CAP and PACELC without the usual misreadings; explain Raft leader election and log replication; choose between 2PC, sagas and outbox for a cross-service workflow; implement a Spring Boot transactional outbox and an idempotent consumer; design an idempotent public API; and pick a conflict-resolution strategy (LWW, vector clocks, CRDTs) for multi-writer data.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Client"]
+    C["Retry with Idempotency-Key ❶"]
+  end
+  subgraph ORDER["Order service"]
+    API["POST /orders"] --> TX["One local transaction ❷"]
+    TX --> DB[("Order row plus outbox row")]
+  end
+  subgraph RELAY["Relay"]
+    R["Polling or Debezium CDC ❸"]
+  end
+  subgraph BUS["Broker"]
+    K[("Kafka topic")]
+  end
+  subgraph DOWN["Downstream services"]
+    IN["Inbox dedupe by message id ❹"] --> SG["Saga step: local transaction"]
+    SG --> PV{"Pivot commits? ❺"}
+    PV -->|"yes"| RT["Retriable steps"]
+    PV -->|"no"| CMP["Compensate in reverse"]
+  end
+  C --> API
+  DB -->|"after commit"| R
+  R -->|"at least once"| K
+  K --> IN
+  class C client
+  class API,TX,IN,SG service
+  class DB,K data
+  class R infra
+  class PV decision
+  class RT service
+  class CMP risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Make retries safe.</b> The client generates a unique key per logical operation; the server stores it with the request fingerprint and the response, and replays the stored response for retries (§3.11, §4.7).</li>
+    <li><b>Solve the dual write.</b> There is no atomic operation across PostgreSQL and Kafka, so the event is written into an <code>outbox</code> table in the same local transaction as the business change (§3.10).</li>
+    <li><b>Relay at least once.</b> A polling publisher or Debezium reading the WAL after commit publishes the event; both relays deliver at least once (§4.6).</li>
+    <li><b>Deduplicate in the consumer.</b> The consumer inserts <code>(consumer_name, message_id)</code> in the same local transaction as its business change and skips duplicates: effectively-once processing, not exactly-once delivery (§3.12, §4.7).</li>
+    <li><b>Order the saga around a pivot.</b> Compensatable steps come before the pivot and retriable steps after it; if the saga fails before the pivot, compensations run in reverse (§3.9).</li>
+  </ol>
+  <figcaption>The big picture: one order crossing service boundaries without a distributed transaction: an idempotent API, a transactional outbox, an at-least-once relay, an idempotent consumer and a saga.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -131,29 +180,27 @@ flowchart TB
   <figcaption>Figure 6.2 — The consistency-model spectrum covered below, from the strongest and most expensive contract (top) to the weakest and cheapest (bottom).</figcaption>
   </figure>
 
-  <h4>Linearizability (atomic consistency)</h4>
-  <p>Every operation appears to take effect atomically at some single instant between its invocation and its response, and all clients agree on the order of those instants. Practically: once a write has <em>returned</em> to anyone, every later read by anyone (later in real time) sees that write or something newer. The system behaves as if there were one copy of the data.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Strongest</span><h4>Linearizability (atomic consistency)</h4>
+    <p>Every operation appears to take effect atomically at some single instant between its invocation and its response, and all clients agree on the order of those instants. Practically: once a write has <em>returned</em> to anyone, every later read by anyone (later in real time) sees that write or something newer. The system behaves as if there were one copy of the data.</p>
   <p><strong>Example.</strong> Alice sets a username reservation <code>"rohit" → userA</code> in etcd and receives OK at 10:00:00.100. Bob reads the key at 10:00:00.150 from a different node. Under linearizability Bob <em>must</em> see <code>userA</code>. This is exactly the property you need for leader election, unique-name reservation, and locks.</p>
-  <p><strong>Cost.</strong> Every linearizable write and read must involve a quorum (or a leader that knows it still holds a lease), so latency includes at least one round trip to a majority, and a minority partition cannot serve requests.</p>
-
-  <h4>Sequential consistency</h4>
-  <p>All clients see all operations in <em>some</em> single total order that respects each client's own program order, but that order need not match real time. Bob could see Alice's write "late" as long as everyone sees the same order. It is weaker than linearizability because it ignores wall-clock recency across clients. ZooKeeper is the best-known example: writes are linearizable, but reads served by a follower are only sequentially consistent unless the client calls <code>sync()</code> first.</p>
-
-  <h4>Causal consistency</h4>
-  <p>Operations that are causally related (one could have influenced the other: same client in order, or a read that observed a write followed by another write) are seen by everyone in that order; concurrent operations may be seen in different orders by different clients. <strong>Example:</strong> Alice posts "I lost my job"; Bob reads it and replies "So sorry!". Causal consistency forbids any third user from seeing Bob's reply without Alice's post. It is the strongest model that remains available during partitions (a known result for "always-available" systems), which is why it is attractive for geo-distributed systems; MongoDB offers causally consistent client sessions.</p>
-
-  <h4>Session guarantees: read-your-writes, monotonic reads, monotonic writes, writes-follow-reads</h4>
-  <p>Defined by Terry et al. for the Bayou system (1994), these are per-client guarantees that you can layer on an eventually consistent store:</p>
+  <p><strong>Cost.</strong> Every linearizable write and read must involve a quorum (or a leader that knows it still holds a lease), so latency includes at least one round trip to a majority, and a minority partition cannot serve requests.</p></div>
+    <div class="sb-step"><span class="sb-tag">One total order</span><h4>Sequential consistency</h4>
+    <p>All clients see all operations in <em>some</em> single total order that respects each client's own program order, but that order need not match real time. Bob could see Alice's write "late" as long as everyone sees the same order. It is weaker than linearizability because it ignores wall-clock recency across clients. ZooKeeper is the best-known example: writes are linearizable, but reads served by a follower are only sequentially consistent unless the client calls <code>sync()</code> first.</p></div>
+    <div class="sb-step"><span class="sb-tag">Cause before effect</span><h4>Causal consistency</h4>
+    <p>Operations that are causally related (one could have influenced the other: same client in order, or a read that observed a write followed by another write) are seen by everyone in that order; concurrent operations may be seen in different orders by different clients. <strong>Example:</strong> Alice posts "I lost my job"; Bob reads it and replies "So sorry!". Causal consistency forbids any third user from seeing Bob's reply without Alice's post. It is the strongest model that remains available during partitions (a known result for "always-available" systems), which is why it is attractive for geo-distributed systems; MongoDB offers causally consistent client sessions.</p></div>
+    <div class="sb-step"><span class="sb-tag">Per client</span><h4>Session guarantees: read-your-writes, monotonic reads, monotonic writes, writes-follow-reads</h4>
+    <p>Defined by Terry et al. for the Bayou system (1994), these are per-client guarantees that you can layer on an eventually consistent store:</p>
   <ul>
     <li><strong>Read-your-writes:</strong> after a client writes, its own subsequent reads see that write. Violation: you update your profile photo, refresh, and see the old one because the read hit a lagging replica.</li>
     <li><strong>Monotonic reads:</strong> a client never sees time go backwards. Violation: refresh 1 hits replica A (has comment #5), refresh 2 hits lagging replica B (comment #5 vanishes).</li>
     <li><strong>Monotonic writes:</strong> writes from one client are applied everywhere in the order issued.</li>
     <li><strong>Writes-follow-reads:</strong> a write issued after reading value <em>v</em> is ordered after the write that produced <em>v</em>.</li>
   </ul>
-  <p>Implementation techniques you will use: route a user's reads to the leader for a short window after they write; stick a user to one replica (session affinity); or carry a version token (a log sequence number, a Kafka offset, a DynamoDB-style version) with the client and make replicas wait until they have caught up to it.</p>
-
-  <h4>Eventual consistency</h4>
-  <p>If writes stop, all replicas eventually converge to the same value. That is the entire guarantee: it says nothing about what you read in the meantime or how long "eventually" is. It is a <em>liveness</em> property, not a safety property. Production systems that advertise eventual consistency nearly always add something stronger in practice (session guarantees, bounded staleness, or convergence via a defined conflict-resolution rule). When you design with eventual consistency, always state the conflict-resolution rule and the expected staleness bound.</p>
+  <p>Implementation techniques you will use: route a user's reads to the leader for a short window after they write; stick a user to one replica (session affinity); or carry a version token (a log sequence number, a Kafka offset, a DynamoDB-style version) with the client and make replicas wait until they have caught up to it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Converge eventually</span><h4>Eventual consistency</h4>
+    <p>If writes stop, all replicas eventually converge to the same value. That is the entire guarantee: it says nothing about what you read in the meantime or how long "eventually" is. It is a <em>liveness</em> property, not a safety property. Production systems that advertise eventual consistency nearly always add something stronger in practice (session guarantees, bounded staleness, or convergence via a defined conflict-resolution rule). When you design with eventual consistency, always state the conflict-resolution rule and the expected staleness bound.</p></div>
+  </div>
 
   <div class="callout insight"><p class="callout-title">Insight</p><p>The useful design question is rarely "strong or eventual?" It is "which <em>specific</em> anomalies can this screen or API tolerate?" A shopping-cart page can tolerate stale reads but not losing an item (needs merge semantics). A balance-transfer API cannot tolerate lost updates (needs serializable or linearizable writes). A "who viewed your profile" counter can tolerate nearly anything.</p></div>
 
@@ -373,8 +420,11 @@ flowchart LR
   </ul>
 
   <h3>4.6 Outbox relays: polling publisher versus log-based CDC</h3>
-  <p><strong>Polling publisher.</strong> A scheduled job runs <code>SELECT ... FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED</code>, sends each row to Kafka, waits for acks, and marks rows published (or deletes them). <code>SKIP LOCKED</code> lets several instances share the work without double-processing in the normal case. Pros: no extra infrastructure; works with any SQL database. Cons: polling load and latency (poll interval), ordering only per relay instance, and the table needs cleanup.</p>
-  <p><strong>Log-based CDC with Debezium.</strong> Debezium runs as a Kafka Connect source connector that reads the database's replication stream (PostgreSQL logical decoding via a replication slot with the <code>pgoutput</code> plugin, MySQL binlog). Inserts into the outbox table appear as change events; the <strong>Outbox Event Router</strong> single message transform (SMT) turns each into a clean domain event: by default it routes by the <code>aggregatetype</code> column to a topic, uses <code>aggregateid</code> as the Kafka key (so events for one aggregate land in one partition, preserving order), and puts <code>payload</code> as the value. Because the event is read from the WAL after commit, no rolled-back event is ever published, and there is no polling load. The application can insert and immediately delete the outbox row in the same transaction; the WAL still contains the insert. Cons: you operate Kafka Connect and Debezium, must monitor replication-slot lag (an unconsumed PostgreSQL slot retains WAL and can fill the disk), and need DBA cooperation for replication permissions.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">No extra infrastructure</span><h4>Polling publisher</h4><p>A scheduled job runs <code>SELECT ... FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED</code>, sends each row to Kafka, waits for acks, and marks rows published (or deletes them). <code>SKIP LOCKED</code> lets several instances share the work without double-processing in the normal case. Pros: no extra infrastructure; works with any SQL database. Cons: polling load and latency (poll interval), ordering only per relay instance, and the table needs cleanup.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Reads the WAL after commit</span><h4>Log-based CDC with Debezium</h4><p>Debezium runs as a Kafka Connect source connector that reads the database's replication stream (PostgreSQL logical decoding via a replication slot with the <code>pgoutput</code> plugin, MySQL binlog). Inserts into the outbox table appear as change events; the <strong>Outbox Event Router</strong> single message transform (SMT) turns each into a clean domain event: by default it routes by the <code>aggregatetype</code> column to a topic, uses <code>aggregateid</code> as the Kafka key (so events for one aggregate land in one partition, preserving order), and puts <code>payload</code> as the value. Because the event is read from the WAL after commit, no rolled-back event is ever published, and there is no polling load. The application can insert and immediately delete the outbox row in the same transaction; the WAL still contains the insert. Cons: you operate Kafka Connect and Debezium, must monitor replication-slot lag (an unconsumed PostgreSQL slot retains WAL and can fill the disk), and need DBA cooperation for replication permissions.</p></div>
+  </div>
   <div class="callout insight"><p class="callout-title">Both relays are at-least-once</p><p>Both relays deliver <strong>at least once</strong>: if the relay crashes after Kafka acknowledges but before it records progress (marks the row, or commits the Connect offset), it republishes. Hence the next subsection.</p></div>
 
   <h3>4.7 Inbox / idempotent consumer, and Stripe-style idempotency keys</h3>
@@ -584,6 +634,10 @@ xychart-beta
   y-axis "Failures tolerated f" 0 --> 3
   bar [1, 1, 2]
 </pre>
+<ul class="chart-notes">
+  <li><b>1</b> failure tolerated by both 3 and 4 nodes: the majority of 4 is 3.</li>
+  <li><b>2</b> failures tolerated by 5 nodes, since N = 2f + 1.</li>
+</ul>
   <figcaption>Figure 6.13 — f = ⌊(N−1)/2⌋ for the three sizes in the text: the fourth node adds cost and latency but no fault tolerance.</figcaption>
   </figure>
 
@@ -597,6 +651,12 @@ xychart-beta
 
   <h3>6.5 2PC versus saga: lock time and failure probability</h3>
   <p>For 2PC across \( k \) participants, each participant holds locks for at least two network round trips plus the slowest participant's prepare time: \( t_{lock} \gtrsim 2\cdot RTT + \max_i t_{prepare,i} \). Throughput on a contended row is bounded by \( 1/t_{lock} \). For a saga, each local transaction holds locks only for its own duration \( t_i \), so the bound on a hot row is \( 1/t_i \), typically an order of magnitude better. The probability that a 2PC transaction can proceed at all is the product of participant availabilities \( \prod_i a_i \): five services at 99.9% each give about 99.5%. A saga's forward progress is also a product, but failure leads to compensation instead of blocking.</p>
+  <div class="infographic">
+    <p class="ig-title">Availability arithmetic from Sections 6.3 and 6.5 (illustrative)</p>
+    <div class="ig-item"><b>0.999702</b><span class="ig-unit">N = 3, Q = 2</span><p>About 3.5 nines when each replica is up with probability 0.99.</p></div>
+    <div class="ig-item"><b>0.99999</b><span class="ig-unit">N = 5, Q = 3</span><p>The same replicas, with a five-node majority quorum.</p></div>
+    <div class="ig-item"><b>99.5%</b><span class="ig-unit">2PC across five services</span><p>The product of five participant availabilities of 99.9% each.</p></div>
+  </div>
 
   <h3>6.6 Idempotency key collisions and dedup-table sizing</h3>
   <p>A random 122-bit UUIDv4 space makes accidental collision negligible: by the birthday bound, the probability of any collision among \( n \) keys is approximately \( n^2 / 2^{123} \); even \( n = 10^{12} \) gives about \( 10^{-13} \). Dedup storage is the real cost: at 5,000 messages/s retained for 7 days, \( 5000 \times 86400 \times 7 \approx 3.0 \times 10^{9} \) rows. At ~60 bytes per row plus index, that is roughly 200–300 GB, which tells you to partition the table by day and drop old partitions, or to dedupe with a shorter horizon plus a natural idempotency check. <span class="tag illus">Illustrative</span></p>
@@ -1202,24 +1262,22 @@ func (c PNCounter) Merge(o PNCounter)                  { c.P.Merge(o.P); c.N.Mer
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Stripe: idempotency keys as an API contract <span class="tag fact">Verified</span></h3>
-  <p>Stripe's 2017 engineering post "Designing robust and predictable APIs with idempotency" explains why every mutating request should accept an <code>Idempotency-Key</code>, how clients should retry with exponential backoff and jitter, and how the server stores results for replay. Brandur Leach's companion article "Implementing Stripe-like Idempotency Keys in Postgres" details atomic phases and recovery points on an idempotency-key row, the model followed in section 7.6. Stripe's API reference documents that keys can be pruned after 24 hours. Lesson: idempotency is part of the API contract, not a server implementation detail. Sources: <a href="https://stripe.com/blog/idempotency">stripe.com/blog/idempotency</a>, <a href="https://brandur.org/idempotency-keys">brandur.org/idempotency-keys</a>, <a href="https://docs.stripe.com/api/idempotent_requests">Stripe API: idempotent requests</a>.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Idempotency as contract</span><h3>9.1 Stripe: idempotency keys as an API contract <span class="tag fact">Verified</span></h3>
+    <p>Stripe's 2017 engineering post "Designing robust and predictable APIs with idempotency" explains why every mutating request should accept an <code>Idempotency-Key</code>, how clients should retry with exponential backoff and jitter, and how the server stores results for replay. Brandur Leach's companion article "Implementing Stripe-like Idempotency Keys in Postgres" details atomic phases and recovery points on an idempotency-key row, the model followed in section 7.6. Stripe's API reference documents that keys can be pruned after 24 hours. Lesson: idempotency is part of the API contract, not a server implementation detail. Sources: <a href="https://stripe.com/blog/idempotency">stripe.com/blog/idempotency</a>, <a href="https://brandur.org/idempotency-keys">brandur.org/idempotency-keys</a>, <a href="https://docs.stripe.com/api/idempotent_requests">Stripe API: idempotent requests</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Always writable</span><h3>9.2 Amazon Dynamo: the shopping cart and application-level merge <span class="tag fact">Verified</span></h3>
+    <p>The 2007 SOSP paper describes a store designed so that "add to cart" is always writable, even during failures. Concurrent versions are tracked with vector clocks; on read, divergent siblings are returned and the cart application merges them by union. The paper openly notes the consequence that deleted items can resurface. Lesson: choosing availability forces you to define merge semantics, and the merge you choose becomes visible business behaviour. Source: <a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf">Dynamo paper (PDF)</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Consensus backbone</span><h3>9.3 Kubernetes and etcd: consensus as the control-plane backbone <span class="tag fact">Verified</span></h3>
+    <p>Every Kubernetes object is stored in etcd, a Raft-based key-value store. Controllers rely on etcd's linearizable writes and resource versions (optimistic concurrency) to avoid lost updates. The Kubernetes documentation recommends odd-sized etcd clusters (typically 3 or 5) for the reasons derived in section 6.2. Lesson: you probably already run a consensus system in production; its disk latency is a first-class SLO for your cluster. Sources: <a href="https://etcd.io/docs/">etcd docs</a>, <a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/">Operating etcd clusters for Kubernetes</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Durable execution</span><h3>9.4 Uber and Temporal: durable execution for sagas <span class="tag fact">Verified</span></h3>
+    <p>Uber built Cadence, an open-source workflow engine for long-running, fault-tolerant business processes; its creators later founded Temporal as a fork. Both persist workflow history so that orchestration code survives process crashes and executes compensations reliably. Lesson: an orchestrated saga's coordinator is itself a distributed-systems problem; using a durable-execution engine is usually cheaper than hand-building one. Sources: <a href="https://cadenceworkflow.io/">cadenceworkflow.io</a>, <a href="https://docs.temporal.io/">Temporal documentation</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Test the claims</span><h3>9.5 Jepsen: what databases actually guarantee <span class="tag fact">Verified</span></h3>
+    <p>Kyle Kingsbury's Jepsen analyses test databases under partitions and clock faults and have repeatedly found anomalies that contradicted documented guarantees (published analyses cover MongoDB, etcd, PostgreSQL, Redis-Raft and many others). Lesson: verify the consistency model you depend on under the exact configuration you run, and read the Jepsen consistency-model map when reasoning about guarantees. Sources: <a href="https://jepsen.io/analyses">jepsen.io/analyses</a>, <a href="https://jepsen.io/consistency">jepsen.io/consistency</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Outbox in practice</span><h3>9.6 Debezium outbox in practice <span class="tag fact">Verified</span></h3>
+    <p>The Debezium project documents the outbox pattern and ships the Outbox Event Router SMT used in section 7.4; its blog post "Reliable Microservices Data Exchange With the Outbox Pattern" (2019) walks through an order/shipment example with the same column conventions. Source: <a href="https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/">Debezium blog</a>, <a href="https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html">Outbox Event Router docs</a>.</p></div>
+  </div>
 
-  <h3>9.2 Amazon Dynamo: the shopping cart and application-level merge <span class="tag fact">Verified</span></h3>
-  <p>The 2007 SOSP paper describes a store designed so that "add to cart" is always writable, even during failures. Concurrent versions are tracked with vector clocks; on read, divergent siblings are returned and the cart application merges them by union. The paper openly notes the consequence that deleted items can resurface. Lesson: choosing availability forces you to define merge semantics, and the merge you choose becomes visible business behaviour. Source: <a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf">Dynamo paper (PDF)</a>.</p>
-
-  <h3>9.3 Kubernetes and etcd: consensus as the control-plane backbone <span class="tag fact">Verified</span></h3>
-  <p>Every Kubernetes object is stored in etcd, a Raft-based key-value store. Controllers rely on etcd's linearizable writes and resource versions (optimistic concurrency) to avoid lost updates. The Kubernetes documentation recommends odd-sized etcd clusters (typically 3 or 5) for the reasons derived in section 6.2. Lesson: you probably already run a consensus system in production; its disk latency is a first-class SLO for your cluster. Sources: <a href="https://etcd.io/docs/">etcd docs</a>, <a href="https://kubernetes.io/docs/tasks/administer-cluster/configure-upgrade-etcd/">Operating etcd clusters for Kubernetes</a>.</p>
-
-  <h3>9.4 Uber and Temporal: durable execution for sagas <span class="tag fact">Verified</span></h3>
-  <p>Uber built Cadence, an open-source workflow engine for long-running, fault-tolerant business processes; its creators later founded Temporal as a fork. Both persist workflow history so that orchestration code survives process crashes and executes compensations reliably. Lesson: an orchestrated saga's coordinator is itself a distributed-systems problem; using a durable-execution engine is usually cheaper than hand-building one. Sources: <a href="https://cadenceworkflow.io/">cadenceworkflow.io</a>, <a href="https://docs.temporal.io/">Temporal documentation</a>.</p>
-
-  <h3>9.5 Jepsen: what databases actually guarantee <span class="tag fact">Verified</span></h3>
-  <p>Kyle Kingsbury's Jepsen analyses test databases under partitions and clock faults and have repeatedly found anomalies that contradicted documented guarantees (published analyses cover MongoDB, etcd, PostgreSQL, Redis-Raft and many others). Lesson: verify the consistency model you depend on under the exact configuration you run, and read the Jepsen consistency-model map when reasoning about guarantees. Sources: <a href="https://jepsen.io/analyses">jepsen.io/analyses</a>, <a href="https://jepsen.io/consistency">jepsen.io/consistency</a>.</p>
-
-  <h3>9.6 Debezium outbox in practice <span class="tag fact">Verified</span></h3>
-  <p>The Debezium project documents the outbox pattern and ships the Outbox Event Router SMT used in section 7.4; its blog post "Reliable Microservices Data Exchange With the Outbox Pattern" (2019) walks through an order/shipment example with the same column conventions. Source: <a href="https://debezium.io/blog/2019/02/19/reliable-microservices-data-exchange-with-the-outbox-pattern/">Debezium blog</a>, <a href="https://debezium.io/documentation/reference/stable/transformations/outbox-event-router.html">Outbox Event Router docs</a>.</p>
-</section>
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages, Limitations and Operational Cost</h2>

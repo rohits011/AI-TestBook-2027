@@ -19,6 +19,54 @@
     <li><strong>Prerequisites:</strong> Chapters 4.1–4.2; JPA/Hibernate (persistence context, flush modes, fetch types), Spring transactions, a message broker (RabbitMQ or Kafka).</li>
     <li><strong>You will be able to:</strong> explain SQLAlchemy's unit of work and identity map; manage session lifecycles in sync, async and worker contexts; eliminate N+1 queries with the right loading strategy; write safe Alembic migrations; design Celery tasks that are idempotent, retry correctly and survive worker crashes; choose between Celery, RQ, Dramatiq, arq and Temporal; and lay out a real service's persistence and job layers.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph WEB["FastAPI pod"]
+    REQ["POST /documents"] --> SES["AsyncSession unit of work ❶"]
+    SES --> POOL["Engine and pool per process ❸"]
+  end
+  subgraph PG["PostgreSQL"]
+    ROW[("Document row plus outbox row ❷")]
+    MIG["Alembic upgrade head ❻"]
+  end
+  subgraph PIPE["Celery pipeline"]
+    REL["Outbox relay"] --> BR[("Broker")]
+    BR --> EX["Worker: extract ❹"]
+    EX -->|"next stage task"| BR
+    BR --> EM["Worker: embed"]
+  end
+  subgraph OUT["Results and the Spring estate"]
+    VDB[("pgvector")]
+    K[("Kafka: document.ingested ❺")] --> SB["Spring Boot consumers"]
+  end
+  POOL -->|"one transaction"| ROW
+  MIG -->|"schema"| ROW
+  ROW --> REL
+  EM --> VDB
+  EM --> K
+  class REQ client
+  class SES,POOL,REL,EX,EM service
+  class ROW,VDB data
+  class BR,K,MIG infra
+  class SB client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Unit of work.</b> The Session holds an identity map and, at flush, computes the minimal ordered set of INSERT/UPDATE/DELETE statements; async sessions are created with <code>expire_on_commit=False</code> (§3.3, §3.5).</li>
+    <li><b>No dual write.</b> The API writes the document row and an outbox row atomically and never calls the broker inside its database transaction; a relay publishes the tasks (§5).</li>
+    <li><b>Pools are per process.</b> With 8 Gunicorn workers and <code>pool_size=10</code> you hold up to 80 connections per pod, plus overflow (§3.2, §6.1).</li>
+    <li><b>At-least-once tasks.</b> With <code>acks_late=True</code> the ack happens after completion, so a killed child causes redelivery and the idempotency check absorbs the duplicate (§4.5, §5).</li>
+    <li><b>Events to Java.</b> The final <code>document.ingested</code> event goes to Kafka for the Spring Boot consumers (§5).</li>
+    <li><b>Safe migrations.</b> <code>alembic upgrade head</code> walks the revision DAG and runs each script's <code>upgrade()</code> in a transaction; PostgreSQL supports transactional DDL (§4.7).</li>
+  </ol>
+  <figcaption>The big picture: docflow's persistence and job layers, from an async ORM session and an outbox row through Celery's extract and embed workers to pgvector and the Kafka event the Spring estate consumes.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -87,16 +135,19 @@ timeline
 
 <section id="fundamentals">
   <h2>3. Fundamentals</h2>
-  <h3>3.1 Two layers: Core and ORM</h3>
-  <p><strong>SQLAlchemy Core</strong> is a SQL expression language plus connection/transaction management: you build <code>select(users.c.id).where(users.c.email == x)</code> and execute it on a <code>Connection</code>, getting rows back. It is comparable to jOOQ or Spring's <code>JdbcClient</code> with a type-aware query builder. <strong>The ORM</strong> maps classes to tables and adds the Session, unit of work, identity map, relationships and loading strategies: comparable to Hibernate. In 2.x both share one <code>select()</code> construct; the ORM simply accepts entity classes in it.</p>
-  <h3>3.2 Engine, connection pool and dialect</h3>
-  <p>An <code>Engine</code> owns a connection pool (<code>QueuePool</code> by default: <code>pool_size=5</code>, <code>max_overflow=10</code>) and a dialect/driver pair (<code>postgresql+psycopg</code>, <code>postgresql+asyncpg</code>). It is a process-wide singleton, like a <code>DataSource</code> backed by HikariCP. Pools are per process: with 8 Gunicorn workers and <code>pool_size=10</code> you hold up to 80 connections per pod (plus overflow). Key settings: <code>pool_pre_ping=True</code> (validate on checkout, like Hikari's connection test), <code>pool_recycle</code> (close connections older than N seconds, to beat idle-killing firewalls), <code>pool_timeout</code>.</p>
-  <h3>3.3 The Session as persistence context</h3>
-  <p>A <code>Session</code> is the equivalent of a JPA <code>EntityManager</code>: it holds an <em>identity map</em> (one Python object per primary key within the session, so loading the same row twice returns the same object) and tracks object states: <em>transient</em> (new, not added), <em>pending</em> (added, not flushed), <em>persistent</em> (in the identity map with a row), <em>detached</em> (session closed), <em>deleted</em>. At flush, the <em>unit of work</em> computes the minimal ordered set of INSERT/UPDATE/DELETE statements from the changes, topologically sorted by foreign-key dependencies.</p>
-  <h3>3.4 Transactions and autobegin</h3>
-  <p>In 2.x a session <em>autobegins</em> a transaction at first use and keeps it open until <code>commit()</code>, <code>rollback()</code> or <code>close()</code>. The idiomatic pattern is a context manager: <code>with Session(engine) as s, s.begin(): ...</code> commits on success and rolls back on exception, like a programmatic <code>TransactionTemplate</code>. There is no propagation model (<code>REQUIRES_NEW</code> etc.); you pass sessions explicitly or use nested savepoints with <code>session.begin_nested()</code>.</p>
-  <h3>3.5 Flush vs commit, and expire_on_commit</h3>
-  <p><em>Flush</em> sends pending SQL to the database inside the open transaction (autoflush happens before queries, like Hibernate's <code>FlushMode.AUTO</code>). <em>Commit</em> flushes and commits. After commit, by default every object is <em>expired</em>: the next attribute access reloads it from the database. That is safe in sync code but fatal in async code (the reload would be implicit I/O), which is why async sessions are created with <code>expire_on_commit=False</code>.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Core and ORM</span><h3>3.1 Two layers: Core and ORM</h3>
+    <p><strong>SQLAlchemy Core</strong> is a SQL expression language plus connection/transaction management: you build <code>select(users.c.id).where(users.c.email == x)</code> and execute it on a <code>Connection</code>, getting rows back. It is comparable to jOOQ or Spring's <code>JdbcClient</code> with a type-aware query builder. <strong>The ORM</strong> maps classes to tables and adds the Session, unit of work, identity map, relationships and loading strategies: comparable to Hibernate. In 2.x both share one <code>select()</code> construct; the ORM simply accepts entity classes in it.</p></div>
+  <div class="sb-step"><span class="sb-tag">Engine and pool</span><h3>3.2 Engine, connection pool and dialect</h3>
+    <p>An <code>Engine</code> owns a connection pool (<code>QueuePool</code> by default: <code>pool_size=5</code>, <code>max_overflow=10</code>) and a dialect/driver pair (<code>postgresql+psycopg</code>, <code>postgresql+asyncpg</code>). It is a process-wide singleton, like a <code>DataSource</code> backed by HikariCP. Pools are per process: with 8 Gunicorn workers and <code>pool_size=10</code> you hold up to 80 connections per pod (plus overflow). Key settings: <code>pool_pre_ping=True</code> (validate on checkout, like Hikari's connection test), <code>pool_recycle</code> (close connections older than N seconds, to beat idle-killing firewalls), <code>pool_timeout</code>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Persistence context</span><h3>3.3 The Session as persistence context</h3>
+    <p>A <code>Session</code> is the equivalent of a JPA <code>EntityManager</code>: it holds an <em>identity map</em> (one Python object per primary key within the session, so loading the same row twice returns the same object) and tracks object states: <em>transient</em> (new, not added), <em>pending</em> (added, not flushed), <em>persistent</em> (in the identity map with a row), <em>detached</em> (session closed), <em>deleted</em>. At flush, the <em>unit of work</em> computes the minimal ordered set of INSERT/UPDATE/DELETE statements from the changes, topologically sorted by foreign-key dependencies.</p></div>
+  <div class="sb-step"><span class="sb-tag">Autobegin</span><h3>3.4 Transactions and autobegin</h3>
+    <p>In 2.x a session <em>autobegins</em> a transaction at first use and keeps it open until <code>commit()</code>, <code>rollback()</code> or <code>close()</code>. The idiomatic pattern is a context manager: <code>with Session(engine) as s, s.begin(): ...</code> commits on success and rolls back on exception, like a programmatic <code>TransactionTemplate</code>. There is no propagation model (<code>REQUIRES_NEW</code> etc.); you pass sessions explicitly or use nested savepoints with <code>session.begin_nested()</code>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Flush and expire</span><h3>3.5 Flush vs commit, and expire_on_commit</h3>
+    <p><em>Flush</em> sends pending SQL to the database inside the open transaction (autoflush happens before queries, like Hibernate's <code>FlushMode.AUTO</code>). <em>Commit</em> flushes and commits. After commit, by default every object is <em>expired</em>: the next attribute access reloads it from the database. That is safe in sync code but fatal in async code (the reload would be implicit I/O), which is why async sessions are created with <code>expire_on_commit=False</code>.</p></div>
+  </div>
+
   <h3>3.6 Relationship loading strategies</h3>
   <div class="table-wrap"><table>
     <thead><tr><th>Strategy</th><th>SQL issued</th><th>Hibernate analogue</th><th>Use for</th></tr></thead>
@@ -184,6 +235,13 @@ timeline
     <li>On exception, <code>self.retry(exc=e, countdown=...)</code> publishes a <em>new</em> message with incremented retry count and an ETA, then raises <code>Retry</code> so the current one is acked. <code>autoretry_for</code> with <code>retry_backoff</code> and <code>retry_jitter</code> automates exponential backoff.</li>
     <li>If a result backend is configured, state transitions (STARTED if tracked, SUCCESS, FAILURE, RETRY) are written there.</li>
   </ol>
+  <div class="infographic">
+    <p class="ig-title">Defaults that shape pools and task delivery</p>
+    <div class="ig-item"><b>5 + 10</b><span class="ig-unit">pool_size + max_overflow</span><p><code>QueuePool</code> defaults per engine, and pools are per process (§3.2).</p></div>
+    <div class="ig-item"><b>4</b><span class="ig-unit">worker_prefetch_multiplier</span><p>Messages a worker reserves in advance per process (§3.9).</p></div>
+    <div class="ig-item"><b>1 hour</b><span class="ig-unit">visibility_timeout</span><p>With Redis, fetched-but-unacked messages are restored to the queue after this.</p></div>
+    <div class="ig-item"><b>acks_late=False</b><span class="ig-unit">Celery default</span><p>Ack when execution starts: a task is lost if the child dies mid-task (at-most-once).</p></div>
+  </div>
   <div class="callout danger"><p class="callout-title">ETA tasks and visibility timeout</p><p>With Redis or SQS, a task scheduled with <code>countdown</code>/<code>eta</code> further in the future than <code>visibility_timeout</code> is held by the worker unacked; when the timeout expires it is redelivered to another worker, which also holds it. Result: duplicated executions. Keep ETAs short, raise <code>visibility_timeout</code> above your longest ETA plus task runtime, or use RabbitMQ (which redelivers only on connection loss), or schedule long delays elsewhere (database plus beat, or Temporal timers).</p></div>
 
   <h3>4.6 Prefork pool and process recycling</h3>
@@ -354,12 +412,21 @@ pie showData
   "API pods: 10 x 4 workers x (5 + 5)" : 400
   "Celery: 6 hosts x 8 children x 2" : 96
 </pre>
+<ul class="chart-notes">
+  <li><b>400</b> connections from the API tier: 10 pods × 4 workers × (5 + 5).</li>
+  <li><b>96</b> from Celery: 6 hosts × 8 prefork children × a pool of 2.</li>
+  <li><b>496</b> connections in total: hundreds of mostly idle backends that PgBouncer in transaction mode can multiplex onto a few dozen.</li>
+</ul>
   <figcaption>Figure 4.3.7 — Connection budget from the worked example: 400 from the API tier plus 96 from Celery workers.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> four fifths of the connections come from the web tier’s pool-plus-overflow multiplied across pods and processes, so pool size and overflow are the first knobs to turn before adding PgBouncer.</p>
 
   <h3>6.2 Worker count from Little's Law</h3>
-  <p>If documents arrive at \( \lambda = 20 \) per second and extraction takes \( W = 1.5 \) s on average, you need \( L = \lambda W = 30 \) concurrent extraction slots. Extraction is CPU-bound (PDF parsing), so that means 30 processes, e.g. 4 hosts with 8 prefork children. Embedding is I/O-bound (an API call taking 400 ms per batch) and rate-limited by the provider; concurrency is \( \lambda_{batches} \times 0.4 \) and is better served by a thread or async pool than by processes.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">CPU-bound</span><h4>Extraction (PDF parsing)</h4><p>If documents arrive at \( \lambda = 20 \) per second and extraction takes \( W = 1.5 \) s on average, you need \( L = \lambda W = 30 \) concurrent extraction slots. Extraction is CPU-bound (PDF parsing), so that means 30 processes, e.g. 4 hosts with 8 prefork children.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">I/O-bound, rate-limited</span><h4>Embedding (API call)</h4><p>Embedding is I/O-bound (an API call taking 400 ms per batch) and rate-limited by the provider; concurrency is \( \lambda_{batches} \times 0.4 \) and is better served by a thread or async pool than by processes.</p></div>
+  </div>
   <h3>6.3 Retry storms and backoff</h3>
   <p>With exponential backoff, attempt \( k \) waits \( b \cdot 2^{k} \) seconds, capped at \( m \): \( d_k = \min(m, b \cdot 2^{k}) \). Add full jitter, \( d_k \sim U(0, \min(m, b \cdot 2^k)) \), to avoid synchronized retries after an outage. If an upstream fails for \( T \) seconds and \( R \) tasks are in flight, without jitter all \( R \) retry at nearly the same instants, producing load spikes of \( R \) requests; with full jitter the expected arrival rate during recovery is spread roughly uniformly. Bound the total: with \( b=2, m=300 \), and 8 retries, the worst-case time to give up is \( \sum_k d_k \approx 2+4+\dots+256+300 \approx 810 \) s, which must stay below your visibility timeout plus task runtime if using Redis or SQS.</p>
   <h3>6.4 Probability of duplicate execution</h3>
@@ -1462,29 +1529,35 @@ curl -s localhost:8000/v1/documents/&lt;id&gt; -H 'X-Tenant-ID: acme' | jq .stat
 
 <section id="applications">
   <h2>8. Applications</h2>
-  <h3>8.1 RAG ingestion and re-indexing</h3>
-  <p>Exactly the docflow pattern: upload, extract, chunk, embed, index, with a version number so that changing the chunker or embedding model triggers a controlled re-embed of the corpus (bump versions in batches through the outbox, throttle the embed queue with <code>rate_limit</code> to respect provider quotas).</p>
-  <h3>8.2 Model-serving side jobs</h3>
-  <p>Batch inference, evaluation runs over datasets, nightly fine-tuning data exports: Celery or a workflow engine schedules them; results land in tables that dashboards and Spring services read.</p>
-  <h3>8.3 Webhooks and third-party integrations</h3>
-  <p>Inbound webhooks are acknowledged quickly by FastAPI (store raw payload plus outbox row) and processed by workers with retries; outbound webhooks are tasks with exponential backoff and a dead-letter state.</p>
-  <h3>8.4 Analytics and reporting queries</h3>
-  <p>SQLAlchemy Core or raw SQL (with <code>text()</code> and bound parameters) for aggregations, window functions and bulk <code>COPY</code>; the ORM is not used for reporting, the same way you would bypass JPA for reporting in Spring.</p>
-  <h3>8.5 Long-running business processes</h3>
-  <p>Customer onboarding with KYC checks, document review with human approval, multi-day agent workflows: these move from Celery chains to Temporal, which persists workflow state and handles timers of days or weeks without broker visibility hacks.</p>
-</section>
+  <div class="storyboard">
+  <div class="sb-step"><span class="sb-tag">docflow pattern</span><h3>8.1 RAG ingestion and re-indexing</h3>
+    <p>Exactly the docflow pattern: upload, extract, chunk, embed, index, with a version number so that changing the chunker or embedding model triggers a controlled re-embed of the corpus (bump versions in batches through the outbox, throttle the embed queue with <code>rate_limit</code> to respect provider quotas).</p></div>
+  <div class="sb-step"><span class="sb-tag">Batch side jobs</span><h3>8.2 Model-serving side jobs</h3>
+    <p>Batch inference, evaluation runs over datasets, nightly fine-tuning data exports: Celery or a workflow engine schedules them; results land in tables that dashboards and Spring services read.</p></div>
+  <div class="sb-step"><span class="sb-tag">Webhooks</span><h3>8.3 Webhooks and third-party integrations</h3>
+    <p>Inbound webhooks are acknowledged quickly by FastAPI (store raw payload plus outbox row) and processed by workers with retries; outbound webhooks are tasks with exponential backoff and a dead-letter state.</p></div>
+  <div class="sb-step"><span class="sb-tag">Reporting</span><h3>8.4 Analytics and reporting queries</h3>
+    <p>SQLAlchemy Core or raw SQL (with <code>text()</code> and bound parameters) for aggregations, window functions and bulk <code>COPY</code>; the ORM is not used for reporting, the same way you would bypass JPA for reporting in Spring.</p></div>
+  <div class="sb-step"><span class="sb-tag">Durable workflows</span><h3>8.5 Long-running business processes</h3>
+    <p>Customer onboarding with KYC checks, document review with human approval, multi-day agent workflows: these move from Celery chains to Temporal, which persists workflow state and handles timers of days or weeks without broker visibility hacks.</p></div>
+  </div>
+
+  </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Instagram: queue the slow work from day one</h3>
-  <p><span class="tag fact">Verified</span> Instagram's 2011 engineering post "What Powers Instagram: Hundreds of Instances, Dozens of Technologies" described a Django web tier that pushed slow work, such as fanning out a newly shared photo to followers, onto a task queue (Gearman at the time) processed by separate worker machines. The architecture lesson has not changed: Python web tiers stay thin and push anything slow or retryable into queues processed by separate worker fleets.</p>
-  <h3>9.2 Temporal's origin at Uber</h3>
-  <p><span class="tag fact">Verified</span> Temporal is a fork of Cadence, the workflow engine built at Uber; its founders Maxim Fateev and Samar Abbas previously worked on AWS Simple Workflow Service and Microsoft's Durable Task Framework respectively. Temporal publishes SDKs for Java, Go, Python and TypeScript, which makes it a natural cross-language choice for a Spring estate adding Python AI workers: a Java workflow can call Python activities on a dedicated task queue.</p>
-  <h3>9.3 Netflix Dispatch</h3>
-  <p><span class="tag fact">Verified</span> Netflix's open-source Dispatch (FastAPI) uses SQLAlchemy with Alembic migrations and separates Pydantic API models from ORM models, a public, production-quality reference for the layering used in docflow.</p>
-  <h3>9.4 The dual-write problem in the wild</h3>
-  <p><span class="tag illus">Illustrative</span> A typical failure: an API commits an order row, then publishes a Celery task; the broker is briefly unavailable; the request returns 500 even though the row exists, and the client retries, creating a duplicate. Or the publish succeeds but the commit fails, and a worker processes an order that does not exist. The outbox pattern (Debezium-style CDC or a polling relay as in docflow) removes this class of bug; it is the same pattern Spring teams implement with Spring Modulith's event publication registry or Debezium.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Queue early</span><h3>9.1 Instagram: queue the slow work from day one</h3>
+    <p><span class="tag fact">Verified</span> Instagram's 2011 engineering post "What Powers Instagram: Hundreds of Instances, Dozens of Technologies" described a Django web tier that pushed slow work, such as fanning out a newly shared photo to followers, onto a task queue (Gearman at the time) processed by separate worker machines. The architecture lesson has not changed: Python web tiers stay thin and push anything slow or retryable into queues processed by separate worker fleets.</p></div>
+  <div class="sb-step"><span class="sb-tag">Durable execution</span><h3>9.2 Temporal's origin at Uber</h3>
+    <p><span class="tag fact">Verified</span> Temporal is a fork of Cadence, the workflow engine built at Uber; its founders Maxim Fateev and Samar Abbas previously worked on AWS Simple Workflow Service and Microsoft's Durable Task Framework respectively. Temporal publishes SDKs for Java, Go, Python and TypeScript, which makes it a natural cross-language choice for a Spring estate adding Python AI workers: a Java workflow can call Python activities on a dedicated task queue.</p></div>
+  <div class="sb-step"><span class="sb-tag">SQLAlchemy at scale</span><h3>9.3 Netflix Dispatch</h3>
+    <p><span class="tag fact">Verified</span> Netflix's open-source Dispatch (FastAPI) uses SQLAlchemy with Alembic migrations and separates Pydantic API models from ORM models, a public, production-quality reference for the layering used in docflow.</p></div>
+  <div class="sb-step"><span class="sb-tag">Dual write</span><h3>9.4 The dual-write problem in the wild</h3>
+    <p><span class="tag illus">Illustrative</span> A typical failure: an API commits an order row, then publishes a Celery task; the broker is briefly unavailable; the request returns 500 even though the row exists, and the client retries, creating a duplicate. Or the publish succeeds but the commit fails, and a worker processes an order that does not exist. The outbox pattern (Debezium-style CDC or a polling relay as in docflow) removes this class of bug; it is the same pattern Spring teams implement with Spring Modulith's event publication registry or Debezium.</p></div>
+  </div>
+
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages, Limitations and Operational Cost</h2>

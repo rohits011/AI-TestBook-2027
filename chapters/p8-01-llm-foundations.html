@@ -19,6 +19,52 @@
     <li><strong>Prerequisites:</strong> Comfort with probability basics and vectors; Part 7 Chapter 3 (attention &amp; transformers) is helpful but not required — this chapter recaps what an engineer needs and links there for the full derivation.</li>
     <li><strong>You will be able to:</strong> explain how a model is pretrained and post-trained; predict token counts and cost for a workload; size a KV cache; reason about why long contexts are slow and lossy; choose decoding settings deliberately; and explain why two identical requests can return different answers.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph TRAIN["Training, once"]
+    PT["Pretraining: next-token prediction ❶"]
+    SFT["SFT with a chat template"]
+    PREF["Preference tuning ❷"]
+  end
+  subgraph REQ["Inference, per request"]
+    TXT["Messages, tools, images"]
+    TOK["Chat template and tokenizer ❸"]
+    PRE["Prefill: compute-bound ❹"]
+    KV[("KV cache")]
+    DEC["Decode: bandwidth-bound ❺"]
+    SMP{"Sample next token ❻"}
+    OUT["stop_reason and usage"]
+  end
+  PT --> SFT --> PREF
+  PREF -->|"weights"| PRE
+  TXT --> TOK --> PRE
+  PRE -->|"fills"| KV
+  KV --> DEC --> SMP
+  SMP -->|"append token, loop"| DEC
+  SMP -->|"stop condition"| OUT
+  class PT,SFT,PREF infra
+  class TXT client
+  class TOK,PRE,DEC service
+  class KV data
+  class SMP decision
+  class OUT client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Next-token prediction.</b> A large language model maps a sequence of tokens to a probability distribution over the next token, called in a loop; pretraining learns that function (§3.1, §3.3).</li>
+    <li><b>Post-training.</b> SFT turns the document completer into an assistant, and preference tuning (RLHF, RLAIF, DPO) shapes which answers it prefers (§3.5–§3.8).</li>
+    <li><b>One token sequence.</b> The gateway renders system prompt, tool definitions and messages into a single token sequence with the model's chat template, so tool schemas cost input tokens on every request (§4.1).</li>
+    <li><b>Prefill.</b> The model runs over all input tokens in parallel and populates the KV cache; prefill dominates time to first token and scales with prompt length (§4.3).</li>
+    <li><b>Decode.</b> Each step streams every weight and the whole KV cache from GPU memory, so decode is memory-bandwidth-bound and measured as time per output token (§4.4).</li>
+    <li><b>Sampling and stopping.</b> Temperature, top-k/top-p/min-p and any grammar mask shape the logits; each selected token is checked against stop conditions (§4.5, §3.15).</li>
+  </ol>
+  <figcaption>The big picture: how a model is trained once and then called in a loop, from the chat template and tokenizer through prefill and the KV cache to a decode-and-sample loop that ends with a <code>stop_reason</code> and a <code>usage</code> bill.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -115,11 +161,13 @@ timeline
   <p>Scaling laws are empirical regularities: as you increase parameters <em>N</em>, training tokens <em>D</em> and compute <em>C</em>, the pretraining loss decreases as a smooth power law. Kaplan et al. (2020) first measured this for transformers; Hoffmann et al. (2022, "Chinchilla") showed that, for a fixed compute budget, many earlier models were too large and undertrained, and that parameters and tokens should grow roughly in proportion — on the order of twenty training tokens per parameter for compute-optimal training. In practice, modern labs deliberately "over-train" smaller models far beyond that ratio, because a smaller model that is cheaper to <em>serve</em> is worth extra one-off training compute when it will answer billions of requests. This is why small open models of a few billion parameters became surprisingly capable.</p>
   <div class="callout insight"><p class="callout-title">Why this matters to you</p><p>Why should you, an application engineer, care? Because scaling laws explain the product line-up every provider offers: a large, slow, expensive model; a mid-size workhorse; and a small, fast, cheap one. They share training recipes and differ mainly in scale, so capability differences are smooth, and routing easy requests to the small model (Chapter 5) is a predictable cost lever.</p></div>
 
-  <h3>3.5 Post-training: supervised fine-tuning (instruction tuning)</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Imitate</span><h3>3.5 Post-training: supervised fine-tuning (instruction tuning)</h3>
   <p>Post-training turns the document completer into an assistant. The first step is <strong>supervised fine-tuning (SFT)</strong>, also called instruction tuning: continue training on tens of thousands to millions of curated examples of the form <em>(instruction, ideal response)</em>, formatted with a <strong>chat template</strong> — special tokens that mark system, user and assistant turns. After SFT, the model has learned the "shape" of being an assistant: answer the question, follow formatting instructions, stop when done.</p>
   <p>The chat template matters operationally. When you call a messages API, the provider serialises your <code>system</code>, <code>user</code> and <code>assistant</code> messages into one token sequence using its template. When you self-host an open model, <em>you</em> are responsible for applying the right template — use the wrong one and quality silently degrades. Tool calls and structured outputs are also learned during post-training: the model sees examples of emitting a tool-call block in a specific format, which is why tool-use reliability varies so much between models.</p>
 
-  <h3>3.6 Preference tuning: RLHF</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Human preferences</span><h3>3.6 Preference tuning: RLHF</h3>
   <p>SFT teaches imitation, but writing ideal answers is expensive and humans are better at <em>comparing</em> answers than writing them. <strong>Reinforcement learning from human feedback (RLHF)</strong>, as described in OpenAI's InstructGPT paper (Ouyang et al., 2022), adds two stages:</p>
   <ol>
     <li><strong>Reward model.</strong> Sample several responses to each prompt, have human labellers rank them, and train a model to predict a scalar "how much would a human prefer this?" score.</li>
@@ -127,11 +175,14 @@ timeline
   </ol>
   <p>RLHF is why chat models are polite, structured and eager to help. It is also a source of failure modes: <strong>sycophancy</strong> (agreeing with the user because labellers preferred agreeable answers), <strong>verbosity</strong> (longer answers were often rated higher), and <strong>confident tone regardless of certainty</strong>. When your application needs a model to say "I don't know," you are pushing against this training pressure, which is why grounding instructions and evaluation matter so much.</p>
 
-  <h3>3.7 RLAIF and constitutional approaches</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">AI feedback</span><h3>3.7 RLAIF and constitutional approaches</h3>
   <p>Human preference labels are slow and expensive. <strong>Reinforcement learning from AI feedback (RLAIF)</strong> replaces some or all human comparisons with judgements from a model following a written set of principles. Anthropic's Constitutional AI paper (Bai et al., 2022) is the best-known example: the model critiques and revises its own outputs against a "constitution," and those AI-generated preferences train the reward signal for harmlessness. For you, the takeaway is practical: the same technique — an LLM judging outputs against a rubric — is what you will use to <em>evaluate</em> your own application (Chapter 5), with the same strengths (scale) and weaknesses (bias toward the judge's own style).</p>
 
-  <h3>3.8 Direct preference optimisation (DPO)</h3>
-  <p>DPO (Rafailov et al., 2023) showed that the RLHF objective can be optimised directly on preference pairs <em>(prompt, chosen, rejected)</em> with a simple classification-style loss, without training a separate reward model or running an RL loop. It is more stable and far cheaper, which made preference tuning accessible to anyone who can fine-tune a model — including you, with the Hugging Face TRL library (Chapter 3 of this Part). Many open models now use DPO or one of its many variants as part of post-training.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">No reward model</span><h3>3.8 Direct preference optimisation (DPO)</h3>
+  <p>DPO (Rafailov et al., 2023) showed that the RLHF objective can be optimised directly on preference pairs <em>(prompt, chosen, rejected)</em> with a simple classification-style loss, without training a separate reward model or running an RL loop. It is more stable and far cheaper, which made preference tuning accessible to anyone who can fine-tune a model — including you, with the Hugging Face TRL library (Chapter 3 of this Part). Many open models now use DPO or one of its many variants as part of post-training.</p></div>
+  </div>
 
   <div class="table-wrap"><table>
     <thead><tr><th>Preference method</th><th>Preference signal</th><th>Separate reward model?</th><th>Optimisation</th><th>Key paper</th></tr></thead>
@@ -270,23 +321,30 @@ flowchart LR
 <figcaption>Figure 8.1.2 — The six stages of one request, matching §4.1–§4.6. Decode and sampling loop once per output token.</figcaption>
 </figure>
   <p><strong>Reading the diagram:</strong> prefill runs once over the whole prompt and yields the first token; after that, every output token is one trip around the decode-and-sample loop until a stop condition fires. Latency questions therefore split cleanly: TTFT lives in the gateway, queue and prefill boxes; total time lives in the loop.</p>
-  <h3>4.1 Serialisation and tokenization</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Serialise</span><h3>4.1 Serialisation and tokenization</h3>
   <p>The provider's API gateway authenticates you, applies rate limits, and renders your structured request (system prompt, tool definitions, message list, images) into a single token sequence using the model's chat template. Tool schemas are converted into text the model was trained to read, which is why defining twenty tools costs input tokens on every request even when none is used. The text is tokenized; images are converted into patches and then into embedding vectors that occupy context positions just like tokens.</p>
 
-  <h3>4.2 Scheduling and continuous batching</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Queue and batch</span><h3>4.2 Scheduling and continuous batching</h3>
   <p>Your request joins a queue on an inference server. Modern servers use <strong>continuous (in-flight) batching</strong>: rather than waiting for a whole batch to finish, the scheduler adds new requests and evicts finished ones at every decode step, so the GPU is always working on as many sequences as memory allows. This is why your latency depends on other customers' traffic, and why providers sell priority tiers and enforce rate limits in tokens per minute rather than requests per second.</p>
 
-  <h3>4.3 Prefill: compute-bound</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Prefill</span><h3>4.3 Prefill: compute-bound</h3>
   <p>The server runs the full model over all 6,000 input tokens in parallel, producing logits for the first output position and populating the KV cache for every layer. Prefill is <strong>compute-bound</strong>: lots of matrix multiplications that GPUs do efficiently. Its duration dominates <strong>time to first token (TTFT)</strong>, and it scales with prompt length. Prompt caching helps precisely here: if the first 5,000 tokens match a cached prefix, the server loads their KV entries instead of recomputing them, cutting TTFT and cost.</p>
 
-  <h3>4.4 Decode: memory-bandwidth-bound</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Decode</span><h3>4.4 Decode: memory-bandwidth-bound</h3>
   <p>Each subsequent step processes a single new token per sequence. The arithmetic is small, but the server must stream every model weight and the sequence's entire KV cache from GPU memory for every step. Decode is therefore <strong>memory-bandwidth-bound</strong>, and its speed is measured as <strong>time per output token (TPOT)</strong> or its inverse, output tokens per second. Batching many sequences together amortises the weight reads, which is why throughput-oriented servers batch aggressively and why a lightly loaded self-hosted server can feel faster per user than a busy one.</p>
 
-  <h3>4.5 Sampling, constraints and stopping</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Sample and stop</span><h3>4.5 Sampling, constraints and stopping</h3>
   <p>For each step, the logits pass through a processing pipeline: temperature scaling, top-k/top-p/min-p truncation, repetition penalties, and — if you requested a JSON schema or a strict tool call — a <strong>grammar mask</strong> that sets the logits of tokens that would violate the schema to negative infinity (constrained decoding, Chapter 2). A token is selected, checked against stop conditions (end-of-turn token, stop sequences, <code>max_tokens</code>), detokenized into bytes, and — if you are streaming — flushed to you as a server-sent event. Note that a single token may be an incomplete UTF-8 character; streaming clients must buffer bytes until a character is complete, which the official SDKs do for you.</p>
 
-  <h3>4.6 Response and accounting</h3>
-  <p>When generation stops, the API returns the content blocks and a <code>stop_reason</code> (end of turn, max tokens, a stop sequence, a tool call, or a refusal) plus a <code>usage</code> object with input, output, cache-read and cache-write token counts. Those two fields are the most important observability data you will ever log for an LLM call: <code>stop_reason = max_tokens</code> means the answer was truncated (and any JSON is probably broken); the usage numbers are your bill.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Account</span><h3>4.6 Response and accounting</h3>
+  <p>When generation stops, the API returns the content blocks and a <code>stop_reason</code> (end of turn, max tokens, a stop sequence, a tool call, or a refusal) plus a <code>usage</code> object with input, output, cache-read and cache-write token counts. Those two fields are the most important observability data you will ever log for an LLM call: <code>stop_reason = max_tokens</code> means the answer was truncated (and any JSON is probably broken); the usage numbers are your bill.</p></div>
+  </div>
 
 <pre class="ascii">Time ─────────────────────────────────────────────────────────────────────────▶
  client     gateway/queue      prefill (6,000 tok)          decode (400 tok)
@@ -847,23 +905,37 @@ func main() {
   <h2>9. Case Studies: What Published Work Shows</h2>
   <p>Each case below is drawn from a primary source you can read. Where a number is quoted, it is the authors' own claim.</p>
 
-  <h3>9.1 Chinchilla: a smaller model trained on more data wins</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Data over size</span><h3>9.1 Chinchilla: a smaller model trained on more data wins</h3>
   <p><span class="tag fact">Verified</span> DeepMind's "Training Compute-Optimal Large Language Models" (Hoffmann et al., 2022) trained over 400 models to fit the relationship between parameters, tokens and loss. Their 70B-parameter Chinchilla, trained on about 1.4 trillion tokens with the same compute as their earlier 280B-parameter Gopher, outperformed Gopher across a large range of benchmarks. <strong>Lesson for engineers:</strong> parameter count is a poor proxy for capability; training data and recipe matter as much. When you compare models, compare measured performance on <em>your</em> task, not size. (<a href="https://arxiv.org/abs/2203.15556">arXiv:2203.15556</a>)</p>
 
-  <h3>9.2 Tokenizer unfairness across languages</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Token tax</span><h3>9.2 Tokenizer unfairness across languages</h3>
   <p><span class="tag fact">Verified</span> Petrov, La Malfa, Torr and Bibi (NeurIPS 2023), "Language Model Tokenizers Introduce Unfairness Between Languages," measured how many tokens popular tokenizers need for the same parallel text in different languages, finding large disparities — some languages needing many times more tokens than English for the same content, which translates directly into higher cost, higher latency and less usable context. <strong>Lesson:</strong> if you operate in India, Southeast Asia, or any non-English market, your per-request cost model must be per language. (<a href="https://arxiv.org/abs/2305.15425">arXiv:2305.15425</a>)</p>
 
-  <h3>9.3 Lost in the middle</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Position matters</span><h3>9.3 Lost in the middle</h3>
   <p><span class="tag fact">Verified</span> Liu et al. (2023, published in TACL 2024) tested multi-document question answering and key-value retrieval while moving the relevant information to different positions in a long input. Performance was highest when the relevant document was at the beginning or end of the context and dropped notably when it was in the middle — even for models marketed for long contexts. <strong>Lesson:</strong> long windows are not free retrieval; order your context and keep it lean. Later models have reduced the effect, so re-test on your model rather than assuming either way. (<a href="https://arxiv.org/abs/2307.03172">arXiv:2307.03172</a>)</p>
 
-  <h3>9.4 Character.AI: the KV cache is the bill</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">KV cache cost</span><h3>9.4 Character.AI: the KV cache is the bill</h3>
   <p><span class="tag fact">Verified</span> In a June 2024 engineering post, "Optimizing AI Inference at Character.AI," the company described serving very long chat histories by attacking KV-cache size: multi-query attention in every layer, interleaving local (sliding-window) and global attention layers, and sharing KV caches across neighbouring layers — together reported to shrink the cache by more than 20x — plus keeping conversation KV caches in host memory between turns so most turns avoid recomputing the prefix (they reported a 95% cache rate). <strong>Lesson:</strong> the memory arithmetic in §6.6 is not academic; at chat scale it dominates serving cost, and prefix reuse across turns is the same idea as provider-side prompt caching. (<a href="https://research.character.ai/optimizing-inference/">Character.AI research blog</a>)</p>
 
-  <h3>9.5 Why temperature 0 is not deterministic</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Batch invariance</span><h3>9.5 Why temperature 0 is not deterministic</h3>
   <p><span class="tag fact">Verified</span> In "Defeating Nondeterminism in LLM Inference" (Thinking Machines Lab, September 2025), Horace He and colleagues argue that the main user-visible cause of nondeterminism at temperature 0 is not GPU concurrency per se but inference kernels that are not <em>batch-invariant</em>: the numeric result for your request depends on how many other requests share the batch, which changes with server load. They released batch-invariant kernels that make inference reproducible at some throughput cost. <strong>Lesson:</strong> on a shared hosted API, you cannot control batch composition, so treat outputs as samples and design for variance. (<a href="https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/">Thinking Machines blog</a>)</p>
 
-  <h3>9.6 DeepSeek-R1: reasoning from reinforcement learning</h3>
-  <p><span class="tag fact">Verified</span> DeepSeek's January 2025 report described R1-Zero, trained with large-scale reinforcement learning directly on a base model using rule-based rewards (answer correctness and format), which developed long chains of reasoning, self-verification and reflection without supervised reasoning examples; the released R1 added a small amount of cold-start SFT data to improve readability. They also distilled R1's reasoning into smaller open models. <strong>Lesson:</strong> "reasoning" is a trained behaviour paid for at inference time in tokens; distillation can move some of it into cheaper models. (<a href="https://arxiv.org/abs/2501.12948">arXiv:2501.12948</a>)</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Learned reasoning</span><h3>9.6 DeepSeek-R1: reasoning from reinforcement learning</h3>
+  <p><span class="tag fact">Verified</span> DeepSeek's January 2025 report described R1-Zero, trained with large-scale reinforcement learning directly on a base model using rule-based rewards (answer correctness and format), which developed long chains of reasoning, self-verification and reflection without supervised reasoning examples; the released R1 added a small amount of cold-start SFT data to improve readability. They also distilled R1's reasoning into smaller open models. <strong>Lesson:</strong> "reasoning" is a trained behaviour paid for at inference time in tokens; distillation can move some of it into cheaper models. (<a href="https://arxiv.org/abs/2501.12948">arXiv:2501.12948</a>)</p></div>
+  </div>
+  <div class="infographic">
+    <p class="ig-title">Chinchilla in four numbers (Hoffmann et al., 2022)</p>
+    <div class="ig-item"><b>400+</b><span class="ig-unit">models trained</span><p>To fit the relationship between parameters, tokens and loss (§9.1).</p></div>
+    <div class="ig-item"><b>70B</b><span class="ig-unit">Chinchilla parameters</span><p>The smaller model that outperformed Gopher across a large range of benchmarks (§9.1).</p></div>
+    <div class="ig-item"><b>~1.4T</b><span class="ig-unit">training tokens</span><p>About 1.4 trillion tokens, with the same compute as Gopher (§9.1).</p></div>
+    <div class="ig-item"><b>280B</b><span class="ig-unit">Gopher parameters</span><p>The earlier, larger model that Chinchilla beat (§9.1).</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

@@ -748,7 +748,7 @@
       theme: "base",
       fontFamily: font,
       themeVariables: v,
-      flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 50, rankSpacing: 62, padding: 16, diagramPadding: 14 },
+      flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 34, rankSpacing: 46, padding: 12, diagramPadding: 10 },
       sequence: { mirrorActors: false, actorMargin: 60, messageMargin: 38, boxMargin: 10, noteMargin: 12, useMaxWidth: true },
       timeline: { padding: 8 },
       er: { useMaxWidth: true },
@@ -771,7 +771,7 @@
     // render sequentially so one bad diagram never blocks the rest
     return mermaidNodes.reduce(function (p, n) {
       return p.then(function () {
-        return window.mermaid.run({ nodes: [n] }).catch(function (err) {
+        return window.mermaid.run({ nodes: [n] }).then(function () { fitAnnotated(n); }).catch(function (err) {
           n.removeAttribute("data-processed");
           n.textContent = n.getAttribute("data-src");
           if (!n.previousElementSibling || !n.previousElementSibling.classList.contains("diagram-error")) {
@@ -780,6 +780,16 @@
         });
       });
     }, Promise.resolve());
+  }
+  // a wide diagram beside a Key column shrinks until it is unreadable: put the key below it instead
+  function fitAnnotated(n) {
+    var svg = n.querySelector("svg");
+    if (!svg || !svg.viewBox || !svg.viewBox.baseVal) return;
+    var vb = svg.viewBox.baseVal, fig = n.closest("figure.annotated");
+    if (fig && vb.height && vb.width / vb.height > 1.6) fig.classList.add("key-below");
+    // never shrink a diagram below 72% of its natural size (14px labels stay >= ~10px);
+    // a wider diagram scrolls sideways instead
+    if (vb.width && window.innerWidth > 700) { svg.style.minWidth = Math.round(vb.width * 0.72) + "px"; n.classList.add("scroll-x"); }
   }
   function rerenderMermaid() {
     if (!mermaidReady || !window.mermaid) return;

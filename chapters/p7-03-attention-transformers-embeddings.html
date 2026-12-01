@@ -19,6 +19,46 @@
     <li><strong>Prerequisites:</strong> <a href="p6-01-math-for-ml.html">Mathematics for ML</a> (dot products, matrix multiplication, softmax, cross-entropy), <a href="p7-01-neural-network-fundamentals.html">Neural Network Fundamentals</a> (layers, backpropagation, Adam), and the RNN section of <a href="p7-02-cnn-rnn-lstm.html">CNNs, RNNs &amp; LSTMs</a>. The engineer-level recap in <a href="p8-01-llm-foundations.html">LLM Foundations</a> is optional; this chapter is the deep version it points to.</li>
     <li><strong>You will be able to:</strong> compute scaled dot-product attention by hand; explain why scores are divided by \( \sqrt{d_k} \); trace tensor shapes through multi-head attention; compare sinusoidal, learned and rotary position encodings; draw a pre-norm transformer block with SwiGLU; explain causal masking, the KV cache, FlashAttention and GQA; count parameters and FLOPs of a transformer; explain how word2vec, BERT-style and contrastive sentence embeddings differ; and implement and train a small GPT from scratch in PyTorch.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  T["Token IDs"] --> E["Embedding table lookup ❶"]
+  subgraph BLK["Pre-norm block, repeated L times"]
+    direction TB
+    N1["RMSNorm"] --> A["Causal multi-head attention ❷"]
+    A --> R1["Add to residual stream ❸"]
+    R1 --> N2["RMSNorm"]
+    N2 --> F["SwiGLU feed-forward"]
+    F --> R2["Add to residual stream"]
+  end
+  KV[("KV cache ❹")]
+  H["Final norm, LM head, softmax"]
+  P["Mean pooling to one vector ❺"]
+  E --> N1
+  A <-->|"decode reuses past K and V"| KV
+  R2 --> H
+  R2 -.->|"encoder embedding models"| P
+  class T client
+  class E,KV data
+  class N1,N2,R1,R2 infra
+  class A,F service
+  class H client
+  class P risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Embedding is a lookup.</b> A token ID selects one row of a learned table; GPT-2's table is 50,257 × 768 (§3.12).</li>
+    <li><b>Attention as a soft dictionary.</b> Each token's query is scored against every key, scaled by \( \sqrt{d_k} \), causally masked and softmaxed into weights over the values; rotary encodings rotate q and k by position (§3.3–§3.10).</li>
+    <li><b>The residual stream.</b> Each sub-layer adds a change to its input; pre-norm keeps the identity gradient path clean so deep stacks train (§3.9).</li>
+    <li><b>Cache past keys and values.</b> In decode, keys and values of earlier tokens never change, so they are stored; the cache, shrunk by GQA, is the memory bill of inference (§4.3, §4.5).</li>
+    <li><b>One vector per text.</b> Encoders pool token outputs into a sentence embedding; contrastive training makes cosine similarity meaningful for search (§3.12, §3.13).</li>
+  </ol>
+  <figcaption>The big picture: one forward pass through a modern decoder-only transformer, the KV cache that makes generation affordable, and the pooling step that turns an encoder's outputs into an embedding.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -221,6 +261,8 @@ xychart-beta
 
   <h3>3.8 Positional encodings: sinusoidal, learned, rotary</h3>
   <p>Because attention is permutation-equivariant, the model must be told where each token sits. Three families dominate.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Fixed clock, added</span><h4>Sinusoidal</h4>
   <p><strong>Sinusoidal (2017).</strong> Add to each token embedding a fixed vector built from sines and cosines of different frequencies. Dimension pair i oscillates with wavelength \( 2\pi \cdot 10000^{2i/d} \): the first pair changes quickly with position (a second hand), later pairs slowly (an hour hand). Together they form a unique, smooth "clock reading" per position. For d = 4 the real values are:</p>
   <pre class="ascii">
 pos 0: [ 0.     1.     0.     1.   ]
@@ -230,12 +272,16 @@ pos 3: [ 0.141 -0.99   0.03   1.   ]
   </pre>
   <p>Columns 0 and 1 are sin(pos) and cos(pos); columns 2 and 3 are sin(pos/100) and cos(pos/100), which barely move over four positions. Formally:</p>
   \[ PE_{(pos,\,2i)} = \sin\!\left(\frac{pos}{10000^{2i/d}}\right), \qquad PE_{(pos,\,2i+1)} = \cos\!\left(\frac{pos}{10000^{2i/d}}\right). \]
-  <p>A nice property: for any fixed offset k, \( PE_{pos+k} \) is a linear function (a rotation) of \( PE_{pos} \), so relative offsets are learnable in principle.</p>
-  <p><strong>Learned absolute (BERT, GPT-2).</strong> Simply allocate a trainable embedding table of shape (max_len, d_model) and add row <code>pos</code>. Flexible and simple, but positions beyond max_len were never trained, so the model cannot extend its context without fine-tuning. GPT-2's table is (1024, 768).</p>
+  <p>A nice property: for any fixed offset k, \( PE_{pos+k} \) is a linear function (a rotation) of \( PE_{pos} \), so relative offsets are learnable in principle.</p></div>
+  <div class="sb-step"><span class="sb-tag">Trained table, added</span><h4>Learned absolute</h4>
+  <p><strong>Learned absolute (BERT, GPT-2).</strong> Simply allocate a trainable embedding table of shape (max_len, d_model) and add row <code>pos</code>. Flexible and simple, but positions beyond max_len were never trained, so the model cannot extend its context without fine-tuning. GPT-2's table is (1024, 768).</p></div>
+  <div class="sb-step"><span class="sb-tag">Rotate q and k</span><h4>Rotary (RoPE)</h4>
   <p><strong>Rotary position embedding, RoPE (2021).</strong> The idea most modern LLMs use. Instead of adding anything to embeddings, rotate the query and key vectors inside each attention layer by an angle proportional to their position. Treat each consecutive pair of dimensions as a 2-D point. At position m, rotate pair i by angle \( m\theta_i \), where \( \theta_i = \text{base}^{-2i/d} \). In 2-D with one frequency θ = 1 radian: a query (1, 0) at position 1 becomes (cos 1, sin 1) = (0.540, 0.841); a key (1, 0) at position 3 becomes (cos 3, sin 3) = (−0.990, 0.141). Their dot product is cos(3 − 1) = cos 2 = −0.416. Move both forward by 10 positions (11 and 13): the dot product is still cos 2. The score depends only on the <em>relative</em> offset.</p>
   \[ \text{RoPE}(x, m)_{[2i,\,2i+1]} = \begin{pmatrix} \cos m\theta_i &amp; -\sin m\theta_i \\ \sin m\theta_i &amp; \cos m\theta_i \end{pmatrix} \begin{pmatrix} x_{2i} \\ x_{2i+1} \end{pmatrix}, \qquad \langle \text{RoPE}(q, m), \text{RoPE}(k, n) \rangle = g(q, k, m - n). \]
-  <p>Our NumPy check with random 8-dimensional q and k gives a score of −0.108737 at positions (5, 3) and exactly the same at (12, 10). Because rotations preserve length, RoPE does not distort vector norms; because it acts only on q and k, values are untouched. Long-context variants (position interpolation, NTK-aware scaling, YaRN) work by changing the rotation frequencies, and Llama 3 raised the base from 10,000 to 500,000 to slow the rotations for longer contexts. <span class="tag version">Version-sensitive · checked Nov 2026</span></p>
-  <p><strong>ALiBi</strong> (attention with linear biases) is a fourth option: add a penalty to each score proportional to distance, with a different slope per head. It is simple and extrapolates to longer inputs, and appears in some model families (BLOOM, MPT).</p>
+  <p>Our NumPy check with random 8-dimensional q and k gives a score of −0.108737 at positions (5, 3) and exactly the same at (12, 10). Because rotations preserve length, RoPE does not distort vector norms; because it acts only on q and k, values are untouched. Long-context variants (position interpolation, NTK-aware scaling, YaRN) work by changing the rotation frequencies, and Llama 3 raised the base from 10,000 to 500,000 to slow the rotations for longer contexts. <span class="tag version">Version-sensitive · checked Nov 2026</span></p></div>
+  <div class="sb-step"><span class="sb-tag">Bias the scores</span><h4>ALiBi</h4>
+  <p><strong>ALiBi</strong> (attention with linear biases) is a fourth option: add a penalty to each score proportional to distance, with a different slope per head. It is simple and extrapolates to longer inputs, and appears in some model families (BLOOM, MPT).</p></div>
+  </div>
 
   <h3>3.9 The transformer block: residuals, normalisation, feed-forward</h3>
   <p>A transformer is a stack of identical <em>blocks</em>. Each block has two sub-layers, attention (tokens exchange information) and a feed-forward network (each token processes what it gathered, independently). Two plumbing ideas make deep stacks trainable.</p>
@@ -299,6 +345,10 @@ xychart-beta
   bar [0.999, 0.976, 0.727]
   line [0.514, 0.439, 0.398]
 </pre>
+  <ul class="chart-notes">
+    <li><b>0.803 → 0.115</b> the loss when τ falls from 1 to 0.1.</li>
+    <li><b>0.727</b> query 3 stays weakest because its positive (0.6) is close to a negative (0.5).</li>
+  </ul>
   <figcaption>Figure 7.3.4 — The InfoNCE example: τ = 0.1 (bars, loss 0.115) versus τ = 1 (line, loss 0.803).</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> lowering the temperature sharpens every row, but query 3 stays furthest from 1 because its positive (0.6) sits close to a negative (0.5). That remaining gap is where the gradient, and the value of hard negatives, concentrates.</p>
@@ -344,8 +394,13 @@ xychart-beta
 
   <h3>4.3 Inference: prefill, decode and the KV cache</h3>
   <p>Generation has two phases with very different hardware behaviour.</p>
-  <p><strong>Prefill.</strong> The whole prompt (say 2,000 tokens) is processed in one forward pass, exactly like training. Thousands of tokens share each weight read, so the matrix multiplications are large and the GPU is compute-bound. This phase determines <em>time to first token</em>.</p>
-  <p><strong>Decode.</strong> Each new token needs its own forward pass. Naively, step 2,001 would recompute keys and values for all 2,000 previous tokens, wasting work. But in a causal model, the keys and values of past tokens never change (they cannot see the future). So we store them: the <strong>KV cache</strong>. At each decode step we compute q, k, v for the one new token only (shape (B, h, 1, d_head)), append the new k and v to the cache, and attend the single query over all cached keys. Compute per step drops from quadratic to linear in context length.</p>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Compute-bound</span><h4>Prefill</h4>
+  <p><strong>Prefill.</strong> The whole prompt (say 2,000 tokens) is processed in one forward pass, exactly like training. Thousands of tokens share each weight read, so the matrix multiplications are large and the GPU is compute-bound. This phase determines <em>time to first token</em>.</p></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Memory-bandwidth-bound</span><h4>Decode</h4>
+  <p><strong>Decode.</strong> Each new token needs its own forward pass. Naively, step 2,001 would recompute keys and values for all 2,000 previous tokens, wasting work. But in a causal model, the keys and values of past tokens never change (they cannot see the future). So we store them: the <strong>KV cache</strong>. At each decode step we compute q, k, v for the one new token only (shape (B, h, 1, d_head)), append the new k and v to the cache, and attend the single query over all cached keys. Compute per step drops from quadratic to linear in context length.</p></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Phase</th><th>Tokens per forward pass</th><th>Bottleneck</th><th>Determines</th></tr></thead>
     <tbody>
@@ -364,6 +419,10 @@ xychart-beta
   y-axis "Cache size (GiB)" 0 --> 22
   bar [2.5, 20]
 </pre>
+  <ul class="chart-notes">
+    <li><b>2.5 GiB</b> per 8,192-token conversation with 8 KV heads (320 KiB per token).</li>
+    <li><b>20 GiB</b> with full multi-head attention and 64 KV heads: 8 times more.</li>
+  </ul>
   <figcaption>Figure 7.3.5 — KV cache per 8k conversation for the Llama-3-70B-shaped model above: 320 KiB per token with GQA versus 2.5 MiB per token with full multi-head attention.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> sharing each K/V head among eight query heads cuts the cache by the same factor of 8. At 20 GiB per conversation, full multi-head attention would let only a handful of long conversations share a GPU, which is why Llama-style models such as the one in Figure 7.3.6 use grouped-query attention (§4.5).</p>
@@ -535,6 +594,13 @@ sequenceDiagram
   <p>Combining §4.3 with concurrency gives the formula an inference capacity planner actually uses:</p>
   \[ M_{\text{KV}} = 2 \cdot L \cdot n_{\text{kv}} \cdot d_{\text{head}} \cdot b \cdot T_{\text{context}} \cdot N_{\text{concurrent}}. \]
   <p>Worked example <span class="tag illus">Illustrative</span>: Llama-3-8B shape (L = 32, n_kv = 8, d_head = 128) in BF16 (b = 2): 131,072 bytes = 128 KiB per token. On an 80 GB GPU holding 16 GB of weights and reserving ~6 GB for activations and overhead, ~58 GB remains for cache: 58 × 2³⁰ / 131,072 ≈ 475,000 tokens. At an average of 4,000 tokens per conversation that is about 118 concurrent sequences. Quantising the cache to FP8 (b = 1) doubles that.</p>
+  <div class="infographic">
+    <p class="ig-title">The memory numbers behind attention (from 6.1, 6.5 and 6.6)</p>
+    <div class="ig-item"><b>124,439,808</b><span class="ig-unit">GPT-2 small parameters</span><p>Counted layer by layer; the LM head is tied to the token embedding and adds nothing.</p></div>
+    <div class="ig-item"><b>8.6 GB</b><span class="ig-unit">naive attention per layer</span><p>Stored scores for B = 8, h = 32, T = 4,096 in BF16; FlashAttention keeps a few megabytes.</p></div>
+    <div class="ig-item"><b>128 KiB</b><span class="ig-unit">KV cache per token</span><p>A Llama-3-8B shape in BF16 (illustrative).</p></div>
+    <div class="ig-item"><b>~118</b><span class="ig-unit">concurrent 4,000-token sequences</span><p>About 475,000 cached tokens on an 80 GB GPU; FP8 cache doubles that.</p></div>
+  </div>
 
   <h3>6.7 Embedding similarity and the temperature</h3>
   <p>For unit vectors, cosine similarity equals the dot product, and squared Euclidean distance is \( \|a - b\|^2 = 2 - 2\cos(a, b) \). So ranking by cosine, by dot product, or by Euclidean distance gives the same order for normalised embeddings, which is why vector databases can use whichever index metric is fastest. In InfoNCE (§3.12), the temperature τ divides similarities in [−1, 1]; with τ = 0.05 (a common value for sentence-embedding training) the logits span [−20, 20], enough dynamic range for the softmax to be sharp. Too small a τ makes the loss focus almost entirely on the hardest negative and can destabilise training; too large a τ gives weak gradients.</p>

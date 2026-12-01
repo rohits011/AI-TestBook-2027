@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> Chapters 4.1–4.3; Maven or Gradle, JUnit 5, Testcontainers, Docker, Kubernetes basics, Micrometer/OpenTelemetry in Spring.</li>
     <li><strong>You will be able to:</strong> structure a pytest suite with fixtures, parametrisation, property-based and container-backed tests; manage dependencies reproducibly with <code>pyproject.toml</code> and uv; profile CPU and memory with py-spy, Scalene and memray and pick the right optimisation (algorithmic, vectorised, compiled, cached); deploy with correctly sized Uvicorn/Gunicorn workers in a minimal container; instrument with OpenTelemetry; and integrate with Spring Boot through REST, gRPC and Kafka with shared schemas.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph BUILD["Test and build"]
+    SRC["docflow source"]
+    T["pytest suite with fixtures ❶"]
+    TC["Testcontainers: real PostgreSQL"]
+    LK["pyproject.toml and uv.lock ❷"]
+  end
+  subgraph SHIP["Ship"]
+    IMG["Multi-stage container image ❸"]
+  end
+  subgraph RUN["Run in production"]
+    W["Uvicorn or Gunicorn workers ❹"]
+    PF["Sampling profilers: py-spy, memray ❺"]
+    OT["OpenTelemetry traces and logs"]
+  end
+  subgraph JVM["Spring Boot estate"]
+    J["Java clients ❻"]
+    K[("Kafka topics")]
+  end
+  SRC --> T
+  T -->|"session fixture"| TC
+  SRC --> LK
+  LK -->|"uv sync --frozen"| IMG
+  IMG --> W
+  W -->|"hot path found"| PF
+  PF -.->|"optimise"| SRC
+  W --> OT
+  J -->|"REST and gRPC"| W
+  W -->|"publish events"| K
+  K --> J
+  class SRC,T,LK client
+  class TC,K data
+  class IMG,OT infra
+  class W,PF service
+  class J client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Fixtures are test DI.</b> Fixtures are cached by scope, so an expensive session fixture (a PostgreSQL container) is started once, while a function-scoped fixture (a transaction rolled back after each test) isolates tests (§3.1, §4.1).</li>
+    <li><b>Lock exactly.</b> The lockfile records the exact resolved versions and hashes of the full transitive graph, and <code>uv sync --frozen</code> installs exactly the lock (§3.8, §4.2).</li>
+    <li><b>Build the image in layers.</b> A multi-stage build caches the dependency layer separately from source, and installing wheels needs no compiler (§3.7, §5).</li>
+    <li><b>Run deliberate workers.</b> Uvicorn runs one event loop per process and Gunicorn is a pre-fork process manager; on SIGTERM the server stops accepting connections and drains in-flight requests (§3.11, §4.6).</li>
+    <li><b>Profile before optimising.</b> Sampling profilers read the interpreter's stacks with low overhead and are safe in production; the performance levers start with "do less" (§3.9, §3.10).</li>
+    <li><b>Integrate on contracts.</b> Java stubs generated from the same <code>.proto</code> interoperate byte-for-byte, and Spring's Micrometer Tracing emits the same W3C headers, so traces connect across languages (§4.7, §4.8).</li>
+  </ol>
+  <figcaption>The big picture: docflow's path from a tested, locked source tree through a container image to sized workers in production, observed by profilers and telemetry and called by a Spring Boot estate.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -140,11 +192,11 @@ timeline
   <h3>3.13 Logging and memory growth: the two questions every on-call shift asks</h3>
   <p><strong>Logging.</strong> The stdlib <code>logging</code> module has the same architecture as SLF4J plus Logback: named, hierarchical loggers (<code>getLogger(__name__)</code>), handlers that decide where records go, formatters that decide how they look, and filters. The rule that trips teams is ownership. <em>Libraries</em> only create loggers and never configure handlers. The <em>application entrypoint</em> configures logging exactly once (with <code>logging.config.dictConfig</code> or <code>basicConfig(force=True)</code>), and it does so before Uvicorn, Gunicorn or Celery install their own handlers, or by passing them its config. In containers, write one JSON object per line to stdout and let the platform ship it. Carry request and trace IDs in a <code>contextvars.ContextVar</code>, which follows asyncio tasks the way Logback's MDC follows a thread (a thread-local would leak IDs across tasks on one event loop). The OpenTelemetry logging instrumentation, or structlog's contextvars integration, adds trace and span IDs so logs join traces. Use lazy formatting (<code>log.info("user %s", uid)</code>) or structured fields, and never log secrets, tokens or full prompts containing personal data.</p>
   <p><strong>Memory growth.</strong> When a Python service's RSS climbs, distinguish three causes before you change anything:</p>
-  <ol>
-    <li><strong>A true leak</strong>: objects stay reachable. Typical culprits are module-level caches without bounds (<code>functools.lru_cache</code> on methods, which also keeps <code>self</code> alive), registries of callbacks, growing lists of tasks, or exception tracebacks stored with their frames. <code>tracemalloc</code> snapshots taken minutes apart and compared by line point at the allocation site. memray shows native allocations too.</li>
-    <li><strong>Fragmentation and allocator retention</strong>: objects were freed, but pymalloc arenas (§3.7 of Chapter 4.1) or glibc malloc arenas are not returned to the OS. The heap measured by <code>tracemalloc</code> is flat while RSS stays high. Mitigations: fewer threads (glibc creates per-thread arenas; <code>MALLOC_ARENA_MAX=2</code> is a common setting), jemalloc, or recycling workers.</li>
-    <li><strong>Native or framework memory</strong>: NumPy and PyTorch buffers, model weights, or C-extension leaks, which <code>tracemalloc</code> cannot see. Look at memray's native mode or the extension's own allocator statistics.</li>
-  </ol>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Cause 1 · reachable</span><h4>A true leak</h4><p><strong>A true leak</strong>: objects stay reachable. Typical culprits are module-level caches without bounds (<code>functools.lru_cache</code> on methods, which also keeps <code>self</code> alive), registries of callbacks, growing lists of tasks, or exception tracebacks stored with their frames. <code>tracemalloc</code> snapshots taken minutes apart and compared by line point at the allocation site. memray shows native allocations too.</p></div>
+    <div class="sb-step"><span class="sb-tag">Cause 2 · freed, not returned</span><h4>Fragmentation and allocator retention</h4><p><strong>Fragmentation and allocator retention</strong>: objects were freed, but pymalloc arenas (§3.7 of Chapter 4.1) or glibc malloc arenas are not returned to the OS. The heap measured by <code>tracemalloc</code> is flat while RSS stays high. Mitigations: fewer threads (glibc creates per-thread arenas; <code>MALLOC_ARENA_MAX=2</code> is a common setting), jemalloc, or recycling workers.</p></div>
+    <div class="sb-step"><span class="sb-tag">Cause 3 · invisible to tracemalloc</span><h4>Native or framework memory</h4><p><strong>Native or framework memory</strong>: NumPy and PyTorch buffers, model weights, or C-extension leaks, which <code>tracemalloc</code> cannot see. Look at memray's native mode or the extension's own allocator statistics.</p></div>
+  </div>
   <p>Worker recycling (Gunicorn <code>--max-requests</code> with <code>--max-requests-jitter</code>, Celery <code>max_tasks_per_child</code> or <code>max_memory_per_child</code>) is a legitimate safety net against slow leaks and fragmentation, but it is not a diagnosis. Set it and keep investigating.</p>
   <pre data-file="obs.py"><code class="language-python">"""Structured JSON logs with a request id, and a tracemalloc leak diff. Stdlib only, Python 3.11+."""
 import contextvars
@@ -223,7 +275,11 @@ top growth: obs.py:39 +10.0 MB in 1001 blocks</code></pre>
     <li>Writes <code>uv.lock</code> with exact versions, sources and hashes.</li>
     <li><code>uv sync</code> creates <code>.venv</code> (downloading a managed Python build if needed), computes the install plan for the current platform from the lock, fetches wheels into a global content-addressed cache and installs by hard-linking or copy-on-write cloning from the cache: why repeat installs take milliseconds to seconds.</li>
   </ol>
-  <p>Maven's model is different: the dependency tree is resolved at build time with "nearest wins" mediation and each application ships its own classpath; conflicts are resolved silently. Python's single-version-per-environment rule plus a real SAT-style resolver means conflicts are errors, not surprises at runtime.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Nearest wins, per-app classpath</span><h4>Maven</h4><p>Maven's model is different: the dependency tree is resolved at build time with "nearest wins" mediation and each application ships its own classpath; conflicts are resolved silently.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">One version per environment</span><h4>uv and Python</h4><p>Python's single-version-per-environment rule plus a real SAT-style resolver means conflicts are errors, not surprises at runtime.</p></div>
+  </div>
 
   <h3>4.3 How a sampling profiler reads a running Python process</h3>
   <p>py-spy is written in Rust and runs as a separate process. It locates the interpreter's global runtime state in the target's memory (using symbols or known offsets per Python version), then periodically reads each thread's frame chain via <code>process_vm_readv</code> (Linux) or equivalent, decoding code objects to function names and line numbers. The target is not paused by default and needs no instrumentation, which is why it is safe in production (it needs <code>SYS_PTRACE</code> capability in containers). Python 3.12+ adds <code>sys.monitoring</code> (PEP 669) for low-overhead in-process tooling, and 3.14 adds a safe external debugger interface (PEP 768), while 3.15 ships a sampling profiler in the stdlib.</p>
@@ -235,7 +291,29 @@ top growth: obs.py:39 +10.0 MB in 1001 blocks</code></pre>
   <p>A Rust function exported with <code>#[pyfunction]</code> is compiled by maturin into a shared library with a C-ABI entry point. Arguments arrive as Python objects and are converted (<code>&amp;str</code> borrows the UTF-8 buffer, <code>Vec&lt;f64&gt;</code> copies); results are converted back. Inside, you can release the GIL with <code>py.detach</code> (named <code>allow_threads</code> in older PyO3 versions) for pure-Rust work, enabling parallelism with Rayon. The conversion cost at the boundary is why you push whole batches across, never one element at a time: the same advice as for JNI or the FFM API.</p>
 
   <h3>4.6 What Uvicorn and Gunicorn do with signals</h3>
+  <div class="feature">
+  <div class="feature-text"><span class="ft-tag">Graceful shutdown</span><h4>From SIGTERM to exit</h4>
   <p>On SIGTERM, Uvicorn stops accepting new connections, waits for in-flight requests (up to <code>--timeout-graceful-shutdown</code>), sends the ASGI lifespan shutdown event (your lifespan's code after <code>yield</code> runs: dispose engines, flush telemetry), and exits. Gunicorn's master forwards SIGTERM to workers and waits up to <code>graceful_timeout</code>, then SIGKILLs. Kubernetes sends SIGTERM to PID 1 after removing the pod from endpoints (asynchronously, so a short <code>preStop</code> sleep avoids routing new requests to a terminating pod). If your entrypoint is a shell script that does not <code>exec</code> the server, SIGTERM never reaches it: the container is SIGKILLed after the grace period.</p>
+  </div>
+  <figure class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant K as Kubernetes
+  participant S as Uvicorn server (PID 1)
+  participant A as App lifespan
+  K->>K: remove pod from endpoints (asynchronously)
+  K->>S: preStop sleep, then SIGTERM
+  S->>S: stop accepting new connections
+  S->>S: wait for in-flight requests (up to timeout-graceful-shutdown)
+  S->>A: ASGI lifespan shutdown event
+  A->>A: code after yield: dispose engines, flush telemetry
+  S-->>K: process exits
+  Note over K,S: no exit before the grace period ends means SIGKILL
+</pre>
+  <figcaption>Figure 4.4.2 — Graceful shutdown of a Uvicorn pod: endpoint removal, SIGTERM, draining in-flight requests, the lifespan shutdown hook, then exit.</figcaption>
+  </figure>
+  </div>
+  <p><strong>Reading the diagram:</strong> the server only drains if SIGTERM actually reaches it as PID 1, which is why the entrypoint must <code>exec</code> the server; the short <code>preStop</code> sleep covers the window in which endpoints are still being removed asynchronously, and anything still running when the grace period ends is SIGKILLed.</p>
 
   <h3>4.7 OpenTelemetry context propagation in Python</h3>
   <p>The OTel Python SDK stores the active span in a <code>contextvars.ContextVar</code>. Server instrumentation (ASGI/FastAPI) extracts the W3C <code>traceparent</code> header and starts a server span; client instrumentation (httpx, grpcio, confluent-kafka wrappers) injects the current context into outgoing headers. Because <code>asyncio</code> tasks copy the context when created, spans flow into child tasks automatically. Threads do not inherit context automatically, so <code>run_in_executor</code> callers must copy it (<code>contextvars.copy_context().run</code>; <code>asyncio.to_thread</code> does this for you). A Spring Boot service with Micrometer Tracing (OTel bridge) emits the same W3C headers, so traces connect across languages without extra work.</p>
@@ -296,7 +374,7 @@ flowchart LR
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.4.2 — docflow in production, integrated with a Spring Boot estate through REST, gRPC and Kafka.</figcaption>
+  <figcaption>Figure 4.4.3 — docflow in production, integrated with a Spring Boot estate through REST, gRPC and Kafka.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> three integration styles, each for a reason. Uploads are REST because they are coarse-grained, browser- and gateway-friendly. Search is gRPC because it is a low-latency, high-volume, strongly typed internal call from the Java assistant service, with deadlines. Completion notifications are Kafka events because several Java consumers react independently and may need replay. All components export OTLP to one collector, so a trace from the Java assistant through docflow's gRPC server into PostgreSQL is one trace.</p>
 
@@ -324,7 +402,7 @@ flowchart TB
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.4.3 — Multi-stage image build: dependency layer cached separately from source.</figcaption>
+  <figcaption>Figure 4.4.4 — Multi-stage image build: dependency layer cached separately from source.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the dependency layer only rebuilds when <code>uv.lock</code> changes, the same caching strategy as Jib's separate dependency and class layers. The runtime stage contains no compilers, no uv cache and no build tools, reducing size and attack surface.</p>
 
@@ -341,7 +419,7 @@ sequenceDiagram
   G--&gt;&gt;J: SearchResponse
   Note over J,G: deadline exceeded: client gets DEADLINE_EXCEEDED, server task cancelled
 </pre>
-  <figcaption>Figure 4.4.4 — A deadline-aware cross-language gRPC call.</figcaption>
+  <figcaption>Figure 4.4.5 — A deadline-aware cross-language gRPC call.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the Java client sets a deadline; gRPC transmits it as the <code>grpc-timeout</code> header; the Python server reads the remaining time and derives the database statement timeout from it, so work stops when nobody is waiting anymore. This end-to-end deadline propagation is the cross-language equivalent of passing a Go <code>context.Context</code> down the call chain.</p>
 
@@ -367,7 +445,7 @@ flowchart TD
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.4.5 — How to bring Python into a Java system.</figcaption>
+  <figcaption>Figure 4.4.6 — How to bring Python into a Java system.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the separate-service path wins almost always. Embedding is reserved for scripting-style use where pure-Python code is small and isolation from native-library chaos is acceptable. Jython does not appear: it is Python 2.7, which cannot run any modern library.</p>
 </section>
@@ -380,6 +458,13 @@ flowchart TD
   <p>With sampling interval \( \Delta \) over a duration \( T \), you collect \( n = T/\Delta \) samples. A function that truly accounts for fraction \( p \) of time appears in \( \hat{p} = k/n \) samples with standard error \( \sqrt{p(1-p)/n} \). At 100 Hz for 30 s, \( n = 3000 \); for \( p = 0.05 \) the standard error is about 0.4 percentage points: plenty for finding hotspots, useless for comparing two variants differing by 1%. For that, use benchmarks.</p>
   <h3>6.3 Benchmark statistics</h3>
   <p>Like JMH, Python's <code>pyperf</code> runs multiple processes, warm-ups and many loops, reporting mean and standard deviation. Treat a difference as real only if confidence intervals do not overlap and the effect is larger than run-to-run noise. The speed-up of an optimisation applied to a fraction \( f \) of runtime with local speed-up \( s \) is bounded by Amdahl: \( S = 1 / ((1 - f) + f/s) \). Rewriting a function that takes 20% of request time in Rust with a 50x local speed-up yields \( 1/(0.8 + 0.004) \approx 1.24 \)x overall. Profile first; the arithmetic often says "do not bother".</p>
+  <div class="infographic">
+    <p class="ig-title">Worked numbers from this section</p>
+    <div class="ig-item"><b>4</b><span class="ig-unit">workers per pod</span><p>A 4 CPU / 6 GB pod with a 1.2 GB model per worker gives \( \min(4, \lfloor (6 - 0.3)/1.4 \rfloor) = 4 \) (§6.1).</p></div>
+    <div class="ig-item"><b>~0.4 pp</b><span class="ig-unit">standard error</span><p>At 100 Hz for 30 s, \( n = 3000 \) samples; for \( p = 0.05 \) the standard error is about 0.4 percentage points (§6.2).</p></div>
+    <div class="ig-item"><b>≈ 1.24×</b><span class="ig-unit">overall speed-up</span><p>Rewriting a function that takes 20% of request time in Rust with a 50x local speed-up yields \( 1/(0.8 + 0.004) \approx 1.24 \)x overall (§6.3).</p></div>
+    <div class="ig-item"><b>49 ms</b><span class="ig-unit">expected latency</span><p>A 1 ms Redis hit, a 120 ms API miss and a 0.6 hit ratio give \( 0.6 + 0.4 \times 121 = 49 \) ms (§6.4).</p></div>
+  </div>
   <h3>6.4 Cache effectiveness</h3>
   <p>Expected latency with a cache: \( E[L] = h \cdot L_{hit} + (1 - h) \cdot (L_{miss} + L_{hit}) \). For embedding lookups with \( L_{hit} = 1 \) ms (Redis), \( L_{miss} = 120 \) ms (API) and hit ratio \( h = 0.6 \): \( 0.6 + 0.4 \times 121 = 49 \) ms, and 60% fewer paid API calls. Cache keys must include the model name and version, or a model upgrade silently mixes vector spaces.</p>
 <figure class="diagram">
@@ -390,7 +475,11 @@ xychart-beta
   y-axis "Expected latency (ms)" 0 --&gt; 130
   bar [120, 49]
 </pre>
-  <figcaption>Figure 4.4.6 — Expected latency from the formula above: 120 ms is \( L_{miss} \), the API call alone; 49 ms is \( E[L] \) with a 1 ms Redis hit and a 60% hit ratio.</figcaption>
+  <ul class="chart-notes">
+    <li><b>120 ms</b> is \( L_{miss} \), the API call on every lookup.</li>
+    <li><b>49 ms</b> is \( E[L] \) with a 1 ms Redis hit and a 60% hit ratio, with 60% fewer paid API calls.</li>
+  </ul>
+  <figcaption>Figure 4.4.7 — Expected latency from the formula above: 120 ms is \( L_{miss} \), the API call alone; 49 ms is \( E[L] \) with a 1 ms Redis hit and a 60% hit ratio.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> even a modest hit ratio more than halves expected latency, because each hit saves the full 120 ms while each miss adds only the 1 ms cache check.</p>
 

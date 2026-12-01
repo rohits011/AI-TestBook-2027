@@ -19,6 +19,60 @@
     <li><strong>Prerequisites:</strong> Chapter 6.1 (distances, eigenvectors, SVD, Gaussian distribution, MLE) and Chapter 6.2 (scaling).</li>
     <li><strong>You will be able to:</strong> implement k-means and PCA from scratch; choose k with elbow and silhouette analysis; pick between k-means, hierarchical, DBSCAN and GMMs based on cluster shape and noise; explain EM; compute and interpret explained variance; use t-SNE and UMAP responsibly for visualisation; and build anomaly detectors with isolation forests for logs and metrics.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph REP["Represent"]
+    DATA[("Unlabelled data")]
+    SIM["Similarity and scaling ❶"]
+  end
+  subgraph GRP["Group"]
+    KM["k-means: assign, update ❷"]
+    DB["DBSCAN, HDBSCAN: density ❸"]
+    GMM["GMM via EM: soft ❹"]
+  end
+  subgraph RD["Reduce and view"]
+    PCA["PCA: top variance directions ❺"]
+    VIZ["t-SNE, UMAP plots"]
+  end
+  subgraph DET["Detect"]
+    IF["Isolation forest: short paths ❻"]
+  end
+  VAL["Validate: internal, external, stability, usefulness"]
+  DATA --> SIM
+  SIM --> PCA
+  PCA -->|"reduce first"| KM
+  SIM --> DB
+  SIM --> GMM
+  PCA --> VIZ
+  SIM --> IF
+  KM --> VAL
+  DB --> VAL
+  GMM --> VAL
+  IF -->|"precision at k"| VAL
+  class DATA data
+  class SIM client
+  class KM,DB,GMM service
+  class PCA,VIZ infra
+  class IF risk
+  class VAL decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Similarity is a choice.</b> Euclidean distance for scaled tabular features, cosine for embeddings, Jaccard for binary feature sets; scaling and feature choice decide what "similar" means (§3.1).</li>
+    <li><b>Assign, then update.</b> K-means minimises the within-cluster sum of squares by alternating assignment and mean updates, converging to a local minimum that depends on initialisation (§3.2, §4.1).</li>
+    <li><b>Density, with noise.</b> DBSCAN finds arbitrarily shaped clusters and labels outliers as noise; HDBSCAN removes the single-ε limitation (§3.6).</li>
+    <li><b>Soft assignments.</b> A Gaussian mixture fitted by EM gives each point a responsibility per blob and a density p(x); k-means is its hard-assignment limit (§3.7).</li>
+    <li><b>Keep the big directions.</b> PCA rotates the axes towards the directions of most variance and keeps the first few; explained variance sets the dimension (§3.8).</li>
+    <li><b>Isolate the unusual.</b> Anomalies are few and different, so random cuts isolate them quickly: a short average path length means anomalous (§3.11).</li>
+  </ol>
+  <figcaption>The big picture: from unlabelled data through a chosen notion of similarity to grouping, reduction and anomaly detection, all judged by the validation lenses because no label defines "good".</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -178,10 +232,16 @@ flowchart BT
   <p>Each EM iteration provably does not decrease the data log-likelihood. K-means is the limit of EM for a GMM with equal, spherical covariances shrinking to zero, where soft responsibilities become hard assignments. GMMs give you a density p(x), useful for anomaly scoring (low p(x) is unusual), and a principled way to choose K via the <strong>BIC</strong> (Bayesian information criterion), which trades log-likelihood against parameter count: BIC = −2 log L + (number of parameters) × log m, lower is better.</p>
 
   <h3>3.8 Principal component analysis</h3>
-  <p><strong>Intuition.</strong> Rotate the coordinate system so that the first axis points along the direction in which the data vary the most, the second along the direction of most remaining variation (perpendicular to the first), and so on. Keep only the first few axes. Because many real features are correlated (CPU and request rate; height and weight; pixels near each other), a few directions often carry most of the variation, and dropping the rest loses little.</p>
-  <p>Picture 2-D points scattered along the line y ≈ x: say (1, 1.2), (2, 1.9), (3, 3.1), (4, 3.8). The first principal direction is close to (0.707, 0.707), along the diagonal; projecting onto it gives each point a single coordinate, and the second direction (−0.707, 0.707) carries only small wiggles. One number per point instead of two, with little error.</p>
-  <p><strong>How it is computed.</strong> Centre the data (subtract each feature's mean, essential). Then either eigen-decompose the covariance matrix C = XᵀX/(m − 1), whose eigenvectors are the principal directions and eigenvalues the variances along them, or (as libraries do) take the SVD of the centred X = UΣVᵀ: the rows of Vᵀ are the principal directions, the projected coordinates (scores) are UΣ = XV, and the variances are σ<sub>j</sub>²/(m − 1). §6 derives why the top eigenvector maximises variance.</p>
-  <p><strong>Explained variance.</strong> The fraction of total variance captured by component j is λ<sub>j</sub>/Σλ. If eigenvalues are [4.0, 1.0, 0.5, 0.3, 0.2] (total 6.0), the first component explains 66.7%, the first two 83.3%, the first three 91.7%. A <strong>scree plot</strong> of these values, or a rule like "keep enough components for 95% cumulative variance" (<code>PCA(n_components=0.95)</code>), sets the dimension.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Idea</span><h4>Rotate towards the variance</h4>
+  <p><strong>Intuition.</strong> Rotate the coordinate system so that the first axis points along the direction in which the data vary the most, the second along the direction of most remaining variation (perpendicular to the first), and so on. Keep only the first few axes. Because many real features are correlated (CPU and request rate; height and weight; pixels near each other), a few directions often carry most of the variation, and dropping the rest loses little.</p></div>
+    <div class="sb-step"><span class="sb-tag">Picture</span><h4>Points along a diagonal</h4>
+  <p>Picture 2-D points scattered along the line y ≈ x: say (1, 1.2), (2, 1.9), (3, 3.1), (4, 3.8). The first principal direction is close to (0.707, 0.707), along the diagonal; projecting onto it gives each point a single coordinate, and the second direction (−0.707, 0.707) carries only small wiggles. One number per point instead of two, with little error.</p></div>
+    <div class="sb-step"><span class="sb-tag">Computation</span><h4>Centre, then SVD</h4>
+  <p><strong>How it is computed.</strong> Centre the data (subtract each feature's mean, essential). Then either eigen-decompose the covariance matrix C = XᵀX/(m − 1), whose eigenvectors are the principal directions and eigenvalues the variances along them, or (as libraries do) take the SVD of the centred X = UΣVᵀ: the rows of Vᵀ are the principal directions, the projected coordinates (scores) are UΣ = XV, and the variances are σ<sub>j</sub>²/(m − 1). §6 derives why the top eigenvector maximises variance.</p></div>
+    <div class="sb-step"><span class="sb-tag">Choosing k</span><h4>Explained variance</h4>
+  <p><strong>Explained variance.</strong> The fraction of total variance captured by component j is λ<sub>j</sub>/Σλ. If eigenvalues are [4.0, 1.0, 0.5, 0.3, 0.2] (total 6.0), the first component explains 66.7%, the first two 83.3%, the first three 91.7%. A <strong>scree plot</strong> of these values, or a rule like "keep enough components for 95% cumulative variance" (<code>PCA(n_components=0.95)</code>), sets the dimension.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 xychart-beta
@@ -190,6 +250,11 @@ xychart-beta
   y-axis "Eigenvalue (variance along component)" 0 --> 4.5
   bar [4.0, 1.0, 0.5, 0.3, 0.2]
 </pre>
+  <ul class="chart-notes">
+    <li><b>66.7%</b> of the total variance of 6.0 sits in PC1 alone (eigenvalue 4.0).</li>
+    <li><b>83.3%</b> cumulative after PC2, and <b>91.7%</b> after PC3.</li>
+    <li><b>4</b> components are kept by a 95% cumulative rule such as <code>PCA(n_components=0.95)</code>.</li>
+  </ul>
   <figcaption>Figure 6.4.4 — Scree plot of the eigenvalues [4.0, 1.0, 0.5, 0.3, 0.2]: cumulative explained variance is 66.7% after one component, 83.3% after two and 91.7% after three.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the drop from the first to the second bar is large and the bars flatten after that. That bend is what you look for in a scree plot; here one or two components carry most of the variance, and a 95% cumulative rule would keep four.</p>
@@ -197,9 +262,14 @@ xychart-beta
   <p><strong>Uses.</strong> Compression and denoising (reconstruct from the top k components: X̂ = X V<sub>k</sub>V<sub>k</sub>ᵀ, adding back the mean); decorrelating features before linear models; speeding up downstream models and k-NN; visualising (first two components); anomaly detection via reconstruction error (a point poorly reconstructed by the top components does not follow the usual correlations, e.g. CPU high while request rate is low). PCA is linear: it cannot unroll curved structures (a "Swiss roll"), which is where t-SNE and UMAP come in.</p>
 
   <h3>3.9 t-SNE</h3>
-  <p><strong>Intuition.</strong> t-SNE (t-distributed stochastic neighbour embedding) places points in 2-D so that each point's <em>neighbours</em> in high dimensions remain its neighbours on the plot. It converts high-dimensional distances into neighbour probabilities (each point "picks" a neighbour with probability decreasing in distance, using a Gaussian whose width is set per point so that its effective number of neighbours equals the <strong>perplexity</strong>, typically 5–50). It then finds 2-D positions whose neighbour probabilities, computed with a heavy-tailed Student-t kernel, match the originals, by minimising the KL divergence between the two distributions with gradient descent.</p>
-  <p>The heavy tail is the clever part: in 2-D there is not enough room to keep all moderate distances, so the t-kernel lets moderately distant points be placed far apart, producing well-separated visual clusters (alleviating the "crowding problem").</p>
-  <p><strong>Read t-SNE plots carefully.</strong> Local neighbourhoods are meaningful; global geometry largely is not. Cluster sizes in the plot do not reflect real spread; distances between clusters do not reflect real distances; different perplexities and seeds give different pictures; and random data can show apparent clusters at low perplexity. t-SNE is for visualisation and hypothesis generation only, never as features for a model or as proof of cluster structure. It is also O(m log m) at best (Barnes-Hut approximation) and has no straightforward transform for new points.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Match neighbours</span><h4>Neighbour probabilities</h4>
+  <p><strong>Intuition.</strong> t-SNE (t-distributed stochastic neighbour embedding) places points in 2-D so that each point's <em>neighbours</em> in high dimensions remain its neighbours on the plot. It converts high-dimensional distances into neighbour probabilities (each point "picks" a neighbour with probability decreasing in distance, using a Gaussian whose width is set per point so that its effective number of neighbours equals the <strong>perplexity</strong>, typically 5–50). It then finds 2-D positions whose neighbour probabilities, computed with a heavy-tailed Student-t kernel, match the originals, by minimising the KL divergence between the two distributions with gradient descent.</p></div>
+    <div class="sb-step"><span class="sb-tag">Make room</span><h4>The heavy tail</h4>
+  <p>The heavy tail is the clever part: in 2-D there is not enough room to keep all moderate distances, so the t-kernel lets moderately distant points be placed far apart, producing well-separated visual clusters (alleviating the "crowding problem").</p></div>
+    <div class="sb-step"><span class="sb-tag">Read with care</span><h4>Local, not global</h4>
+  <p><strong>Read t-SNE plots carefully.</strong> Local neighbourhoods are meaningful; global geometry largely is not. Cluster sizes in the plot do not reflect real spread; distances between clusters do not reflect real distances; different perplexities and seeds give different pictures; and random data can show apparent clusters at low perplexity. t-SNE is for visualisation and hypothesis generation only, never as features for a model or as proof of cluster structure. It is also O(m log m) at best (Barnes-Hut approximation) and has no straightforward transform for new points.</p></div>
+  </div>
 
   <h3>3.10 UMAP</h3>
   <p><strong>Intuition.</strong> UMAP (uniform manifold approximation and projection) builds a weighted k-nearest-neighbour graph in high dimensions (with each point's distances rescaled by its local density) and then lays that graph out in low dimensions, pulling connected points together and pushing random non-neighbours apart, optimising a cross-entropy between the high- and low-dimensional edge weights. Parameters: <code>n_neighbors</code> (local versus global emphasis, like perplexity) and <code>min_dist</code> (how tightly points may pack).</p>
@@ -211,6 +281,12 @@ xychart-beta
   <p>The anomaly score normalises the average path length E[h(x)] by c(n), the average path length of an unsuccessful search in a binary search tree of n points:</p>
   \[ s(x, n) = 2^{-\frac{\mathbb{E}[h(x)]}{c(n)}},\qquad c(n) = 2H(n-1) - \frac{2(n-1)}{n},\quad H(i)\approx\ln i + 0.5772. \]
   <p>Scores near 1 are anomalies, well below 0.5 normal, around 0.5 everywhere means no distinct anomalies. Isolation forests use small subsamples per tree (256 by default), which makes them fast (linear in m), memory-light, and resistant to "masking" by clusters of anomalies. Limitations: axis-parallel cuts struggle with anomalies defined by correlations between features (Extended Isolation Forest addresses this), and the <code>contamination</code> parameter only sets the threshold; it does not make the model smarter.</p>
+  <div class="infographic">
+    <p class="ig-title">Isolation forest numbers from this section</p>
+    <div class="ig-item"><b>98%</b><span class="ig-unit">one-cut isolation</span><p>With 99 values in [0, 1] and one value at 50, a random threshold between 0 and 50 lands above 1 with probability 98%, isolating the outlier in a single cut.</p></div>
+    <div class="ig-item"><b>256</b><span class="ig-unit">subsample per tree</span><p>Small subsamples per tree (256 by default) make isolation forests fast (linear in m), memory-light and resistant to masking.</p></div>
+    <div class="ig-item"><b>≈ 1</b><span class="ig-unit">anomaly score</span><p>Scores near 1 are anomalies, well below 0.5 normal, and around 0.5 everywhere means no distinct anomalies.</p></div>
+  </div>
   <p>Without labels, anomaly detectors are judged by the alerts they produce. Treat them as ranking systems: the top of the ranking must be dense with real issues, which you measure with precision at k on investigated alerts.</p>
 
   <h3>3.12 High dimensions, categorical data and k-medoids</h3>
@@ -235,12 +311,12 @@ xychart-beta
 
   <h3>3.14 Validating clusters: is the structure real and useful?</h3>
   <p>Clustering always returns clusters, even on uniform noise, so validation is about evidence that they mean something. Use four lenses.</p>
-  <ul>
-    <li><strong>Internal indices</strong> measure compactness versus separation using only the data: silhouette (§3.4), Davies–Bouldin (lower is better), Calinski–Harabasz (higher is better). They favour the shapes their own definitions prefer, so they cannot fairly compare k-means with DBSCAN.</li>
-    <li><strong>External indices</strong> apply when some ground truth exists, even a small labelled sample: the adjusted Rand index (ARI) and normalised mutual information (NMI) compare two partitions and are invariant to cluster renaming. ARI is about 0 for random assignments and 1 for identical partitions.</li>
-    <li><strong>Stability</strong>: re-run on bootstrap samples, different seeds or slightly perturbed features, and compute ARI between runs. Clusters that reappear are structure; clusters that reshuffle are artefacts of initialisation or noise.</li>
-    <li><strong>Usefulness</strong>: the business test. Do segments differ on outcomes they were not clustered on (retention, spend)? Can a product manager describe each one? Does acting on them move a metric in an experiment? A segmentation that passes the first three lenses but changes no decision is not worth operating.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Lens 1 · data only</span><h4>Internal indices</h4><p><strong>Internal indices</strong> measure compactness versus separation using only the data: silhouette (§3.4), Davies–Bouldin (lower is better), Calinski–Harabasz (higher is better). They favour the shapes their own definitions prefer, so they cannot fairly compare k-means with DBSCAN.</p></div>
+    <div class="sb-step"><span class="sb-tag">Lens 2 · some truth</span><h4>External indices</h4><p><strong>External indices</strong> apply when some ground truth exists, even a small labelled sample: the adjusted Rand index (ARI) and normalised mutual information (NMI) compare two partitions and are invariant to cluster renaming. ARI is about 0 for random assignments and 1 for identical partitions.</p></div>
+    <div class="sb-step"><span class="sb-tag">Lens 3 · re-runs</span><h4>Stability</h4><p><strong>Stability</strong>: re-run on bootstrap samples, different seeds or slightly perturbed features, and compute ARI between runs. Clusters that reappear are structure; clusters that reshuffle are artefacts of initialisation or noise.</p></div>
+    <div class="sb-step"><span class="sb-tag">Lens 4 · decisions</span><h4>Usefulness</h4><p><strong>Usefulness</strong>: the business test. Do segments differ on outcomes they were not clustered on (retention, spend)? Can a product manager describe each one? Does acting on them move a metric in an experiment? A segmentation that passes the first three lenses but changes no decision is not worth operating.</p></div>
+  </div>
 </section>
 
 <section id="internals">

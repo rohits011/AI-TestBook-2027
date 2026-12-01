@@ -19,6 +19,52 @@
     <li><strong>Prerequisites:</strong> Chapter 12.2 (Docker, Kubernetes, Helm), Chapter 7.4 (GPU training basics), Chapter 8.1 and 8.3 (LLM architecture and quantisation), Chapters 10.1–10.2.</li>
     <li><strong>You will be able to:</strong> describe GPU memory hierarchy, precisions and interconnects; request GPUs in Kubernetes with device plugins and with Dynamic Resource Allocation; isolate GPU node pools with taints and autoscale them with Karpenter; queue and gang-schedule batch jobs with Kueue; choose between MIG, time-slicing and MPS; compute weights, KV-cache and training memory for a given model; explain continuous batching, PagedAttention, prefix caching, quantisation and speculative decoding; choose among data, tensor, pipeline and sharded data parallelism; deploy vLLM on Kubernetes with multi-LoRA and queue-depth autoscaling; run FSDP training with torchrun on Kubernetes; and produce a defensible API-versus-self-host cost analysis.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph WORK["Workloads"]
+    RQ["Chat request"]
+    JOB["Training job pods"]
+  end
+  subgraph CP["Kubernetes control plane"]
+    Q["Kueue admits whole workload ❶"]
+    SCH["Scheduler allocates devices ❷"]
+    KP["Karpenter provisions GPU nodes"]
+  end
+  subgraph NODE["Tainted GPU node pool"]
+    GPU["GPU: HBM and Tensor Cores ❸"]
+    ENG["vLLM continuous batching ❹"]
+    KV["Paged KV cache ❺"]
+    TR["FSDP ranks over NCCL ❻"]
+  end
+  JOB -->|"queued"| Q
+  Q -->|"quota fits"| SCH
+  SCH -.->|"pending pods"| KP
+  KP -.->|"adds nodes"| GPU
+  SCH -->|"bind GPUs"| GPU
+  RQ --> ENG
+  ENG --> KV
+  KV -->|"lives in HBM"| GPU
+  GPU --> TR
+  class RQ,JOB client
+  class Q,SCH,KP infra
+  class GPU data
+  class ENG,KV,TR service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Admit all or nothing.</b> Kueue unsuspends a whole workload only when its full resource request fits a ClusterQueue's quota, so a 16-pod job never runs with 15 pods holding GPUs idle (§3.10, §4.3).</li>
+    <li><b>Allocate devices.</b> The device plugin exposes GPUs as integer counts; with DRA the scheduler allocates devices from ResourceSlices to satisfy ResourceClaims with CEL selectors (§3.7, §3.8, §4.2).</li>
+    <li><b>Respect the hierarchy.</b> Each step outward from registers to HBM, NVLink, PCIe and the network is roughly an order of magnitude slower, and decode is memory-bandwidth-bound (§3.2, §3.12).</li>
+    <li><b>Batch every step.</b> Continuous batching schedules at the granularity of a decode iteration, so finished sequences leave and waiting requests join after every step (§3.14, §4.4).</li>
+    <li><b>KV limits concurrency.</b> The KV cache grows with sequence length and batch size; PagedAttention stores it in fixed-size blocks with a block table per sequence (§3.13, §3.15, §6.2).</li>
+    <li><b>Shard and communicate.</b> FSDP partitions parameters, gradients and optimizer states across ranks, all-gathering layers before use; NCCL runs the collectives (§3.20, §3.21, §4.6).</li>
+  </ol>
+  <figcaption>The big picture: inference requests and training jobs meet on the same GPU node pool, through Kueue admission, device allocation and Karpenter provisioning, where memory (weights, KV cache and sharded training state) decides how much useful work each GPU does.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -107,6 +153,13 @@ timeline
   host RAM, NVMe, object storage  checkpoints, datasets, model downloads
 </pre>
   <p>The figures are approximate vendor-level numbers <span class="tag version">Version-sensitive · checked Nov 2026</span>. The lesson is the ratios: each step outward is roughly an order of magnitude slower. Kernels that keep data in shared memory (FlashAttention) beat those that round-trip to HBM; parallelism strategies that keep heavy communication inside an NVLink domain beat those that cross the network.</p>
+  <div class="infographic">
+    <p class="ig-title">One H100, from the inside out (approximate, from the hierarchy above)</p>
+    <div class="ig-item"><b>80 GB</b><span class="ig-unit">HBM capacity</span><p>Device memory on an H100; 141 GB on H200 and ~180–192 GB on B200.</p></div>
+    <div class="ig-item"><b>3.35 TB/s</b><span class="ig-unit">HBM bandwidth</span><p>The bandwidth that bounds memory-bound decode on an H100.</p></div>
+    <div class="ig-item"><b>~900 GB/s</b><span class="ig-unit">NVLink per GPU</span><p>Total NVLink/NVSwitch bandwidth per GPU inside the node (H100/H200).</p></div>
+    <div class="ig-item"><b>~64 GB/s</b><span class="ig-unit">PCIe Gen5 x16</span><p>Per direction to the CPU and NIC, an order of magnitude below NVLink.</p></div>
+  </div>
 
   <h3>3.3 Numeric precision</h3>
   <div class="table-wrap"><table>
@@ -143,12 +196,12 @@ timeline
 
   <h3>3.8 Kubernetes: Dynamic Resource Allocation</h3>
   <p>DRA models devices the way PersistentVolumes model storage:</p>
-  <ul>
-    <li><strong>ResourceSlice</strong>: published by a DRA driver per node (or per pool), listing devices with typed <em>attributes</em> (product name, architecture, driver version, PCIe root, MIG profile) and <em>capacities</em> (memory).</li>
-    <li><strong>DeviceClass</strong>: a cluster-scoped category (e.g. <code>gpu.nvidia.com</code>) with selectors and configuration, created by the admin or driver; analogous to a StorageClass.</li>
-    <li><strong>ResourceClaim</strong>: a request for devices: which class, how many, and <strong>CEL selectors</strong> on attributes and capacities ("at least 80 GiB of memory", "architecture is Hopper or Blackwell"). It can also express constraints across devices ("all on the same PCIe root"), and admin access for monitoring tools.</li>
-    <li><strong>ResourceClaimTemplate</strong>: generates a claim per pod (like a volumeClaimTemplate), so each replica gets its own devices; a directly referenced ResourceClaim can be shared by several pods.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Driver publishes</span><h4>ResourceSlice</h4><p><strong>ResourceSlice</strong>: published by a DRA driver per node (or per pool), listing devices with typed <em>attributes</em> (product name, architecture, driver version, PCIe root, MIG profile) and <em>capacities</em> (memory).</p></div>
+    <div class="sb-step"><span class="sb-tag">Admin categorises</span><h4>DeviceClass</h4><p><strong>DeviceClass</strong>: a cluster-scoped category (e.g. <code>gpu.nvidia.com</code>) with selectors and configuration, created by the admin or driver; analogous to a StorageClass.</p></div>
+    <div class="sb-step"><span class="sb-tag">Workload requests</span><h4>ResourceClaim</h4><p><strong>ResourceClaim</strong>: a request for devices: which class, how many, and <strong>CEL selectors</strong> on attributes and capacities ("at least 80 GiB of memory", "architecture is Hopper or Blackwell"). It can also express constraints across devices ("all on the same PCIe root"), and admin access for monitoring tools.</p></div>
+    <div class="sb-step"><span class="sb-tag">One claim per pod</span><h4>ResourceClaimTemplate</h4><p><strong>ResourceClaimTemplate</strong>: generates a claim per pod (like a volumeClaimTemplate), so each replica gets its own devices; a directly referenced ResourceClaim can be shared by several pods.</p></div>
+  </div>
   <p>The scheduler allocates devices from ResourceSlices to satisfy claims as part of normal scheduling (no driver round-trip at scheduling time, thanks to structured parameters), writes the allocation to the claim's status, and the kubelet asks the node's driver to prepare the devices. DRA is GA since 1.34; features such as prioritised alternatives in requests, partitionable devices, device taints, and extended-resource compatibility (so <code>nvidia.com/gpu</code> requests can be satisfied by a DRA driver) have progressed through alpha and beta in releases since, so check the feature state for your version <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
 
   <h3>3.9 Node pools, taints, tolerations and placement</h3>
@@ -168,10 +221,15 @@ timeline
 
   <h3>3.12 LLM inference: prefill and decode</h3>
   <p>Generating a response has two phases:</p>
-  <ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Compute-bound · TTFT</span><h4>Prefill</h4><ul>
     <li><strong>Prefill</strong>: the whole prompt is processed in one forward pass, in parallel across tokens. It is <strong>compute-bound</strong> (large matrix multiplications) and determines <strong>time to first token (TTFT)</strong>.</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Memory-bound · ITL</span><h4>Decode</h4><ul>
     <li><strong>Decode</strong>: tokens are generated one at a time; each step processes one new token per sequence but must read all model weights and the sequence's KV cache from HBM. For small batches it is <strong>memory-bandwidth-bound</strong>, and it determines <strong>inter-token latency (ITL)</strong> or time per output token (TPOT).</li>
-  </ul>
+    </ul></div>
+  </div>
   <p>Because decode reads the same weights for every sequence in a batch, batching many sequences amortises weight reads and raises throughput nearly linearly until compute or KV-cache memory runs out. Throughput (tokens per second per GPU) and latency (TTFT, ITL) trade off through batch size, which is why serving configuration starts from latency SLOs.</p>
 
   <h3>3.13 The KV cache</h3>
@@ -210,14 +268,14 @@ timeline
   <p>LoRA fine-tuning (Chapter 8.3) produces small adapter matrices (megabytes to a few hundred megabytes) on top of a shared base model. Engines like vLLM can load many adapters at once and apply the right one per request inside the same batch (using specialised kernels such as Punica/S-LoRA-style batched LoRA). One GPU deployment can thus serve dozens of tenant- or task-specific models at nearly the cost of one, with the adapter selected by the <code>model</code> field of the API request.</p>
 
   <h3>3.20 Distributed training: the parallelism strategies</h3>
-  <ul>
-    <li><strong>Data parallelism (DDP)</strong>: every GPU holds a full model replica and processes a different slice of the batch; gradients are averaged with all-reduce after the backward pass. Simple and efficient while the model, gradients and optimizer states fit on one GPU.</li>
-    <li><strong>Sharded data parallelism (ZeRO, FSDP)</strong>: like DDP, but optimizer states (ZeRO-1), gradients (ZeRO-2) and parameters (ZeRO-3 / FSDP full sharding) are partitioned across data-parallel ranks. Each layer's parameters are all-gathered just before use and freed after; gradients are reduce-scattered. Memory per GPU falls roughly with the number of GPUs, at the cost of more communication.</li>
-    <li><strong>Tensor parallelism (TP)</strong>: individual weight matrices are split across GPUs (Megatron splits the MLP's first matrix by columns and the second by rows so only one all-reduce per block is needed). Requires very fast interconnect: keep TP within an NVLink domain.</li>
-    <li><strong>Pipeline parallelism (PP)</strong>: consecutive layers are placed on different GPUs; micro-batches flow through stages. Communication is small (activations at stage boundaries) and works across nodes, but creates a pipeline <strong>bubble</strong> of idle time, reduced by more micro-batches and schedules such as 1F1B and interleaved stages.</li>
-    <li><strong>Sequence/context parallelism</strong>: split long sequences across GPUs for attention and activation memory (ring attention and related methods).</li>
-    <li><strong>Expert parallelism</strong>: for mixture-of-experts models, place different experts on different GPUs and route tokens with all-to-all communication.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Replicate the model</span><h4>Data parallelism</h4><p><strong>Data parallelism (DDP)</strong>: every GPU holds a full model replica and processes a different slice of the batch; gradients are averaged with all-reduce after the backward pass. Simple and efficient while the model, gradients and optimizer states fit on one GPU.</p></div>
+    <div class="sb-step"><span class="sb-tag">Shard the state</span><h4>Sharded data parallelism</h4><p><strong>Sharded data parallelism (ZeRO, FSDP)</strong>: like DDP, but optimizer states (ZeRO-1), gradients (ZeRO-2) and parameters (ZeRO-3 / FSDP full sharding) are partitioned across data-parallel ranks. Each layer's parameters are all-gathered just before use and freed after; gradients are reduce-scattered. Memory per GPU falls roughly with the number of GPUs, at the cost of more communication.</p></div>
+    <div class="sb-step"><span class="sb-tag">Split each matrix</span><h4>Tensor parallelism</h4><p><strong>Tensor parallelism (TP)</strong>: individual weight matrices are split across GPUs (Megatron splits the MLP's first matrix by columns and the second by rows so only one all-reduce per block is needed). Requires very fast interconnect: keep TP within an NVLink domain.</p></div>
+    <div class="sb-step"><span class="sb-tag">Split the layers</span><h4>Pipeline parallelism</h4><p><strong>Pipeline parallelism (PP)</strong>: consecutive layers are placed on different GPUs; micro-batches flow through stages. Communication is small (activations at stage boundaries) and works across nodes, but creates a pipeline <strong>bubble</strong> of idle time, reduced by more micro-batches and schedules such as 1F1B and interleaved stages.</p></div>
+    <div class="sb-step"><span class="sb-tag">Split the sequence</span><h4>Sequence and context parallelism</h4><p><strong>Sequence/context parallelism</strong>: split long sequences across GPUs for attention and activation memory (ring attention and related methods).</p></div>
+    <div class="sb-step"><span class="sb-tag">Split the experts</span><h4>Expert parallelism</h4><p><strong>Expert parallelism</strong>: for mixture-of-experts models, place different experts on different GPUs and route tokens with all-to-all communication.</p></div>
+  </div>
   <p>Large runs combine them ("3D" or "4D" parallelism): TP inside a node, PP across nodes, and data parallelism (often sharded) across groups of nodes. Supporting techniques: <strong>mixed precision</strong> (BF16 compute with FP32 master weights), <strong>activation checkpointing</strong> (recompute activations in the backward pass to save memory), gradient accumulation, and frequent, asynchronous, sharded <strong>checkpointing</strong> for failure recovery.</p>
 
   <h3>3.21 NCCL and collective operations</h3>

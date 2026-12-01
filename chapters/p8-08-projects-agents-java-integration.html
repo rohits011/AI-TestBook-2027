@@ -19,6 +19,62 @@
     <li><strong>Prerequisites:</strong> <a href="p8-02-prompting-structured-tools.html">tool use &amp; structured output</a>, <a href="p8-06-agents-mcp-security.html">agents, MCP &amp; AI security</a>, <a href="p8-07-projects-knowledge-support-search.html">Projects I</a> (retrieval core), <a href="p5-03-go-services-grpc.html">gRPC</a>, <a href="p2-07-kafka-event-driven.html">Kafka</a>, <a href="p12-02-docker-kubernetes-helm.html">Kubernetes</a>.</li>
     <li><strong>You will be able to:</strong> index a codebase with tree-sitter and assemble token-budgeted context; run model-generated code safely in a sandbox and loop on test results; design an agent runtime with a planner and executor, a tool registry, durable state, retries, budgets and human approval; wire Spring AI into existing <code>@Service</code> beans with typed outputs, streaming, resilience and Micrometer; and define, secure and deploy a Python inference/RAG service consumed by Java over gRPC and Kafka.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph AG["Systems that act"]
+    direction TB
+    P4["P4 coding assistant: edit–test loop ❶"]
+    SB["Sandbox runs the tests"]
+    P5["P5 agent: durable state machine ❷"]
+    HL["Human approval for risky steps"]
+    TR["Tool registry and MCP servers ❸"]
+  end
+  subgraph JV["P7 · Java order-service"]
+    direction TB
+    AI["Spring AI features, typed contracts ❹"]
+    R4["Resilience4j: timeouts, bulkhead"]
+    DOM["Existing Spring beans"]
+  end
+  subgraph PY["P8 · Python ai-service"]
+    direction TB
+    GR["gRPC with dynamic batching ❺"]
+    JW["Kafka job worker"]
+  end
+  GW["LLM gateway"]
+  P4 --> SB
+  P4 -->|"indexer, P8 style"| GR
+  P5 --> TR
+  P5 --> HL
+  TR -->|"tools as Spring beans"| DOM
+  AI --> DOM
+  AI --> R4
+  R4 --> GW
+  R4 -->|"deadline and fallback"| GR
+  AI -->|"async jobs"| JW
+  class P4,P5 service
+  class SB,HL risk
+  class TR infra
+  class AI,DOM client
+  class R4 risk
+  class GR,JW service
+  class GW infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Prove the change.</b> The coding assistant finds relevant code, proposes a patch, runs the tests in a sandbox and presents a reviewed diff (§1, §4.1–§4.3).</li>
+    <li><b>A durable run.</b> The agent runtime is a durable state machine: a run has a goal, a plan, a budget, a status and an append-only list of steps (§4.4).</li>
+    <li><b>Tools with risk levels.</b> Tools are in-process functions or MCP servers; the registry stores schema, risk level, owner, rate limit and allowed tenants, and MCP results are untrusted input (§4.5).</li>
+    <li><b>AI inside an existing service.</b> P7 adds structured extraction, tool calls into existing services and a streaming assistant, with typed contracts, resilience and observability (§1, §4.6).</li>
+    <li><b>Cross-language contract.</b> P8 is a FastAPI/gRPC service for embeddings, reranking, classification and RAG, called synchronously and via Kafka jobs (§1, §4.7).</li>
+  </ol>
+  <figcaption>The big picture: the four projects as one system, where P7 and P8 are the integration patterns that the coding assistant (P4) and the multi-step agent (P5) rely on.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -69,13 +125,15 @@ timeline
 <figcaption>Figure 8.8.1 — The three threads of §2.1–§2.3 on one timeline.</figcaption>
 </figure>
   <p><strong>Reading the timeline:</strong> the three histories converge in 2023–2024: the same years brought issue-to-patch evaluation, explicit agent graphs and a tool protocol, and idiomatic Java LLM libraries next to mature Python serving engines. P4, P5, P7 and P8 are built from exactly those pieces.</p>
-  <h3>2.1 Code assistance</h3>
-  <p>IDE code completion based on static analysis (symbol tables, type inference) has existed since the 1990s. Microsoft shipped IntelliSense in Visual Studio in the late 1990s, and JetBrains IDEs made deep, type-aware completion the Java norm in the 2000s. Statistical completion arrived in the late 2010s with language models trained on code. OpenAI's Codex paper (2021) and the <strong>GitHub Copilot</strong> technical preview (June 2021) made multi-line generation mainstream. Copilot's 2023 engineering posts (see §9) show the shift of attention to <em>context assembly</em>: which snippets from neighbouring files to include in a limited prompt.</p>
-  <p>From 2023, evaluation moved from "does the completion compile" to "does the change fix a real issue". <strong>SWE-bench</strong> (Jimenez et al., 2023) gave models real GitHub issues from Python repositories and graded them by running the repository's tests. That framing (issue in, patch out, tests decide) is exactly the P4 architecture. Agentic coding tools that read files, run commands and iterate on test failures became widespread products in 2024–2026.</p>
-  <h3>2.2 Agents</h3>
-  <p>The ReAct paper (Yao et al., 2022) popularised interleaving reasoning and tool actions. Early open-source "autonomous agents" in 2023 showed both the promise and the failure modes: loops, runaway cost, compounding errors. Model providers then added native tool calling and parallel tool calls, and frameworks such as LangGraph (2024) modelled agents as explicit graphs with persisted state. Anthropic's "Building effective agents" (December 2024) argued for simple, composable workflow patterns before autonomous agents. Anthropic introduced the <strong>Model Context Protocol (MCP)</strong> in November 2024 as an open standard for connecting models to tools and data. MCP has since moved through several specification revisions, including 2025-11-25, which Spring AI 2.0's MCP Java SDK implements, and has become the de facto way to expose tools across vendors.</p>
-  <h3>2.3 LLMs in Java and model serving in Python</h3>
-  <p>Java teams first called model APIs with raw HTTP clients. LangChain4j (2023) and Spring AI (1.0 GA in May 2025; 2.0 on Spring Boot 4 in June 2026) brought idiomatic abstractions: chat clients, advisors, structured output, tool calling and vector stores. Meanwhile, model serving matured on the Python side: TensorFlow Serving (2016), TorchServe and NVIDIA Triton, then LLM-specific engines such as <strong>vLLM</strong> (2023, PagedAttention) with OpenAI-compatible endpoints. gRPC (open-sourced by Google in 2015) and Kafka became the standard glue between a Java core and Python ML services. P8 follows that well-trodden path.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Completion to patches</span><h3>2.1 Code assistance</h3>
+      <p>IDE code completion based on static analysis (symbol tables, type inference) has existed since the 1990s. Microsoft shipped IntelliSense in Visual Studio in the late 1990s, and JetBrains IDEs made deep, type-aware completion the Java norm in the 2000s. Statistical completion arrived in the late 2010s with language models trained on code. OpenAI's Codex paper (2021) and the <strong>GitHub Copilot</strong> technical preview (June 2021) made multi-line generation mainstream. Copilot's 2023 engineering posts (see §9) show the shift of attention to <em>context assembly</em>: which snippets from neighbouring files to include in a limited prompt.</p>
+      <p>From 2023, evaluation moved from "does the completion compile" to "does the change fix a real issue". <strong>SWE-bench</strong> (Jimenez et al., 2023) gave models real GitHub issues from Python repositories and graded them by running the repository's tests. That framing (issue in, patch out, tests decide) is exactly the P4 architecture. Agentic coding tools that read files, run commands and iterate on test failures became widespread products in 2024–2026.</p></div>
+    <div class="sb-step"><span class="sb-tag">Reason and act</span><h3>2.2 Agents</h3>
+      <p>The ReAct paper (Yao et al., 2022) popularised interleaving reasoning and tool actions. Early open-source "autonomous agents" in 2023 showed both the promise and the failure modes: loops, runaway cost, compounding errors. Model providers then added native tool calling and parallel tool calls, and frameworks such as LangGraph (2024) modelled agents as explicit graphs with persisted state. Anthropic's "Building effective agents" (December 2024) argued for simple, composable workflow patterns before autonomous agents. Anthropic introduced the <strong>Model Context Protocol (MCP)</strong> in November 2024 as an open standard for connecting models to tools and data. MCP has since moved through several specification revisions, including 2025-11-25, which Spring AI 2.0's MCP Java SDK implements, and has become the de facto way to expose tools across vendors.</p></div>
+    <div class="sb-step"><span class="sb-tag">Java meets models</span><h3>2.3 LLMs in Java and model serving in Python</h3>
+      <p>Java teams first called model APIs with raw HTTP clients. LangChain4j (2023) and Spring AI (1.0 GA in May 2025; 2.0 on Spring Boot 4 in June 2026) brought idiomatic abstractions: chat clients, advisors, structured output, tool calling and vector stores. Meanwhile, model serving matured on the Python side: TensorFlow Serving (2016), TorchServe and NVIDIA Triton, then LLM-specific engines such as <strong>vLLM</strong> (2023, PagedAttention) with OpenAI-compatible endpoints. gRPC (open-sourced by Google in 2015) and Kafka became the standard glue between a Java core and Python ML services. P8 follows that well-trodden path.</p></div>
+  </div>
 </section>
 
 <section id="fundamentals">
@@ -499,6 +557,10 @@ pie showData
   "Input tokens (678,000)" : 1.36
   "Output tokens (12 x 1,500)" : 0.18
 </pre>
+<ul class="chart-notes">
+  <li><b>$1.36</b> of the $1.54 task cost is input: 678,000 tokens re-sent across 12 steps.</li>
+  <li><b>$0.18</b> is output, 12 × 1,500 tokens.</li>
+</ul>
 <figcaption>Figure 8.8.10 — The §6.1 worked example on Sonnet 5.5: input is almost nine-tenths of a 12-step coding task because each step re-sends the conversation. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> unlike the single-call example in Chapter 8.1 §6.7, where output dominated, this agent loop is input-heavy, so prompt caching (roughly 5× on the input term here) and trimming tool results are the main levers.</p>
@@ -512,6 +574,11 @@ xychart-beta
   y-axis "Success probability" 0 --> 1
   bar [0.86, 0.63, 0.40]
 </pre>
+<ul class="chart-notes">
+  <li><b>0.86</b> run success for a 5-step plan at p = 0.97 per step.</li>
+  <li><b>0.63</b> at 15 steps.</li>
+  <li><b>0.40</b> at 30 steps, which is the case for shorter plans and verification after risky steps.</li>
+</ul>
 <figcaption>Figure 8.8.11 — Compounding step reliability from §6.2: \(0.97^n\). <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> doubling the plan length from 15 to 30 steps drops success from 0.63 to 0.40, which is the case for shorter plans and verification after risky steps.</p>
@@ -526,6 +593,13 @@ xychart-beta
   <h3>6.5 GPU and Kafka capacity (P8)</h3>
   <p>Reranker throughput: if one batch of 32 (query, document) pairs takes 25 ms on a GPU, one replica handles about \(32 / 0.025 = 1{,}280\) pairs/s. At a peak of 400 rerank requests/s × 50 candidates = 20,000 pairs/s, you need \(\lceil 20{,}000 / 1{,}280 \rceil = 16\) replica-GPUs at 100% utilisation. At a 70% target, \(16 / 0.7 \approx 23\). That cost is why P8 reranks 50 candidates, not 200, and why the Java side caches rerank results for repeated queries.</p>
   <p>Kafka partitions for the job topic: if one worker processes 4 documents/s (GPU-bound) and the target is 2,000 documents/s during backfills, you need 500 consumer instances. That is impractical, so batch inside the worker (64 documents per GPU call → about 100 documents/s per worker) and plan 24–32 partitions with 20 workers. The partition count caps consumer parallelism, so size it for peak plus headroom, since increasing it later reshuffles keys.</p>
+  <div class="infographic">
+    <p class="ig-title">Capacity numbers for P7 and P8 <span class="tag illus">Illustrative</span></p>
+    <div class="ig-item"><b>400</b><span class="ig-unit">concurrent streams</span><p>50 assistant requests per second with an 8 s mean stream duration, enough to saturate a 200-thread Spring MVC pool (§6.4).</p></div>
+    <div class="ig-item"><b>1,280</b><span class="ig-unit">pairs/s per replica</span><p>One reranker batch of 32 pairs in 25 ms on a GPU (§6.5).</p></div>
+    <div class="ig-item"><b>≈ 23</b><span class="ig-unit">replica-GPUs</span><p>20,000 pairs/s at peak needs 16 at 100% utilisation, about 23 at a 70% target (§6.5).</p></div>
+    <div class="ig-item"><b>24–32</b><span class="ig-unit">Kafka partitions</span><p>With 64 documents per GPU call, about 100 documents/s per worker and 20 workers (§6.5).</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1863,23 +1937,20 @@ jobs:
 <section id="case-studies">
   <h2>9. Case Studies: Comparable Systems in Industry</h2>
 
-  <h3>9.1 GitHub Copilot — context assembly <span class="tag fact">Verified</span></h3>
-  <p>GitHub's 2023 post <a href="https://github.blog/ai-and-ml/github-copilot/how-github-copilot-is-getting-better-at-understanding-your-code/">"How GitHub Copilot is getting better at understanding your code"</a> explains that the prompt is assembled from the current file and related context, such as snippets from neighbouring open tabs, which are prioritised, filtered and packed into a limited window. It also explains fill-in-the-middle, which includes code after the cursor. <em>Lesson for P4:</em> the quality ceiling is set by context selection, which is retrieval and packing engineering, not only by the model.</p>
-
-  <h3>9.2 SWE-bench — issue-to-patch evaluation <span class="tag fact">Verified</span></h3>
-  <p><a href="https://arxiv.org/abs/2310.06770">SWE-bench</a> (Jimenez et al., 2023) evaluates whether a system can resolve real GitHub issues, judged by running the repository's tests (tests that should change from failing to passing, and tests that must keep passing). Its harness design (execution-based, repository-specific environments) is the template for P4's internal benchmark. <em>Lesson:</em> evaluate coding agents by executing tests on your own code, not by judging diffs by eye or with a model.</p>
-
-  <h3>9.3 Uber uReview — AI code review at scale <span class="tag fact">Verified</span></h3>
-  <p>Uber's <a href="https://www.uber.com/blog/ureview/">uReview</a> post (2025) describes an AI reviewer that runs on code changes in CI. Its pipeline separates comment generation, filtering, validation and deduplication, with specialised assistants for different comment types, each evaluated independently. Uber reports high usefulness ratings from engineers and emphasises reducing false positives. <em>Lesson for P4's self-review step:</em> a review bot's value is mostly in <em>precision</em>. Filter and validate comments before posting them, or developers learn to ignore it.</p>
-
-  <h3>9.4 Anthropic — Building effective agents <span class="tag fact">Verified</span></h3>
-  <p>Anthropic's <a href="https://www.anthropic.com/engineering/building-effective-agents">"Building effective agents"</a> (December 2024) distinguishes <em>workflows</em> (predefined code paths: prompt chaining, routing, parallelisation, orchestrator-workers, evaluator-optimiser) from <em>agents</em> (the model directs its own process), and recommends starting with the simplest pattern that works, investing in tool interface design, and testing extensively in sandboxes. <em>Lesson for P5 and P7:</em> most enterprise "agent" requests are workflows. P7's extraction is prompt chaining plus validation, and only P5 genuinely needs an agent loop.</p>
-
-  <h3>9.5 Shopify Sidekick — scaling tools and evaluation <span class="tag fact">Verified</span></h3>
-  <p><a href="https://shopify.engineering/building-production-ready-agentic-systems">Shopify's Sidekick lessons</a> (2025) describe how a tool inventory that grew to dozens of tools made the system harder to maintain and reason about, how they addressed it, and why LLM judges had to be validated against human judgement before being trusted for evaluation. <em>Lesson for P5:</em> keep per-run tool sets small (filter by task and permission) and invest in an evaluation pipeline early.</p>
-
-  <h3>9.6 Dropbox Dash — agents over a retrieval layer <span class="tag fact">Verified</span></h3>
-  <p>Dropbox's <a href="https://dropbox.tech/machine-learning/building-dash-rag-multi-step-ai-agents-business-users">Dash engineering post</a> (2025) describes using agents for multi-step tasks that plain RAG cannot answer, with planning and execution phases, and describes executing model-generated logic in a constrained environment of their own design rather than running arbitrary code. <em>Lesson for P4/P5:</em> when models generate executable steps, constrain the execution environment by construction.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Context assembly</span><h3>9.1 GitHub Copilot — context assembly <span class="tag fact">Verified</span></h3>
+      <p>GitHub's 2023 post <a href="https://github.blog/ai-and-ml/github-copilot/how-github-copilot-is-getting-better-at-understanding-your-code/">"How GitHub Copilot is getting better at understanding your code"</a> explains that the prompt is assembled from the current file and related context, such as snippets from neighbouring open tabs, which are prioritised, filtered and packed into a limited window. It also explains fill-in-the-middle, which includes code after the cursor. <em>Lesson for P4:</em> the quality ceiling is set by context selection, which is retrieval and packing engineering, not only by the model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Issue to patch</span><h3>9.2 SWE-bench — issue-to-patch evaluation <span class="tag fact">Verified</span></h3>
+      <p><a href="https://arxiv.org/abs/2310.06770">SWE-bench</a> (Jimenez et al., 2023) evaluates whether a system can resolve real GitHub issues, judged by running the repository's tests (tests that should change from failing to passing, and tests that must keep passing). Its harness design (execution-based, repository-specific environments) is the template for P4's internal benchmark. <em>Lesson:</em> evaluate coding agents by executing tests on your own code, not by judging diffs by eye or with a model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Review in CI</span><h3>9.3 Uber uReview — AI code review at scale <span class="tag fact">Verified</span></h3>
+      <p>Uber's <a href="https://www.uber.com/blog/ureview/">uReview</a> post (2025) describes an AI reviewer that runs on code changes in CI. Its pipeline separates comment generation, filtering, validation and deduplication, with specialised assistants for different comment types, each evaluated independently. Uber reports high usefulness ratings from engineers and emphasises reducing false positives. <em>Lesson for P4's self-review step:</em> a review bot's value is mostly in <em>precision</em>. Filter and validate comments before posting them, or developers learn to ignore it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Simple patterns</span><h3>9.4 Anthropic — Building effective agents <span class="tag fact">Verified</span></h3>
+      <p>Anthropic's <a href="https://www.anthropic.com/engineering/building-effective-agents">"Building effective agents"</a> (December 2024) distinguishes <em>workflows</em> (predefined code paths: prompt chaining, routing, parallelisation, orchestrator-workers, evaluator-optimiser) from <em>agents</em> (the model directs its own process), and recommends starting with the simplest pattern that works, investing in tool interface design, and testing extensively in sandboxes. <em>Lesson for P5 and P7:</em> most enterprise "agent" requests are workflows. P7's extraction is prompt chaining plus validation, and only P5 genuinely needs an agent loop.</p></div>
+    <div class="sb-step"><span class="sb-tag">Tools at scale</span><h3>9.5 Shopify Sidekick — scaling tools and evaluation <span class="tag fact">Verified</span></h3>
+      <p><a href="https://shopify.engineering/building-production-ready-agentic-systems">Shopify's Sidekick lessons</a> (2025) describe how a tool inventory that grew to dozens of tools made the system harder to maintain and reason about, how they addressed it, and why LLM judges had to be validated against human judgement before being trusted for evaluation. <em>Lesson for P5:</em> keep per-run tool sets small (filter by task and permission) and invest in an evaluation pipeline early.</p></div>
+    <div class="sb-step"><span class="sb-tag">Retrieval first</span><h3>9.6 Dropbox Dash — agents over a retrieval layer <span class="tag fact">Verified</span></h3>
+      <p>Dropbox's <a href="https://dropbox.tech/machine-learning/building-dash-rag-multi-step-ai-agents-business-users">Dash engineering post</a> (2025) describes using agents for multi-step tasks that plain RAG cannot answer, with planning and execution phases, and describes executing model-generated logic in a constrained environment of their own design rather than running arbitrary code. <em>Lesson for P4/P5:</em> when models generate executable steps, constrain the execution environment by construction.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">
@@ -1959,17 +2030,16 @@ flowchart TD
 <section id="production">
   <h2>13. Production: Deployment, Observability, Security, Scaling and Performance</h2>
 
-  <h3>13.1 P4 — Coding assistant</h3>
-  <p><strong>Deployment:</strong> a dedicated node pool with the gVisor RuntimeClass (<code>runsc</code>) installed, a <code>sandboxes</code> namespace with a default-deny NetworkPolicy (ingress and egress), a ResourceQuota and LimitRange, and a PodSecurity "restricted" profile. Per-repo sandbox images are built by CI on each push to the default branch, with dependencies pre-fetched, and stored in a registry the sandbox nodes can pull from (pulls happen at node level, not from inside the pod). <strong>Observability:</strong> a trace per task with spans for retrieval, each model call and each sandbox exec; metrics for resolved rate, iterations per task, cost per task, sandbox start latency and sandbox OOM or timeout counts. <strong>Security:</strong> secret scanning of context before prompting (mask matches), no git credentials in sandboxes, PR creation through a GitHub App with repository-scoped permissions, and branch protection requiring human review. <strong>Scaling:</strong> a warm pool of sandboxes per popular repo; queue tasks with per-team concurrency limits. <strong>Performance:</strong> run targeted tests in the loop, cache build outputs in the image (Gradle and Maven caches), and use prompt caching for the stable context prefix.</p>
-
-  <h3>13.2 P5 — Agent runtime</h3>
-  <p><strong>Deployment:</strong> <code>agent-api</code> (Spring Boot) and executors (Python) as separate Deployments; KEDA scales executors on <code>run.ready</code> lag; OPA as a sidecar or central service with policy bundles from Git. <strong>Observability:</strong> one trace per run (spans per step, tool and approval wait); a run timeline UI built from <code>agent_step</code>; metrics for success rate, terminal-state distribution, approval latency and rejection rate, cost per run (p50/p95) and tool error rates per tool. Alert on budget-exhaustion spikes, which often signal a broken tool. <strong>Security:</strong> delegated identity per run; tool scopes; approval four-eyes for irreversible actions; MCP servers in isolated namespaces with egress policies; prompt-injection test suite (malicious tool results, malicious documents) in CI; a kill switch per tool in the registry. <strong>Scaling:</strong> runs are independent. Partition <code>run.ready</code> by run ID, and use optimistic locking (the <code>version</code> column) to prevent double execution. <strong>Reliability:</strong> chaos tests (kill executors, make tools fail) as part of the release checklist.</p>
-
-  <h3>13.3 P7 — Spring Boot + LLM</h3>
-  <p><strong>Deployment:</strong> the same Helm chart as the existing service, plus gateway credentials from Vault and feature flags per AI feature (disable instantly without a deploy). <strong>Observability:</strong> Spring AI's Micrometer observations give chat-client and model spans and token-usage metrics. Tag them by feature (<code>ai.feature=order-extract</code>) so cost can be attributed, and build a Grafana panel with tokens/min and $/hour per feature. <strong>Security:</strong> tools are read-only by default; method security on tools; output from the model is never used to build SQL or shell commands; inputs (emails) are wrapped and treated as data; PII redaction before prompts where the model does not need the data. <strong>Performance:</strong> virtual threads or WebFlux for streams; bulkhead for AI concurrency; cache deterministic results (the same email hash gives the same extraction); prompt caching for long, stable system prompts; batch API for nightly jobs. <strong>Resilience:</strong> time limiter, circuit breaker and fallback paths per feature, chosen per user impact (manual queue, degraded message, cached result).</p>
-
-  <h3>13.4 P8 — Python AI microservice</h3>
-  <p><strong>Deployment:</strong> GPU node pool with taints and tolerations; NVIDIA device plugin; model weights pulled on start into a node-local cache; long startup probes; canary releases by header (<code>x-ai-model-canary</code>) through mesh routing and shadow traffic for new models. <strong>Observability:</strong> Prometheus metrics for in-flight requests, batch size histogram, queue wait time, GPU memory and utilisation (DCGM exporter), and model version labels; OpenTelemetry tracing with context propagated from Java via gRPC metadata (<code>traceparent</code>). <strong>Security:</strong> mesh mTLS STRICT mode, AuthorizationPolicy per port and method, user JWT for Answer with audience restriction, no outbound internet except to the model registry, image signing and admission verification (see <a href="p13-05-secure-microservices.html">13.5</a>). <strong>Scaling:</strong> autoscale on in-flight requests or queue wait, not GPU utilisation (which saturates early and lags). Keep a minimum of 2 replicas for availability, and scale Kafka workers on consumer lag. <strong>Performance:</strong> dynamic batching, fp16 or bf16 weights, ONNX or TensorRT for encoders where it pays, one model process per GPU, and an asyncio front end. CPU-bound tokenisation goes to a thread pool so it does not block the event loop.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">P4 in production</span><h3>13.1 P4 — Coding assistant</h3>
+      <p><strong>Deployment:</strong> a dedicated node pool with the gVisor RuntimeClass (<code>runsc</code>) installed, a <code>sandboxes</code> namespace with a default-deny NetworkPolicy (ingress and egress), a ResourceQuota and LimitRange, and a PodSecurity "restricted" profile. Per-repo sandbox images are built by CI on each push to the default branch, with dependencies pre-fetched, and stored in a registry the sandbox nodes can pull from (pulls happen at node level, not from inside the pod). <strong>Observability:</strong> a trace per task with spans for retrieval, each model call and each sandbox exec; metrics for resolved rate, iterations per task, cost per task, sandbox start latency and sandbox OOM or timeout counts. <strong>Security:</strong> secret scanning of context before prompting (mask matches), no git credentials in sandboxes, PR creation through a GitHub App with repository-scoped permissions, and branch protection requiring human review. <strong>Scaling:</strong> a warm pool of sandboxes per popular repo; queue tasks with per-team concurrency limits. <strong>Performance:</strong> run targeted tests in the loop, cache build outputs in the image (Gradle and Maven caches), and use prompt caching for the stable context prefix.</p></div>
+    <div class="sb-step"><span class="sb-tag">P5 in production</span><h3>13.2 P5 — Agent runtime</h3>
+      <p><strong>Deployment:</strong> <code>agent-api</code> (Spring Boot) and executors (Python) as separate Deployments; KEDA scales executors on <code>run.ready</code> lag; OPA as a sidecar or central service with policy bundles from Git. <strong>Observability:</strong> one trace per run (spans per step, tool and approval wait); a run timeline UI built from <code>agent_step</code>; metrics for success rate, terminal-state distribution, approval latency and rejection rate, cost per run (p50/p95) and tool error rates per tool. Alert on budget-exhaustion spikes, which often signal a broken tool. <strong>Security:</strong> delegated identity per run; tool scopes; approval four-eyes for irreversible actions; MCP servers in isolated namespaces with egress policies; prompt-injection test suite (malicious tool results, malicious documents) in CI; a kill switch per tool in the registry. <strong>Scaling:</strong> runs are independent. Partition <code>run.ready</code> by run ID, and use optimistic locking (the <code>version</code> column) to prevent double execution. <strong>Reliability:</strong> chaos tests (kill executors, make tools fail) as part of the release checklist.</p></div>
+    <div class="sb-step"><span class="sb-tag">P7 in production</span><h3>13.3 P7 — Spring Boot + LLM</h3>
+      <p><strong>Deployment:</strong> the same Helm chart as the existing service, plus gateway credentials from Vault and feature flags per AI feature (disable instantly without a deploy). <strong>Observability:</strong> Spring AI's Micrometer observations give chat-client and model spans and token-usage metrics. Tag them by feature (<code>ai.feature=order-extract</code>) so cost can be attributed, and build a Grafana panel with tokens/min and $/hour per feature. <strong>Security:</strong> tools are read-only by default; method security on tools; output from the model is never used to build SQL or shell commands; inputs (emails) are wrapped and treated as data; PII redaction before prompts where the model does not need the data. <strong>Performance:</strong> virtual threads or WebFlux for streams; bulkhead for AI concurrency; cache deterministic results (the same email hash gives the same extraction); prompt caching for long, stable system prompts; batch API for nightly jobs. <strong>Resilience:</strong> time limiter, circuit breaker and fallback paths per feature, chosen per user impact (manual queue, degraded message, cached result).</p></div>
+    <div class="sb-step"><span class="sb-tag">P8 in production</span><h3>13.4 P8 — Python AI microservice</h3>
+      <p><strong>Deployment:</strong> GPU node pool with taints and tolerations; NVIDIA device plugin; model weights pulled on start into a node-local cache; long startup probes; canary releases by header (<code>x-ai-model-canary</code>) through mesh routing and shadow traffic for new models. <strong>Observability:</strong> Prometheus metrics for in-flight requests, batch size histogram, queue wait time, GPU memory and utilisation (DCGM exporter), and model version labels; OpenTelemetry tracing with context propagated from Java via gRPC metadata (<code>traceparent</code>). <strong>Security:</strong> mesh mTLS STRICT mode, AuthorizationPolicy per port and method, user JWT for Answer with audience restriction, no outbound internet except to the model registry, image signing and admission verification (see <a href="p13-05-secure-microservices.html">13.5</a>). <strong>Scaling:</strong> autoscale on in-flight requests or queue wait, not GPU utilisation (which saturates early and lags). Keep a minimum of 2 replicas for availability, and scale Kafka workers on consumer lag. <strong>Performance:</strong> dynamic batching, fp16 or bf16 weights, ONNX or TensorRT for encoders where it pays, one model process per GPU, and an asyncio front end. CPU-bound tokenisation goes to a thread pool so it does not block the event loop.</p></div>
+  </div>
 </section>
 
 <section id="exercises">

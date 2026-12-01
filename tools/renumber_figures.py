@@ -6,8 +6,9 @@ Usage (from the repository root):
 
 Captions must start with "Figure <number> — …" (AGENTS.md section 6). The chapter keeps
 its existing scheme: the prefix is taken from the first numbered caption
-("7" in "Figure 7.3", "8.4" in "Figure 8.4.2"), and figures are numbered 1, 2, 3, …
-in the order they appear. Captions without a "Figure" number (e.g. the opener's
+("7" in "Figure 7.3", "8.4" in "Figure 8.4.2"), and figures are numbered upward
+from the first caption's number (1 for most chapters; e.g. 11 where a part numbers
+figures continuously across chapters) in the order they appear. Captions without a "Figure" number (e.g. the opener's
 "The big picture") are left alone.
 
 In-text references ("see Figure 7.4") are updated using the old→new mapping. A
@@ -37,7 +38,10 @@ def main(argv: list[str]) -> int:
         return 0
     first = re.sub(r"[a-z]$", "", olds[0])
     prefix = first.rsplit(".", 1)[0] if "." in first else ""
-    news = [f"{prefix}.{i}" if prefix else str(i) for i in range(1, len(olds) + 1)]
+    # keep the chapter's starting number: some parts number figures continuously
+    # across chapters (Part 3 ch. 2 starts at 3.11, Part 10 ch. 2 at 10.9)
+    start = int(first.rsplit(".", 1)[-1])
+    news = [f"{prefix}.{i}" if prefix else str(i) for i in range(start, start + len(olds))]
     dupes = {o for o, c in Counter(olds).items() if c > 1}
     mapping = {o: n for o, n in zip(olds, news) if o not in dupes}
 

@@ -19,6 +19,62 @@
     <li><strong>Prerequisites:</strong> <a href="p8-01-llm-foundations.html">Chapter 1</a> (pretraining, SFT, DPO, KV cache) and <a href="p8-02-prompting-structured-tools.html">Chapter 2</a> (prompting, structured outputs); basic linear algebra (matrix rank); familiarity with GPUs from <a href="p7-04-gpu-training-evaluation.html">Part 7 Chapter 4</a> helps.</li>
     <li><strong>You will be able to:</strong> build a model-selection matrix backed by your own evaluation set; read a model licence for commercial risk; decide between prompting, RAG and fine-tuning; fine-tune an open model with QLoRA using Hugging Face TRL and PEFT; choose a quantization format; and serve the result behind an OpenAI-compatible endpoint consumed by Spring AI.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph CHOOSE["Choose"]
+    GAP["Measured quality gap"]
+    EVAL["Private evaluation set ❶"]
+    LIC["Licence and model card ❷"]
+    DEC{"Prompt, RAG or fine-tune? ❸"}
+  end
+  subgraph ADAPT["Adapt"]
+    PR["Prompting and RAG"]
+    QL["QLoRA: NF4 base plus LoRA ❹"]
+    DPO["DPO on preference pairs"]
+  end
+  subgraph SERVE["Serve"]
+    QZ["Quantize: AWQ, GPTQ, GGUF ❺"]
+    VL["vLLM: paged KV, multi-LoRA ❻"]
+    APP["Spring AI service"]
+  end
+  GAP --> EVAL
+  EVAL --> LIC
+  LIC --> DEC
+  DEC -->|"knowledge or format"| PR
+  DEC -->|"behaviour or narrow task"| QL
+  QL -.->|"optional"| DPO
+  QL -->|"merge adapter"| QZ
+  DPO --> QZ
+  QL -->|"keep adapter separate"| VL
+  QZ --> VL
+  PR --> APP
+  VL -->|"OpenAI-compatible API"| APP
+  APP -.->|"re-run on every change"| EVAL
+  class GAP,EVAL client
+  class LIC risk
+  class DEC decision
+  class PR,QL,DPO service
+  class QZ data
+  class VL infra
+  class APP client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Evaluate on your data.</b> Collect 100–500 representative inputs, run every shortlisted model the same way, choose the cheapest model that meets the quality bar, and re-run the set on every model or prompt change (§3.5).</li>
+    <li><b>Read the licence.</b> Record the licence of every model in your registry; fine-tuned derivatives usually inherit its obligations (§3.2).</li>
+    <li><b>Cheapest fix first.</b> RAG for knowledge, fine-tuning for behaviour, prompting for everything first (§3.6, §5.1).</li>
+    <li><b>Adapt on one GPU.</b> QLoRA stores the frozen base model in 4-bit NF4 and trains 16-bit low-rank adapters \(\Delta W = BA\), fine-tuning 7–14B models on a single 24 GB GPU (§3.9, §3.10, §4.1).</li>
+    <li><b>Quantize, then measure.</b> Memory falls in proportion to bits; 8-bit is close to lossless and good 4-bit methods are usually acceptable for 7B+ models, but always evaluate on your task (§3.13).</li>
+    <li><b>Serve efficiently.</b> vLLM manages the KV cache in pages, batches continuously, serves many LoRA adapters on one base and exposes an OpenAI-compatible server (§3.14, §4.3).</li>
+  </ol>
+  <figcaption>The big picture: from a measured quality gap through evaluation-led selection and the prompt, RAG or fine-tune decision, to QLoRA adaptation, quantization and an OpenAI-compatible endpoint that Spring services consume.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -79,11 +135,11 @@ timeline
 
   <h3>3.1 Closed, open-weight and open-source</h3>
   <p>Three categories are often confused:</p>
-  <ul>
-    <li><strong>Closed (proprietary) models</strong> are available only through an API or a cloud partner (Anthropic's Claude, OpenAI's flagship GPT models, Google's Gemini). You never see weights; you get the provider's serving, safety systems, and update cadence.</li>
-    <li><strong>Open-weight models</strong> publish trained weights you can download, run and usually fine-tune (Llama, Qwen, Mistral's open models, DeepSeek, Gemma, gpt-oss). Training data and full training code are usually <em>not</em> published.</li>
-    <li><strong>Open-source models</strong>, in the stricter sense used by the Open Source Initiative's Open Source AI Definition (2024), also make available enough information about training data and the code to reproduce training. Few frontier-scale models meet this bar; projects such as AI2's OLMo aim to.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">API only</span><h4>Closed models</h4><p><strong>Closed (proprietary) models</strong> are available only through an API or a cloud partner (Anthropic's Claude, OpenAI's flagship GPT models, Google's Gemini). You never see weights; you get the provider's serving, safety systems, and update cadence.</p></div>
+    <div class="sb-step"><span class="sb-tag">Weights published</span><h4>Open-weight models</h4><p><strong>Open-weight models</strong> publish trained weights you can download, run and usually fine-tune (Llama, Qwen, Mistral's open models, DeepSeek, Gemma, gpt-oss). Training data and full training code are usually <em>not</em> published.</p></div>
+    <div class="sb-step"><span class="sb-tag">Reproducible training</span><h4>Open-source models</h4><p><strong>Open-source models</strong>, in the stricter sense used by the Open Source Initiative's Open Source AI Definition (2024), also make available enough information about training data and the code to reproduce training. Few frontier-scale models meet this bar; projects such as AI2's OLMo aim to.</p></div>
+  </div>
   <p>For an engineer the practical distinction is control: with weights you choose hardware, location, quantization, fine-tuning and version pinning; you also own uptime, scaling, security patching and safety filtering.</p>
 
   <h3>3.2 Licences: read them like a lawyer would</h3>
@@ -158,12 +214,19 @@ timeline
 
   <h3>3.10 QLoRA: LoRA on a 4-bit base model</h3>
   <p>QLoRA (Dettmers et al., 2023) keeps LoRA's trainable adapters in 16-bit precision but stores the frozen base model in 4 bits, cutting memory roughly fourfold. The paper reported fine-tuning a 65B-parameter model on a single 48 GB GPU while matching 16-bit fine-tuning performance on its benchmarks. Three innovations make it work:</p>
-  <ul>
-    <li><strong>4-bit NormalFloat (NF4)</strong>: pretrained weights are approximately normally distributed, so NF4 places its 16 quantization levels at quantiles of a normal distribution rather than evenly spaced, giving each level equal expected usage — information-theoretically well suited to such weights.</li>
-    <li><strong>Double quantization</strong>: weights are quantized in blocks (64 values) with an FP32 scale per block; QLoRA quantizes those scales too (8-bit, in blocks of 256), saving about 0.37 bits per parameter — around 3 GB on a 65B model.</li>
-    <li><strong>Paged optimisers</strong>: optimiser states use NVIDIA unified memory so that memory spikes (for example, long sequences with gradient checkpointing) page to CPU RAM instead of crashing with out-of-memory errors.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Innovation 1 · levels</span><h4>4-bit NormalFloat (NF4)</h4><p><strong>4-bit NormalFloat (NF4)</strong>: pretrained weights are approximately normally distributed, so NF4 places its 16 quantization levels at quantiles of a normal distribution rather than evenly spaced, giving each level equal expected usage — information-theoretically well suited to such weights.</p></div>
+    <div class="sb-step"><span class="sb-tag">Innovation 2 · scales</span><h4>Double quantization</h4><p><strong>Double quantization</strong>: weights are quantized in blocks (64 values) with an FP32 scale per block; QLoRA quantizes those scales too (8-bit, in blocks of 256), saving about 0.37 bits per parameter — around 3 GB on a 65B model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Innovation 3 · spikes</span><h4>Paged optimisers</h4><p><strong>Paged optimisers</strong>: optimiser states use NVIDIA unified memory so that memory spikes (for example, long sequences with gradient checkpointing) page to CPU RAM instead of crashing with out-of-memory errors.</p></div>
+  </div>
   <p>During the forward and backward passes, each 4-bit block is dequantized to BF16 on the fly for the matrix multiply; gradients flow through the frozen quantized weights into the LoRA matrices only. The cost is some training speed (dequantization overhead); the benefit is fine-tuning 7–14B models on a single 24 GB consumer or cloud GPU.</p>
+  <div class="infographic">
+    <p class="ig-title">Why full fine-tuning needs a cluster and QLoRA does not</p>
+    <div class="ig-item"><b>~16 B</b><span class="ig-unit">per parameter, full FT</span><p>With Adam in mixed precision: 2 for BF16 weights, 2 for gradients, 4 for an FP32 master copy, 8 for Adam's two moment estimates, plus activations (§3.7).</p></div>
+    <div class="ig-item"><b>~128 GB</b><span class="ig-unit">8B model, full FT</span><p>An 8B-parameter model needs on the order of 128 GB before activations, so multiple GPUs with sharding (§3.7).</p></div>
+    <div class="ig-item"><b>48 GB</b><span class="ig-unit">one GPU, 65B QLoRA</span><p>The QLoRA paper reported fine-tuning a 65B-parameter model on a single 48 GB GPU while matching 16-bit fine-tuning on its benchmarks (§3.10).</p></div>
+    <div class="ig-item"><b>~0.37</b><span class="ig-unit">bits per parameter saved</span><p>Double quantization of the block scales saves around 3 GB on a 65B model (§3.10).</p></div>
+  </div>
 
   <h3>3.11 Preference tuning with DPO</h3>
   <p>Supervised fine-tuning teaches "produce this answer." Preference tuning teaches "prefer this answer over that one," which suits qualities that are easier to compare than to write: tone, helpfulness, conciseness, refusing correctly. DPO (Chapter 1, §3.8) trains on triples <em>(prompt, chosen, rejected)</em> against a frozen reference model, with a hyperparameter \(\beta\) controlling how far the policy may move from the reference. Typical pipeline: SFT on demonstrations → DPO on preference pairs collected from users (thumbs up/down, edits), from human raters, or from an LLM judge with a rubric. TRL's <code>DPOTrainer</code> supports LoRA, so it fits on the same hardware as QLoRA SFT.</p>
@@ -402,6 +465,11 @@ xychart-beta
   y-axis "GB (approx.)" 0 --&gt; 140
   bar [128, 16.7, 5.5]
 </pre>
+  <ul class="chart-notes">
+    <li><b>~128 GB</b> for full fine-tuning: BF16 weights, FP32 master copy, gradients and Adam state for every parameter.</li>
+    <li><b>~16.7 GB</b> for LoRA on a BF16 base: ~16 GB of frozen weights plus ~0.7 GB for the adapters.</li>
+    <li><b>~5.5 GB</b> for QLoRA on an NF4 base: ~5 GB plus ~0.5 GB, which is why an 8B QLoRA run fits a single 24 GB GPU.</li>
+  </ul>
 <figcaption>Figure 8.3.7 — The table's 8B column as a chart; LoRA and QLoRA bars are the sum of the base and adapter terms (~16 + ~0.7 GB, ~5 + ~0.5 GB). <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the gap between the first and second bars is the gradient and optimiser state for frozen weights that LoRA no longer stores; the gap between the second and third is the 16-bit to 4-bit base-weight compression.</p>
@@ -421,6 +489,11 @@ xychart-beta
   y-axis "GB (approx.)" 0 --&gt; 18
   bar [16, 8, 5]
 </pre>
+  <ul class="chart-notes">
+    <li><b>~16 GB</b> of weights for an 8B model at BF16, bounding single-sequence decode near 60 tokens/s on ~1 TB/s.</li>
+    <li><b>~8 GB</b> at 8-bit, half the bytes read per token.</li>
+    <li><b>~5 GB</b> at 4-bit including scales (top of the 4.5–5 GB range), raising the bound toward ~200 tokens/s.</li>
+  </ul>
 <figcaption>Figure 8.3.8 — Inference weights memory from §6.5; the 4-bit bar shows the top of the stated 4.5–5 GB range. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> because decode reads every weight once per step, the same ratios bound single-sequence decode speed: roughly 60 tokens/s at BF16 versus about 200 tokens/s at 4-bit on ~1 TB/s of bandwidth, per the worked example above.</p>

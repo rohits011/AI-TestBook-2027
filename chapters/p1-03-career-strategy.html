@@ -20,6 +20,71 @@
     <li><strong>You will be able to:</strong> audit your skills against durable categories; compare emerging roles and their skill deltas from backend engineering; score technology choices with a weighted, sensitivity-tested framework; and write a 12-month positioning plan tied to the <a href="roadmap.html">roadmap</a>.</li>
     <li><strong>Evidence policy:</strong> labour-market numbers are <span class="tag fact">Verified</span> with links; role descriptions and career advice are the author's synthesis and tagged <span class="tag opinion">Opinion</span>. Career advice cannot be proven; it can be reasoned about and tested on yourself.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph MK["Read the market"]
+    direction TB
+    M["Labour-market evidence ❶"]
+    H["Roles form at system gaps"]
+  end
+  subgraph SK["Invest in skills"]
+    direction TB
+    D["Durable skills ❷"]
+    T["T-shaped profile"]
+  end
+  subgraph CH["Choose a direction"]
+    direction TB
+    R["Direction by motivation ❸"]
+    S["Weighted, sensitivity-tested scores"]
+  end
+  subgraph EV["Produce evidence"]
+    direction TB
+    P["Portfolio with ADRs and evals ❹"]
+    W["Writing and brag document"]
+  end
+  subgraph GT["Get evaluated"]
+    direction TB
+    F["Hiring funnel ❺"]
+    PR["Promotion: scope and impact"]
+  end
+  O["Career SLOs and post-mortems ❻"]
+  M --> D
+  H --> D
+  D --> T
+  T --> R
+  S --> R
+  R --> P
+  P --> W
+  P --> F
+  W --> PR
+  F --> O
+  PR --> O
+  O -.->|"adjust the plan"| R
+  class M,H data
+  class D,T service
+  class R decision
+  class S data
+  class P,W client
+  class F,PR infra
+  class O service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Read the evidence, not the noise.</b> The labour-market evidence supports neither "software engineering is ending" nor "nothing changes"; it supports a shift in what is rewarded (§1, §9).</li>
+    <li><b>Invest in durable skills.</b> A skill is durable if its value does not fall, or rises, as AI gets better at producing code; system design, debugging, domain modelling, writing, security, data intuition and evaluation pass the tests (§3).</li>
+    <li><b>Choose by motivation, then route.</b> The first question is what energises you; the second is whether an internal move is possible, because it is usually cheaper and faster than an external one (§11).</li>
+    <li><b>Produce evidence of judgement.</b> A portfolio project helps when it carries decisions: an ADR, an eval report, a cost-per-request calculation, a threat model (§4.2, §7).</li>
+    <li><b>Pass the evaluation processes.</b> Screening, technical screen, loop, and debrief against a level rubric; inside a company, progression rests on scope, impact, technical leadership and influence (§4.1, §4.3).</li>
+    <li><b>Run your career in production.</b> Set quarterly objectives, re-run the skills gap report, and treat a rejection as an incident with a blameless post-mortem (§13).</li>
+  </ol>
+  <figcaption>The big picture: positioning as a loop, from reading the market and investing in durable skills, through choosing a direction and producing evidence, to the hiring and promotion processes that evaluate it.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -27,6 +92,13 @@
   <p>Chapter 1 argued that generative AI makes code production cheap and moves the bottleneck to specification, verification and judgement. Chapter 2 showed what that looks like in a team's daily workflow and what the evidence says about productivity. This chapter asks the personal question: <em>given all that, where should a strong backend engineer invest the next one to three years?</em></p>
   <p>The labour-market evidence does not support either of the two loud narratives. It does not say software engineering is ending: the US Bureau of Labor Statistics projects employment of software developers, quality assurance analysts and testers to grow 15% from 2024 to 2034, much faster than the average for all occupations, with about 129,200 openings a year on average (<a href="https://www.bls.gov/ooh/computer-and-information-technology/software-developers.htm">BLS Occupational Outlook Handbook</a>) <span class="tag fact">Verified</span>. Nor does it say nothing changes: the World Economic Forum's <em>Future of Jobs Report 2025</em>, based on employer surveys, lists big data specialists, fintech engineers, and AI and machine learning specialists as the fastest-growing roles in percentage terms, with software and applications developers also among the fastest growing, and expects 22% of today's jobs to be disrupted by 2030 (<a href="https://www.weforum.org/press/2025/01/future-of-jobs-report-2025-78-million-new-job-opportunities-by-2030-but-urgent-upskilling-needed-to-prepare-workforces/">WEF press release</a>, <a href="https://www.weforum.org/publications/the-future-of-jobs-report-2025/in-full/2-jobs-outlook/">jobs outlook chapter</a>) <span class="tag fact">Verified</span>. Projections are not predictions, and both sources pre-date the 2026 surge in agent use; read them as direction, not destiny.</p>
   <p>What the evidence does support is a shift in <em>what is rewarded</em>. When agents start over 40% of pull requests on GitHub (<a href="https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/">Octoverse 2026</a>) <span class="tag fact">Verified</span>, the engineer who can type a correct Spring controller quickly is less scarce than the engineer who can decide what the system should do, design it so it fails safely, verify that the generated implementation is right, and explain the trade-offs to the people paying for it.</p>
+  <div class="infographic">
+    <p class="ig-title">The labour-market numbers behind this chapter</p>
+    <div class="ig-item"><b>15%</b><span class="ig-unit">BLS, 2024–2034</span><p>Projected employment growth for software developers, quality assurance analysts and testers, much faster than the average for all occupations.</p></div>
+    <div class="ig-item"><b>129,200</b><span class="ig-unit">openings a year</span><p>Average annual openings for those occupations in the BLS projection.</p></div>
+    <div class="ig-item"><b>22%</b><span class="ig-unit">WEF, by 2030</span><p>Share of today's jobs employers expect to be disrupted, according to the <em>Future of Jobs Report 2025</em>.</p></div>
+    <div class="ig-item"><b>Over 40%</b><span class="ig-unit">Octoverse 2026</span><p>Share of pull requests on GitHub that agents start.</p></div>
+  </div>
 
   <div class="bridge">
     <h4>Bridging from Java &amp; Spring Boot</h4>
@@ -53,17 +125,16 @@
   <h2>2. History: How New Engineering Roles Have Formed Before</h2>
   <p>Every era of Chapter 1 created new roles. Looking at how they formed tells you how to read today's emerging titles.</p>
 
-  <h3>2.1 From operators to SRE</h3>
-  <p>Mainframe shops had operators who mounted tapes and ran jobs. The client-server and internet eras created system administrators. In 2003, Google asked a software engineer, Ben Treynor Sloss, to run a production team, and the result was Site Reliability Engineering: operations done by engineers using software, with error budgets linking reliability to release velocity. Google described the practice publicly in <a href="https://sre.google/sre-book/introduction/"><em>Site Reliability Engineering</em></a> (2016). The pattern: a new kind of system (large-scale web services) created a gap between "build" and "run" that existing roles could not fill, and engineers who combined both skills defined a new role.</p>
-
-  <h3>2.2 DevOps and platform engineering</h3>
-  <p>DevOps (named in 2009) began as a culture of shared ownership, became a job title many practitioners disliked, and then partly evolved into platform engineering, where a team builds internal products for other engineers (Chapter 2). The pattern: a practice becomes a title when demand outstrips the number of people who can do it as part of another job, and later the title splits or is renamed as the work becomes clearer.</p>
-
-  <h3>2.3 The data scientist and the ML engineer</h3>
-  <p>In October 2012, Thomas Davenport and D.J. Patil called data scientist "<a href="https://hbr.org/2012/10/data-scientist-the-sexiest-job-of-the-21st-century">the sexiest job of the 21st century</a>" in Harvard Business Review. Over the following decade, the role split: analysts who answer questions with data, scientists who build models, and machine learning engineers who put models into production reliably. The last group grew because, as the "Hidden Technical Debt" paper showed, the hard part was the system around the model. MLOps engineer and ML platform engineer then emerged as titles for the infrastructure side.</p>
-
-  <h3>2.4 Prompt engineer to AI engineer</h3>
-  <p>In 2023, "prompt engineer" was briefly a headline title. It largely dissolved into broader roles because prompting turned out to be one skill within building reliable AI systems, not a job in itself. In June 2023, Shawn Wang (swyx) published "<a href="https://www.latent.space/p/ai-engineer">The Rise of the AI Engineer</a>", arguing for a role focused on building products on top of foundation models, distinct from ML research and closer to software engineering. "AI engineer" has since become a common title, though its meaning varies widely across employers.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Build meets run</span><h3>2.1 From operators to SRE</h3>
+      <p>Mainframe shops had operators who mounted tapes and ran jobs. The client-server and internet eras created system administrators. In 2003, Google asked a software engineer, Ben Treynor Sloss, to run a production team, and the result was Site Reliability Engineering: operations done by engineers using software, with error budgets linking reliability to release velocity. Google described the practice publicly in <a href="https://sre.google/sre-book/introduction/"><em>Site Reliability Engineering</em></a> (2016). The pattern: a new kind of system (large-scale web services) created a gap between "build" and "run" that existing roles could not fill, and engineers who combined both skills defined a new role.</p></div>
+    <div class="sb-step"><span class="sb-tag">Practice becomes title</span><h3>2.2 DevOps and platform engineering</h3>
+      <p>DevOps (named in 2009) began as a culture of shared ownership, became a job title many practitioners disliked, and then partly evolved into platform engineering, where a team builds internal products for other engineers (Chapter 2). The pattern: a practice becomes a title when demand outstrips the number of people who can do it as part of another job, and later the title splits or is renamed as the work becomes clearer.</p></div>
+    <div class="sb-step"><span class="sb-tag">A role splits</span><h3>2.3 The data scientist and the ML engineer</h3>
+      <p>In October 2012, Thomas Davenport and D.J. Patil called data scientist "<a href="https://hbr.org/2012/10/data-scientist-the-sexiest-job-of-the-21st-century">the sexiest job of the 21st century</a>" in Harvard Business Review. Over the following decade, the role split: analysts who answer questions with data, scientists who build models, and machine learning engineers who put models into production reliably. The last group grew because, as the "Hidden Technical Debt" paper showed, the hard part was the system around the model. MLOps engineer and ML platform engineer then emerged as titles for the infrastructure side.</p></div>
+    <div class="sb-step"><span class="sb-tag">Technique to role</span><h3>2.4 Prompt engineer to AI engineer</h3>
+      <p>In 2023, "prompt engineer" was briefly a headline title. It largely dissolved into broader roles because prompting turned out to be one skill within building reliable AI systems, not a job in itself. In June 2023, Shawn Wang (swyx) published "<a href="https://www.latent.space/p/ai-engineer">The Rise of the AI Engineer</a>", arguing for a role focused on building products on top of foundation models, distinct from ML research and closer to software engineering. "AI engineer" has since become a common title, though its meaning varies widely across employers.</p></div>
+  </div>
 
   <figure class="diagram">
 <pre class="mermaid">
@@ -131,23 +202,20 @@ timeline
   <h3>3.9 Emerging roles: what the evidence shows</h3>
   <p>Hard data on specific AI job titles is thin: titles are inconsistent across employers, and most public numbers come from job-board analyses with opaque methods. What is verifiable is the direction: employer surveys rank AI and ML specialists among the fastest-growing roles (WEF 2025), developer adoption of agents roughly doubled in a year (Stack Overflow pulse survey, April 2026: 59% using agents at work at some frequency versus 31% in 2025; <a href="https://stackoverflow.blog/2026/05/27/agents-on-a-leash-agentic-ai-remains-mostly-monitored-at-work/">Stack Overflow blog</a>) <span class="tag fact">Verified</span>, and platform telemetry shows agent-driven work at scale (Octoverse 2026). The role descriptions below are <span class="tag opinion">Opinion</span>: the author's synthesis of how these titles are commonly used in 2026, which will vary by company.</p>
 
-  <h4>AI engineer (also: applied AI engineer, LLM engineer)</h4>
-  <p>Builds product features on top of foundation models: prompt and context design, retrieval, tool calling, structured outputs, evaluation, latency and cost optimisation, and integration with existing services. Closest to backend engineering; the delta is evaluation, LLM-specific patterns and Python tooling. Part 8 of this book is the core preparation.</p>
-
-  <h4>ML platform engineer</h4>
-  <p>Builds the internal platform for training, deploying, serving and monitoring models: feature stores, model registries, serving infrastructure, GPU scheduling, pipelines. Closest to platform and infrastructure engineering; the delta is ML lifecycle knowledge and GPU infrastructure. Parts 9, 10 and 12 prepare for it.</p>
-
-  <h4>LLMOps / AI infrastructure engineer</h4>
-  <p>Operates the AI integration layer: LLM gateways, model routing, inference servers for open-weight models, observability of prompts and tokens, cost controls, eval pipelines in CI, and model-version rollout. Often overlaps with ML platform engineering and SRE. Strong fit for backend engineers with operations experience. Parts 8 (reliability chapter), 10 and 12.</p>
-
-  <h4>AI security engineer</h4>
-  <p>Secures AI systems and the use of AI in development: threat modelling LLM features, prompt-injection defences, tool permission design, data-leakage prevention, red-teaming, supply-chain controls for models and AI-generated code, and governance aligned with frameworks such as the NIST AI RMF. The delta from backend is security depth plus AI-specific threats. Part 11, especially Chapter 5.</p>
-
-  <h4>Forward-deployed engineer</h4>
-  <p>An engineer embedded with customers to build solutions on the company's platform, combining engineering, discovery and communication. The title is associated with Palantir and has been adopted by a number of AI companies to help enterprise customers deploy models in their own systems. The delta is customer-facing communication and rapid prototyping across unfamiliar stacks; enterprise integration experience (exactly what Spring engineers have) is a strong asset.</p>
-
-  <h4>Agent engineer</h4>
-  <p>Designs and builds systems in which models plan and act through tools: workflow and agent architectures, tool and MCP server design, state and memory, sandboxing, human-in-the-loop controls, evaluation of multi-step behaviour, and reliability of long-running tasks. Often a specialisation within AI engineering. Part 8, Chapter 6 and Projects II.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Product on models</span><h4>AI engineer (also: applied AI engineer, LLM engineer)</h4>
+      <p>Builds product features on top of foundation models: prompt and context design, retrieval, tool calling, structured outputs, evaluation, latency and cost optimisation, and integration with existing services. Closest to backend engineering; the delta is evaluation, LLM-specific patterns and Python tooling. Part 8 of this book is the core preparation.</p></div>
+    <div class="sb-step"><span class="sb-tag">Platform for models</span><h4>ML platform engineer</h4>
+      <p>Builds the internal platform for training, deploying, serving and monitoring models: feature stores, model registries, serving infrastructure, GPU scheduling, pipelines. Closest to platform and infrastructure engineering; the delta is ML lifecycle knowledge and GPU infrastructure. Parts 9, 10 and 12 prepare for it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Run the AI layer</span><h4>LLMOps / AI infrastructure engineer</h4>
+      <p>Operates the AI integration layer: LLM gateways, model routing, inference servers for open-weight models, observability of prompts and tokens, cost controls, eval pipelines in CI, and model-version rollout. Often overlaps with ML platform engineering and SRE. Strong fit for backend engineers with operations experience. Parts 8 (reliability chapter), 10 and 12.</p></div>
+    <div class="sb-step"><span class="sb-tag">Secure AI systems</span><h4>AI security engineer</h4>
+      <p>Secures AI systems and the use of AI in development: threat modelling LLM features, prompt-injection defences, tool permission design, data-leakage prevention, red-teaming, supply-chain controls for models and AI-generated code, and governance aligned with frameworks such as the NIST AI RMF. The delta from backend is security depth plus AI-specific threats. Part 11, especially Chapter 5.</p></div>
+    <div class="sb-step"><span class="sb-tag">Embedded with customers</span><h4>Forward-deployed engineer</h4>
+      <p>An engineer embedded with customers to build solutions on the company's platform, combining engineering, discovery and communication. The title is associated with Palantir and has been adopted by a number of AI companies to help enterprise customers deploy models in their own systems. The delta is customer-facing communication and rapid prototyping across unfamiliar stacks; enterprise integration experience (exactly what Spring engineers have) is a strong asset.</p></div>
+    <div class="sb-step"><span class="sb-tag">Models that act</span><h4>Agent engineer</h4>
+      <p>Designs and builds systems in which models plan and act through tools: workflow and agent architectures, tool and MCP server design, state and memory, sandboxing, human-in-the-loop controls, evaluation of multi-step behaviour, and reliability of long-running tasks. Often a specialisation within AI engineering. Part 8, Chapter 6 and Projects II.</p></div>
+  </div>
 
   <div class="table-wrap"><table>
     <thead><tr><th>Role</th><th>Closest current role</th><th>Your existing strengths that transfer</th><th>Main gaps to close</th><th>Durability bet</th></tr></thead>
@@ -676,17 +744,16 @@ xychart-beta
   <figcaption>Figure 3.8 — WEF Future of Jobs 2025: 170 million jobs projected to be created and 92 million displaced by 2030, a net 78 million. Employer expectations from a survey of over 1,000 employers, not outcomes. Source: <a href="https://www.weforum.org/press/2025/01/future-of-jobs-report-2025-78-million-new-job-opportunities-by-2030-but-urgent-upskilling-needed-to-prepare-workforces/">WEF press release</a>.</figcaption>
   </figure>
 
-  <h3>9.5 BLS: continued demand for developers</h3>
-  <p><span class="tag fact">Verified</span> The BLS projects 15% growth (2024–2034) for software developers, QA analysts and testers, and reports a median annual wage of $133,080 for software developers in May 2024 (<a href="https://www.bls.gov/ooh/computer-and-information-technology/software-developers.htm">BLS OOH</a>). <strong>Shows:</strong> official projections still expect growth in the US. <strong>Does not show:</strong> conditions at your level and location, or how the work content will change.</p>
-
-  <h3>9.6 Stack Overflow and Octoverse: agents become normal</h3>
-  <p><span class="tag fact">Verified</span> Agent use at work rose from 31% (2025 survey) to 59% (April 2026 pulse survey) among Stack Overflow respondents, with accuracy and security still the top concerns (<a href="https://stackoverflow.blog/2026/05/27/agents-on-a-leash-agentic-ai-remains-mostly-monitored-at-work/">Stack Overflow</a>); GitHub reported agents initiating more than 40% of September 2026's pull requests and stressed the growing review burden (<a href="https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/">Octoverse 2026</a>). <strong>Shows:</strong> demand for people who can make agent-driven work accurate, secure and reviewable. <strong>Does not show:</strong> the size of any specific job category.</p>
-
-  <h3>9.7 Security frameworks: AI security becomes a discipline</h3>
-  <p><span class="tag fact">Verified</span> The <a href="https://genai.owasp.org/llm-top-10/">OWASP Top 10 for LLM Applications</a>, MITRE <a href="https://atlas.mitre.org/">ATLAS</a>, the <a href="https://www.nist.gov/itl/ai-risk-management-framework">NIST AI Risk Management Framework</a> (January 2023) and the EU AI Act (<a href="https://eur-lex.europa.eu/eli/reg/2024/1689/oj">Regulation (EU) 2024/1689</a>) together form an emerging body of practice and obligation. <strong>Shows:</strong> organisations need people who can apply them to real systems. <strong>Does not show:</strong> a specific headcount; it is a structural signal, like the arrival of PCI DSS was for payments security.</p>
-
-  <h3>9.8 DORA 2025: platform and practice capabilities</h3>
-  <p><span class="tag fact">Verified</span> DORA's 2025 report frames AI as an amplifier and names capabilities, including quality internal platforms, strong version control practices and working in small batches, that determine whether teams benefit (<a href="https://dora.dev/dora-report-2025/">DORA 2025</a>). <strong>Shows:</strong> engineers who build platforms and practices that make AI productive are central, not peripheral.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Demand holds</span><h3>9.5 BLS: continued demand for developers</h3>
+      <p><span class="tag fact">Verified</span> The BLS projects 15% growth (2024–2034) for software developers, QA analysts and testers, and reports a median annual wage of $133,080 for software developers in May 2024 (<a href="https://www.bls.gov/ooh/computer-and-information-technology/software-developers.htm">BLS OOH</a>). <strong>Shows:</strong> official projections still expect growth in the US. <strong>Does not show:</strong> conditions at your level and location, or how the work content will change.</p></div>
+    <div class="sb-step"><span class="sb-tag">Agents go mainstream</span><h3>9.6 Stack Overflow and Octoverse: agents become normal</h3>
+      <p><span class="tag fact">Verified</span> Agent use at work rose from 31% (2025 survey) to 59% (April 2026 pulse survey) among Stack Overflow respondents, with accuracy and security still the top concerns (<a href="https://stackoverflow.blog/2026/05/27/agents-on-a-leash-agentic-ai-remains-mostly-monitored-at-work/">Stack Overflow</a>); GitHub reported agents initiating more than 40% of September 2026's pull requests and stressed the growing review burden (<a href="https://github.blog/news-insights/octoverse/octoverse-commits-pushes-reach-new-highs-in-2026-as-developers-build-with-agents/">Octoverse 2026</a>). <strong>Shows:</strong> demand for people who can make agent-driven work accurate, secure and reviewable. <strong>Does not show:</strong> the size of any specific job category.</p></div>
+    <div class="sb-step"><span class="sb-tag">Security as discipline</span><h3>9.7 Security frameworks: AI security becomes a discipline</h3>
+      <p><span class="tag fact">Verified</span> The <a href="https://genai.owasp.org/llm-top-10/">OWASP Top 10 for LLM Applications</a>, MITRE <a href="https://atlas.mitre.org/">ATLAS</a>, the <a href="https://www.nist.gov/itl/ai-risk-management-framework">NIST AI Risk Management Framework</a> (January 2023) and the EU AI Act (<a href="https://eur-lex.europa.eu/eli/reg/2024/1689/oj">Regulation (EU) 2024/1689</a>) together form an emerging body of practice and obligation. <strong>Shows:</strong> organisations need people who can apply them to real systems. <strong>Does not show:</strong> a specific headcount; it is a structural signal, like the arrival of PCI DSS was for payments security.</p></div>
+    <div class="sb-step"><span class="sb-tag">Capabilities decide</span><h3>9.8 DORA 2025: platform and practice capabilities</h3>
+      <p><span class="tag fact">Verified</span> DORA's 2025 report frames AI as an amplifier and names capabilities, including quality internal platforms, strong version control practices and working in small batches, that determine whether teams benefit (<a href="https://dora.dev/dora-report-2025/">DORA 2025</a>). <strong>Shows:</strong> engineers who build platforms and practices that make AI productive are central, not peripheral.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">
@@ -766,18 +833,20 @@ flowchart TD
 <section id="production">
   <h2>13. Running Your Career in Production</h2>
   <p>Treat your career like a production system: set objectives, observe, review, and respond to incidents.</p>
-  <h3>13.1 SLOs for yourself</h3>
-  <p>Set a few measurable quarterly objectives: chapters completed with quizzes above 80%, one shipped project milestone, one piece of public or internal writing, a target number of DSA problems. The roadmap's monthly assessment criteria serve as your SLIs.</p>
-  <h3>13.2 Monitoring</h3>
-  <p>Re-run the skills gap report quarterly. Read 20–30 job descriptions for your target role twice a year and update the target levels; the market is your ground truth. Keep a "brag document": a dated list of what you shipped, what changed, and the evidence.</p>
-  <h3>13.3 Reliability</h3>
-  <p>Protect the minimum weekly routine from the roadmap (the Must → Should → Could order). Consistency beats intensity over twelve months, and burnout is the most common outage.</p>
-  <h3>13.4 Security</h3>
-  <p>Public portfolios must not contain your employer's code, data, architecture details or secrets. Use synthetic data, generic domains and your own infrastructure. Check your employment contract on side projects and open-source contributions.</p>
-  <h3>13.5 Maintainability</h3>
-  <p>Keep portfolio projects runnable: pinned dependencies, a working <code>docker compose up</code>, CI green. A broken demo during an interview is an incident.</p>
-  <h3>13.6 Incident response</h3>
-  <p>A rejected application or a missed promotion is an incident to learn from, not a verdict. Ask for feedback, write a short blameless post-mortem for yourself, and adjust the plan.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Objectives</span><h3>13.1 SLOs for yourself</h3>
+      <p>Set a few measurable quarterly objectives: chapters completed with quizzes above 80%, one shipped project milestone, one piece of public or internal writing, a target number of DSA problems. The roadmap's monthly assessment criteria serve as your SLIs.</p></div>
+    <div class="sb-step"><span class="sb-tag">Observe</span><h3>13.2 Monitoring</h3>
+      <p>Re-run the skills gap report quarterly. Read 20–30 job descriptions for your target role twice a year and update the target levels; the market is your ground truth. Keep a "brag document": a dated list of what you shipped, what changed, and the evidence.</p></div>
+    <div class="sb-step"><span class="sb-tag">Protect the routine</span><h3>13.3 Reliability</h3>
+      <p>Protect the minimum weekly routine from the roadmap (the Must → Should → Could order). Consistency beats intensity over twelve months, and burnout is the most common outage.</p></div>
+    <div class="sb-step"><span class="sb-tag">No leaks</span><h3>13.4 Security</h3>
+      <p>Public portfolios must not contain your employer's code, data, architecture details or secrets. Use synthetic data, generic domains and your own infrastructure. Check your employment contract on side projects and open-source contributions.</p></div>
+    <div class="sb-step"><span class="sb-tag">Keep it runnable</span><h3>13.5 Maintainability</h3>
+      <p>Keep portfolio projects runnable: pinned dependencies, a working <code>docker compose up</code>, CI green. A broken demo during an interview is an incident.</p></div>
+    <div class="sb-step"><span class="sb-tag">Learn from failure</span><h3>13.6 Incident response</h3>
+      <p>A rejected application or a missed promotion is an incident to learn from, not a verdict. Ask for feedback, write a short blameless post-mortem for yourself, and adjust the plan.</p></div>
+  </div>
 </section>
 
 <section id="exercises">

@@ -19,6 +19,57 @@
     <li><strong>Prerequisites:</strong> Chapter 10.1 (registry, aliases, ONNX export), Chapter 2.8 (resilience patterns), Chapter 12.2 (Kubernetes), Chapter 12.5 (observability with OpenTelemetry and Prometheus). Basic probability (Part 6).</li>
     <li><strong>You will be able to:</strong> choose between batch, online, streaming and embedded serving and between in-process ONNX Runtime and a Python model server; design REST and gRPC inference APIs using the Open Inference Protocol; run shadow, canary, A/B, blue/green and bandit rollouts with the right statistics; deploy on KServe, BentoML, Triton, Ray Serve or SageMaker; build a monitoring stack that covers operational metrics, prediction and feature distributions, and delayed-label performance; compute PSI, KS, KL and JS divergence by hand and in code and interpret them correctly; detect training-serving skew; and design retraining triggers that avoid both staleness and feedback loops.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph SERVE["Serving path"]
+    RQ["Client request"] --> FS["Online feature lookup"]
+    FS --> M["Model inference ❶"]
+  end
+  subgraph ROLL["Progressive rollout"]
+    SH["Shadow"] --> CN["Canary ❷"]
+    CN --> AB["A/B test or bandit"]
+    AB --> FULL["Full rollout"]
+  end
+  subgraph MON["Monitoring"]
+    LOG[("Async prediction log ❸")]
+    LBL["Matured label join ❹"]
+    DR["Drift: PSI, KS, JS ❺"]
+  end
+  subgraph RT["Retraining"]
+    TRG["Retraining trigger ❻"]
+    CT["Retrain and offline gate"]
+  end
+  M -->|"prediction events"| LOG
+  LOG --> DR
+  LOG --> LBL
+  DR --> TRG
+  LBL --> TRG
+  TRG --> CT
+  CT -->|"new version"| SH
+  FULL -->|"serves traffic"| M
+  class RQ client
+  class FS,LOG data
+  class M,SH,CN,AB,FULL service
+  class LBL,DR infra
+  class TRG decision
+  class CT service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Choose the serving pattern.</b> Batch, online, streaming or embedded: ask whether the prediction depends on information that only exists at request time, and keep small tabular models in-process with ONNX Runtime when the latency budget is tight (§3.1, §3.2).</li>
+    <li><b>Roll out in stages.</b> Shadow checks operational safety and agreement, a canary is a safety check that detects harm quickly with small exposure, and an A/B test or bandit measures business impact (§3.5).</li>
+    <li><b>Log predictions asynchronously.</b> Prediction events go to Kafka off the request path, so a broker outage degrades logging, not predictions (§5.1).</li>
+    <li><b>Join delayed labels.</b> Outcomes are joined only to predictions whose observation window has matured; counting "no outcome yet" as a negative is the most common bug (§4.7).</li>
+    <li><b>Measure drift.</b> A daily job bins the current window with the reference edges stored with the model version and computes PSI, plus JS or KS as needed (§3.10, §4.6).</li>
+    <li><b>Trigger a retrain.</b> Scheduled, drift-, performance- or data-volume-triggered; whatever the trigger, the new model passes the same gate and rollout as any other version (§3.12).</li>
+  </ol>
+  <figcaption>The big picture: a model version's loop from serving through progressive rollout, asynchronous prediction logging and monitoring, back to retraining.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -50,18 +101,18 @@
 <section id="history">
   <h2>2. History</h2>
 
-  <h3>2.1 From PMML to model servers (1997–2019)</h3>
-  <p>The Data Mining Group published the <strong>Predictive Model Markup Language (PMML)</strong> in 1997, an XML format for exchanging models such as regressions, trees and scorecards between tools; Java scoring engines (JPMML) let enterprises run SAS- or R-trained models inside JVM applications. It was the first incarnation of "train in one language, serve in another". Deep learning needed more: Google open-sourced <strong>TensorFlow Serving</strong> in February 2016, with versioned model directories, hot reloading, gRPC and request batching. UC Berkeley's <strong>Clipper</strong> (NSDI 2017) studied model-agnostic serving with adaptive batching and caching. NVIDIA released the TensorRT Inference Server in 2018, renamed <strong>Triton Inference Server</strong> in 2020, supporting multiple frameworks with dynamic batching and concurrent model execution. AWS launched <strong>SageMaker</strong> in November 2017 with managed endpoints. Seldon Core (2018) brought inference graphs to Kubernetes; <strong>BentoML</strong> (2019) focused on packaging models into deployable services; <strong>Ray Serve</strong> (2020) built model composition on Ray.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Train here, serve there</span><h3>2.1 From PMML to model servers (1997–2019)</h3>
+    <p>The Data Mining Group published the <strong>Predictive Model Markup Language (PMML)</strong> in 1997, an XML format for exchanging models such as regressions, trees and scorecards between tools; Java scoring engines (JPMML) let enterprises run SAS- or R-trained models inside JVM applications. It was the first incarnation of "train in one language, serve in another". Deep learning needed more: Google open-sourced <strong>TensorFlow Serving</strong> in February 2016, with versioned model directories, hot reloading, gRPC and request batching. UC Berkeley's <strong>Clipper</strong> (NSDI 2017) studied model-agnostic serving with adaptive batching and caching. NVIDIA released the TensorRT Inference Server in 2018, renamed <strong>Triton Inference Server</strong> in 2020, supporting multiple frameworks with dynamic batching and concurrent model execution. AWS launched <strong>SageMaker</strong> in November 2017 with managed endpoints. Seldon Core (2018) brought inference graphs to Kubernetes; <strong>BentoML</strong> (2019) focused on packaging models into deployable services; <strong>Ray Serve</strong> (2020) built model composition on Ray.</p></div>
+  <div class="sb-step"><span class="sb-tag">A shared protocol</span><h3>2.2 KServe and the Open Inference Protocol (2019–2026)</h3>
+    <p><strong>KFServing</strong> was announced in 2019 as a collaboration among Google, IBM, Bloomberg, NVIDIA and Seldon within Kubeflow, providing an <code>InferenceService</code> custom resource with serverless autoscaling on Knative, canary rollouts and standard predictor runtimes. It was renamed <strong>KServe</strong> in 2021 and became an independent project, later joining the CNCF. Its "V2" inference protocol, co-developed with Triton and Seldon, became the <strong>Open Inference Protocol</strong>, a shared REST and gRPC contract for tensors. Since 2025 KServe has added LLM-specific serving: the <code>LLMInferenceService</code> resource, introduced in v0.16 and production-ready in v0.17 (March 2026), integrates with <strong>llm-d</strong> for disaggregated, cache-aware LLM serving; v0.18 (April 2026) added multi-node inference without Ray and OpenAI Responses API routing <span class="tag version">Version-sensitive · checked Nov 2026</span>. Chapter 10.3 covers LLM serving infrastructure.</p></div>
+  <div class="sb-step"><span class="sb-tag">Drift research</span><h3>2.3 Drift: a long research history (1986–2026)</h3>
+    <p>The problem of a target concept changing over time was studied in machine learning long before MLOps: Schlimmer and Granger described learning under <em>concept drift</em> in 1986, and Widmer and Kubat's 1996 paper "Learning in the presence of concept drift and hidden contexts" became a standard reference. Gama et al.'s 2014 survey in <em>ACM Computing Surveys</em> organised drift types and adaptation strategies. In industry, credit-risk teams used the <strong>Population Stability Index</strong> for decades to check whether a scorecard's applicant population had shifted since development. The 2020s brought open-source monitoring libraries (Evidently, NannyML, whylogs, Alibi Detect) and commercial ML observability platforms. The COVID-19 pandemic in 2020 was a vivid, global demonstration: models trained on pre-pandemic behaviour in retail, travel, fraud and logistics broke within weeks as behaviour changed abruptly.</p></div>
+  <div class="sb-step"><span class="sb-tag">Experiments and bandits</span><h3>2.4 Online experimentation and bandits</h3>
+    <p>Controlled online experiments (A/B tests) became standard at large web companies in the 2000s; Kohavi, Tang and Xu's <em>Trustworthy Online Controlled Experiments</em> (2020) is the reference text. Multi-armed bandits are older: Thompson sampling dates to 1933 and the upper confidence bound family to the 1980s and Auer et al. (2002); contextual bandits for news recommendation were popularised by Li et al.'s LinUCB paper (WWW 2010). These methods now underpin model selection and recommendation exploration in production.</p></div>
+  </div>
 
-  <h3>2.2 KServe and the Open Inference Protocol (2019–2026)</h3>
-  <p><strong>KFServing</strong> was announced in 2019 as a collaboration among Google, IBM, Bloomberg, NVIDIA and Seldon within Kubeflow, providing an <code>InferenceService</code> custom resource with serverless autoscaling on Knative, canary rollouts and standard predictor runtimes. It was renamed <strong>KServe</strong> in 2021 and became an independent project, later joining the CNCF. Its "V2" inference protocol, co-developed with Triton and Seldon, became the <strong>Open Inference Protocol</strong>, a shared REST and gRPC contract for tensors. Since 2025 KServe has added LLM-specific serving: the <code>LLMInferenceService</code> resource, introduced in v0.16 and production-ready in v0.17 (March 2026), integrates with <strong>llm-d</strong> for disaggregated, cache-aware LLM serving; v0.18 (April 2026) added multi-node inference without Ray and OpenAI Responses API routing <span class="tag version">Version-sensitive · checked Nov 2026</span>. Chapter 10.3 covers LLM serving infrastructure.</p>
-
-  <h3>2.3 Drift: a long research history (1986–2026)</h3>
-  <p>The problem of a target concept changing over time was studied in machine learning long before MLOps: Schlimmer and Granger described learning under <em>concept drift</em> in 1986, and Widmer and Kubat's 1996 paper "Learning in the presence of concept drift and hidden contexts" became a standard reference. Gama et al.'s 2014 survey in <em>ACM Computing Surveys</em> organised drift types and adaptation strategies. In industry, credit-risk teams used the <strong>Population Stability Index</strong> for decades to check whether a scorecard's applicant population had shifted since development. The 2020s brought open-source monitoring libraries (Evidently, NannyML, whylogs, Alibi Detect) and commercial ML observability platforms. The COVID-19 pandemic in 2020 was a vivid, global demonstration: models trained on pre-pandemic behaviour in retail, travel, fraud and logistics broke within weeks as behaviour changed abruptly.</p>
-
-  <h3>2.4 Online experimentation and bandits</h3>
-  <p>Controlled online experiments (A/B tests) became standard at large web companies in the 2000s; Kohavi, Tang and Xu's <em>Trustworthy Online Controlled Experiments</em> (2020) is the reference text. Multi-armed bandits are older: Thompson sampling dates to 1933 and the upper confidence bound family to the 1980s and Auer et al. (2002); contextual bandits for news recommendation were popularised by Li et al.'s LinUCB paper (WWW 2010). These methods now underpin model selection and recommendation exploration in production.</p>
-<figure class="diagram">
+  <figure class="diagram">
 <pre class="mermaid">
 timeline
   title Serving, drift and experimentation milestones
@@ -112,7 +163,12 @@ timeline
   <div class="callout java"><p class="callout-title">Java angle</p><p>For tabular models under a few hundred megabytes with a tight latency budget, in-process ONNX Runtime in Spring Boot is usually the best answer: an <code>OrtSession</code> is thread-safe for concurrent <code>run</code> calls, inference takes microseconds to low milliseconds on CPU, and you keep one deployment, one set of dashboards and one on-call rotation. Move to a remote model server when you need GPUs, Python-only code, dynamic batching across many callers, or independent release cadence owned by an ML team.</p></div>
 
   <h3>3.3 REST versus gRPC, and the Open Inference Protocol</h3>
-  <p>REST/JSON is universal and debuggable but expensive for large numeric payloads: serialising a batch of 64 × 512 floats as JSON text costs CPU and bytes. gRPC with Protocol Buffers sends packed binary tensors, supports streaming (essential for token streaming in LLMs), multiplexes over HTTP/2, and gives typed clients in Java and Go. A common split is REST for external callers and gRPC between internal services and model servers.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">External callers</span><h4>REST/JSON</h4><p>REST/JSON is universal and debuggable but expensive for large numeric payloads: serialising a batch of 64 × 512 floats as JSON text costs CPU and bytes.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Internal services and model servers</span><h4>gRPC with Protocol Buffers</h4><p>gRPC with Protocol Buffers sends packed binary tensors, supports streaming (essential for token streaming in LLMs), multiplexes over HTTP/2, and gives typed clients in Java and Go.</p></div>
+  </div>
+  <p>A common split is REST for external callers and gRPC between internal services and model servers.</p>
   <p>The <strong>Open Inference Protocol</strong> (KServe V2) standardises the endpoints so that callers do not depend on the server implementation: <code>GET /v2/health/live</code>, <code>/v2/health/ready</code>, <code>GET /v2/models/{name}</code> (metadata: inputs and outputs with datatype and shape), <code>/v2/models/{name}/ready</code>, and <code>POST /v2/models/{name}[/versions/{v}]/infer</code> with a body of named tensors (<code>name</code>, <code>shape</code>, <code>datatype</code> such as <code>FP32</code>/<code>INT64</code>/<code>BYTES</code>, and <code>data</code>). The gRPC equivalent is the <code>GRPCInferenceService</code> with <code>ModelInfer</code>, supporting raw binary tensor contents. Triton, KServe runtimes, MLServer and others implement it, so a Java client written once works across them. For LLMs, the OpenAI-compatible chat/completions API has become the de facto protocol instead.</p>
 
   <h3>3.4 Latency budgets and the anatomy of an inference request</h3>
@@ -426,6 +482,11 @@ xychart-beta
   y-axis "PSI term" 0 --> 0.08
   bar [0.0693, 0.0144, 0, 0.0112, 0.0405]
 </pre>
+<ul class="chart-notes">
+  <li><b>0.0693</b> bin 1, which lost 0.10 of its mass, contributes the largest term.</li>
+  <li><b>0.0405</b> bin 5 gained the same 0.10 but contributes less, because halving a share is a bigger relative change than growing it by half.</li>
+  <li><b>0.135</b> the five terms sum to about this PSI: moderate shift, worth investigating.</li>
+</ul>
 <figcaption>Figure 10.15 — The five PSI terms worked above; they sum to about 0.135.</figcaption>
 </figure>
 <p><strong>Reading the chart:</strong> the log ratio makes PSI asymmetric across bins. Bin 1 lost 0.10 of its mass and bin 5 gained 0.10, yet bin 1 contributes 0.0693 against bin 5's 0.0405, because halving a share (\( \ln 0.5 \)) is a bigger relative change than growing it by half (\( \ln 1.5 \)).</p>
@@ -452,6 +513,13 @@ xychart-beta
   <p>To detect a change in a conversion rate from \( p_1 \) to \( p_2 \) with significance \( \alpha \) (two-sided) and power \( 1 - \beta \), the required sample size per arm is approximately</p>
   \[ n \approx \frac{(z_{1-\alpha/2} + z_{1-\beta})^2\,[\,p_1(1-p_1) + p_2(1-p_2)\,]}{(p_1 - p_2)^2} \]
   <p>Worked: baseline conversion 2.0%, hoping to detect a lift to 2.2% (a 10% relative lift), \( \alpha = 0.05 \) (\( z = 1.96 \)), power 80% (\( z = 0.84 \)): numerator \( 2.8^2 \times (0.0196 + 0.0215) = 7.84 \times 0.0411 \approx 0.322 \); denominator \( 0.002^2 = 4 \times 10^{-6} \); \( n \approx 80{,}600 \) users per arm. At 20,000 eligible users per day split 50/50, that is about 8 days, and you should run whole weeks to cover weekly seasonality, so two weeks. A 5% canary would need 80 days to reach the same power, which is why <em>canaries detect large harms; experiments measure small effects</em>. For the guardrail role, compute what effect size a canary can detect: with 4,000 canary users per day for 3 days, the minimum detectable drop from 2.0% is roughly \( 2.8\sqrt{2 \times 0.0196 / 12000} \approx 0.0051 \), i.e. only a 25% relative drop. Size expectations accordingly.</p>
+  <div class="infographic">
+    <p class="ig-title">Canaries detect large harms; experiments measure small effects</p>
+    <div class="ig-item"><b>80,600</b><span class="ig-unit">users per arm</span><p>Needed to detect a lift in conversion from 2.0% to 2.2% at \( \alpha = 0.05 \) and 80% power.</p></div>
+    <div class="ig-item"><b>2 weeks</b><span class="ig-unit">A/B test, 50/50 split</span><p>About 8 days at 20,000 eligible users per day, run as whole weeks to cover weekly seasonality.</p></div>
+    <div class="ig-item"><b>80 days</b><span class="ig-unit">5% canary</span><p>What a 5% canary would need to reach the same power.</p></div>
+    <div class="ig-item"><b>25%</b><span class="ig-unit">smallest detectable drop</span><p>The relative drop from 2.0% that a canary with 4,000 users per day for 3 days can detect.</p></div>
+  </div>
 
   <h3>6.7 Thompson sampling: a numeric snapshot</h3>
   <p>After 1,000 requests, arm A (champion) has 52 successes out of 800; arm B (challenger) has 17 out of 200. Posteriors: A ~ Beta(53, 749), mean ≈ 0.066, standard deviation ≈ 0.0088; B ~ Beta(18, 184), mean ≈ 0.089, standard deviation ≈ 0.020. B's posterior is wider and its mean higher, so B wins most draws (roughly 85% of them by a normal approximation of the difference: \( (0.089 - 0.066)/\sqrt{0.0088^2 + 0.020^2} \approx 1.05 \) standard deviations, \( \Phi(1.05) \approx 0.85 \)). Traffic therefore shifts toward B, while A still gets about 15% of requests, which keeps refining both estimates.</p>
@@ -466,6 +534,10 @@ xychart-beta
   y-axis "Instances" 0 --> 45
   bar [9, 40]
 </pre>
+<ul class="chart-notes">
+  <li><b>9</b> instances serve 4,000 requests per second at 60% utilisation with batches of 16, at 800 requests per second each.</li>
+  <li><b>40</b> instances are needed without batching, at about 167 requests per second each.</li>
+</ul>
 <figcaption>Figure 10.16 — Illustrative: dynamic batching cuts the fleet from 40 instances to 9 for the same load, using the numbers above.</figcaption>
 </figure>
 
@@ -1150,21 +1222,20 @@ func main() {
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Booking.com: 150 models in production</h3>
-  <p><span class="tag fact">Verified</span> Bernardi, Mavridis and Estevez, <a href="https://dl.acm.org/doi/10.1145/3292500.3330744">"150 Successful Machine Learning Models: 6 Lessons Learned at Booking.com"</a> (KDD 2019), reports lessons from deploying many models evaluated by randomised controlled trials. Among them: improvements in offline model metrics did not reliably translate into business gains, so online experiments were the arbiter; prediction serving latency had a measurable negative effect on conversion, which motivated techniques to keep models fast; and because labels are often unavailable or delayed, they monitored the distribution of a binary classifier's outputs ("response distribution analysis") to detect problems early. All three map directly onto Sections 3.5, 3.4 and 3.8.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Online tests decide</span><h3>9.1 Booking.com: 150 models in production</h3>
+    <p><span class="tag fact">Verified</span> Bernardi, Mavridis and Estevez, <a href="https://dl.acm.org/doi/10.1145/3292500.3330744">"150 Successful Machine Learning Models: 6 Lessons Learned at Booking.com"</a> (KDD 2019), reports lessons from deploying many models evaluated by randomised controlled trials. Among them: improvements in offline model metrics did not reliably translate into business gains, so online experiments were the arbiter; prediction serving latency had a measurable negative effect on conversion, which motivated techniques to keep models fast; and because labels are often unavailable or delayed, they monitored the distribution of a binary classifier's outputs ("response distribution analysis") to detect problems early. All three map directly onto Sections 3.5, 3.4 and 3.8.</p></div>
+  <div class="sb-step"><span class="sb-tag">Validate data like code</span><h3>9.2 Google: data validation and skew detection in TFX</h3>
+    <p><span class="tag fact">Verified</span> Breck, Polyzotis, Roy, Whang and Zinkevich, <a href="https://research.google/pubs/data-validation-for-machine-learning/">"Data Validation for Machine Learning"</a> (SysML 2019), describes the data validation system used in Google's TFX pipelines: a schema inferred from data and maintained by engineers, validation of each new batch against it, and detection of <em>training-serving skew</em> by comparing serving data logged in production with training data. The paper's central argument, that data errors are as consequential as code bugs and should be caught with the same automation, underpins the data-quality-first ordering of Figure 10.13.</p></div>
+  <div class="sb-step"><span class="sb-tag">Interleave first</span><h3>9.3 Netflix: interleaving for faster ranking experiments</h3>
+    <p><span class="tag fact">Verified</span> Netflix's technology blog post <a href="https://netflixtechblog.com/interleaving-in-online-experiments-at-netflix-a04ee392ec55">"Innovating Faster on Personalization Algorithms at Netflix Using Interleaving"</a> (2017) describes using interleaving, merging two rankers' results into one list and attributing engagement, as a first-stage experiment to identify promising ranking algorithms with far fewer users than a traditional A/B test, followed by A/B tests to measure effects on core business metrics. It is a concrete example of the staged rollout in Figure 10.12, with a stage designed for sensitivity rather than effect estimation.</p></div>
+  <div class="sb-step"><span class="sb-tag">Sudden concept drift</span><h3>9.4 The pandemic as a global concept drift event</h3>
+    <p><span class="tag fact">Verified</span> MIT Technology Review's May 2020 article <a href="https://www.technologyreview.com/2020/05/11/1001563/covid-pandemic-broken-ai-machine-learning-amazon-retail-fraud-humans-in-the-loop/">"Our weird behavior during the pandemic is messing with AI models"</a> reported that models for inventory, demand, fraud detection and marketing, trained on pre-pandemic behaviour, failed as purchasing patterns changed abruptly, and that companies had to intervene manually. It illustrates sudden concept drift (the same inputs implying different outcomes) and covariate shift (new kinds of purchases) at once, and why a system needs a human override path and fast retraining when history stops being a guide.</p></div>
+  <div class="sb-step"><span class="sb-tag">Capital at risk</span><h3>9.5 Zillow Offers: forecasting risk at scale</h3>
+    <p><span class="tag fact">Verified</span> In November 2021 Zillow Group announced in its third-quarter results (<a href="https://investors.zillowgroup.com/">Zillow Group investor relations</a>) that it would wind down Zillow Offers, its business of buying and reselling homes using price forecasts, citing the difficulty of forecasting home prices accurately enough at scale, and recording large inventory write-downs. <span class="tag opinion">Opinion</span> For ML engineers the lesson is about the coupling of model error to capital at risk when the market moves: when a model's decisions commit money over long horizons, monitoring must include forecast error on matured outcomes, and automated decision volume should be throttled when uncertainty or drift rises.</p></div>
+  </div>
 
-  <h3>9.2 Google: data validation and skew detection in TFX</h3>
-  <p><span class="tag fact">Verified</span> Breck, Polyzotis, Roy, Whang and Zinkevich, <a href="https://research.google/pubs/data-validation-for-machine-learning/">"Data Validation for Machine Learning"</a> (SysML 2019), describes the data validation system used in Google's TFX pipelines: a schema inferred from data and maintained by engineers, validation of each new batch against it, and detection of <em>training-serving skew</em> by comparing serving data logged in production with training data. The paper's central argument, that data errors are as consequential as code bugs and should be caught with the same automation, underpins the data-quality-first ordering of Figure 10.13.</p>
-
-  <h3>9.3 Netflix: interleaving for faster ranking experiments</h3>
-  <p><span class="tag fact">Verified</span> Netflix's technology blog post <a href="https://netflixtechblog.com/interleaving-in-online-experiments-at-netflix-a04ee392ec55">"Innovating Faster on Personalization Algorithms at Netflix Using Interleaving"</a> (2017) describes using interleaving, merging two rankers' results into one list and attributing engagement, as a first-stage experiment to identify promising ranking algorithms with far fewer users than a traditional A/B test, followed by A/B tests to measure effects on core business metrics. It is a concrete example of the staged rollout in Figure 10.12, with a stage designed for sensitivity rather than effect estimation.</p>
-
-  <h3>9.4 The pandemic as a global concept drift event</h3>
-  <p><span class="tag fact">Verified</span> MIT Technology Review's May 2020 article <a href="https://www.technologyreview.com/2020/05/11/1001563/covid-pandemic-broken-ai-machine-learning-amazon-retail-fraud-humans-in-the-loop/">"Our weird behavior during the pandemic is messing with AI models"</a> reported that models for inventory, demand, fraud detection and marketing, trained on pre-pandemic behaviour, failed as purchasing patterns changed abruptly, and that companies had to intervene manually. It illustrates sudden concept drift (the same inputs implying different outcomes) and covariate shift (new kinds of purchases) at once, and why a system needs a human override path and fast retraining when history stops being a guide.</p>
-
-  <h3>9.5 Zillow Offers: forecasting risk at scale</h3>
-  <p><span class="tag fact">Verified</span> In November 2021 Zillow Group announced in its third-quarter results (<a href="https://investors.zillowgroup.com/">Zillow Group investor relations</a>) that it would wind down Zillow Offers, its business of buying and reselling homes using price forecasts, citing the difficulty of forecasting home prices accurately enough at scale, and recording large inventory write-downs. <span class="tag opinion">Opinion</span> For ML engineers the lesson is about the coupling of model error to capital at risk when the market moves: when a model's decisions commit money over long horizons, monitoring must include forecast error on matured outcomes, and automated decision volume should be throttled when uncertainty or drift rises.</p>
-</section>
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages, Limitations and Operational Cost</h2>

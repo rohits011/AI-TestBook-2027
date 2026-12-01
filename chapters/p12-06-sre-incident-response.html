@@ -19,6 +19,49 @@
     <li><strong>Prerequisites:</strong> Chapter 12.5 (Prometheus, PromQL, Alertmanager, tracing), 12.2 (Kubernetes deployments and probes), 12.3 (CI/CD and GitOps). Familiarity with Resilience4j or Spring Retry helps.</li>
     <li><strong>You will be able to:</strong> choose SLIs and set SLOs from user journeys; compute error budgets, burn rates and alert thresholds by hand; write multi-window multi-burn-rate alerts in PromQL; design an error budget policy; identify and eliminate toil; ship with canaries and automated analysis; plan capacity with headroom; apply timeouts, retries with jitter, circuit breakers, bulkheads and load shedding correctly; run chaos experiments safely; lead an incident as incident commander; and write a blameless postmortem that produces real change.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph MEASURE["Measure"]
+    direction TB
+    UJ["Critical user journeys"] --> SLI["SLI at edge-gateway ❶"] --> SLO["SLO and error budget ❷"]
+  end
+  subgraph DETECT["Detect"]
+    direction TB
+    BR["Multi-window burn-rate alert ❸"] --> PG["Page on-call, open runbook"]
+  end
+  subgraph RESPOND["Respond"]
+    direction TB
+    DEC["Declare incident and severity ❹"] --> ROLES["IC, ops lead, comms, scribe"] --> MIT["Mitigate first: roll back ❺"] --> RES["Resolved: SLIs stable"]
+  end
+  subgraph LEARN["Learn"]
+    direction TB
+    PM["Blameless postmortem ❻"] --> AI["Tracked action items"] --> REL["Safer releases: canary analysis"]
+  end
+  MEASURE --> DETECT --> RESPOND --> LEARN
+  MEASURE <-.-|"action items feed back"| LEARN
+  class UJ client
+  class SLI,SLO data
+  class BR,PG infra
+  class DEC,MIT risk
+  class ROLES,RES,PM,AI,REL service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Measure what users feel.</b> An SLI is a ratio of good events to valid events; Lumen measures availability and latency at <code>edge-gateway</code> (§3.2, §3.3).</li>
+    <li><b>Budget the failures.</b> The error budget is 1 − SLO; at 99.9% and 100 million checkout requests a month, 100,000 may fail, and an agreed policy says what happens as it is spent (§3.4).</li>
+    <li><b>Page on burn, not on blips.</b> Each alert joins a long window that measures significance with a short window that checks the problem is still happening (§4.2, §6.3).</li>
+    <li><b>Declare early.</b> Declare early and downgrade freely; severity is about impact, not cause, and separated roles stop one person debugging, coordinating and communicating at once (§3.10).</li>
+    <li><b>Stop the bleeding.</b> Mitigation precedes diagnosis: roll back, shift traffic, disable a flag, shed load (§4.3).</li>
+    <li><b>Learn without blame.</b> Postmortems list contributing factors and produce tracked action items, shared beyond the team (§3.12, §4.3).</li>
+  </ol>
+  <figcaption>The big picture: reliability as a closed loop, from user-journey SLIs and an error budget, through burn-rate alerts and a coordinated incident response, to blameless postmortems whose action items make the next release safer.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -97,11 +140,11 @@ timeline
   </ol>
 
   <h3>3.2 SLI, SLO and SLA</h3>
-  <ul>
-    <li>A <strong>Service Level Indicator (SLI)</strong> is a carefully defined quantitative measure of some aspect of service as users experience it. The most useful form is a ratio of good events to valid events: \( \text{SLI} = \frac{\text{good events}}{\text{valid events}} \), expressed as a percentage, so that 100% is perfect and 0% is total failure. Example: "the proportion of <code>POST /api/checkout</code> requests, measured at the edge gateway, that return a non-5xx response".</li>
-    <li>A <strong>Service Level Objective (SLO)</strong> is a target for an SLI over a time window: "99.9% of checkout requests succeed, measured over a rolling 30 days". It is an internal engineering and product commitment.</li>
-    <li>A <strong>Service Level Agreement (SLA)</strong> is a contract with customers that specifies consequences (service credits, termination rights) if a level is not met. SLAs are business and legal documents; they should be looser than SLOs so that you are alerted and acting long before you owe money. Many internal services have SLOs and no SLA.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">What you measure</span><h4>Service Level Indicator</h4><p>A <strong>Service Level Indicator (SLI)</strong> is a carefully defined quantitative measure of some aspect of service as users experience it. The most useful form is a ratio of good events to valid events: \( \text{SLI} = \frac{\text{good events}}{\text{valid events}} \), expressed as a percentage, so that 100% is perfect and 0% is total failure. Example: "the proportion of <code>POST /api/checkout</code> requests, measured at the edge gateway, that return a non-5xx response".</p></div>
+    <div class="sb-step"><span class="sb-tag">What you target</span><h4>Service Level Objective</h4><p>A <strong>Service Level Objective (SLO)</strong> is a target for an SLI over a time window: "99.9% of checkout requests succeed, measured over a rolling 30 days". It is an internal engineering and product commitment.</p></div>
+    <div class="sb-step"><span class="sb-tag">What you promise</span><h4>Service Level Agreement</h4><p>A <strong>Service Level Agreement (SLA)</strong> is a contract with customers that specifies consequences (service credits, termination rights) if a level is not met. SLAs are business and legal documents; they should be looser than SLOs so that you are alerted and acting long before you owe money. Many internal services have SLOs and no SLA.</p></div>
+  </div>
   <div class="callout java"><p class="callout-title">Java angle: health is not an SLI</p><p><code>/actuator/health</code> answering <code>UP</code> means the JVM can reach its dependencies right now; it does not mean users are succeeding. A service can be "UP" while every checkout fails validation because of a bad config, or "DOWN" on one pod while users are unaffected. Health checks drive Kubernetes routing decisions; SLIs drive reliability decisions.</p></div>
 
   <h3>3.3 Choosing good SLIs</h3>
@@ -124,12 +167,12 @@ timeline
   <h3>3.4 Error budgets and the error budget policy</h3>
   <p>The <strong>error budget</strong> is \(1 - \text{SLO}\): the fraction of valid events that may fail over the window without breaking the objective. With a 99.9% SLO and 100 million checkout requests a month, 100,000 requests may fail. Equivalently, for a constant-traffic service, about 43 minutes of total outage per 30 days.</p>
   <p>The budget becomes powerful only with an <strong>error budget policy</strong> — a document, agreed in advance by engineering and product leadership, that states what happens at given levels of consumption. A typical policy:</p>
-  <ul>
-    <li><strong>Budget healthy (&gt; 50% remaining)</strong>: normal velocity; risky experiments allowed.</li>
-    <li><strong>Budget low (&lt; 25% remaining)</strong>: extra review for risky changes; reliability items prioritised in the next sprint.</li>
-    <li><strong>Budget exhausted</strong>: feature releases frozen for the service except fixes and reliability work, until the rolling window recovers; a postmortem required for any single incident consuming more than 20% of the budget.</li>
-    <li><strong>Exceptions</strong>: incidents caused by dependencies outside the team's control, or by a declared external event, are reviewed case by case; disagreements escalate to a named leader.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">More than half left</span><h4>Ship normally</h4><p><strong>Budget healthy (&gt; 50% remaining)</strong>: normal velocity; risky experiments allowed.</p></div>
+    <div class="sb-step"><span class="sb-tag">Below a quarter</span><h4>Slow down and review</h4><p><strong>Budget low (&lt; 25% remaining)</strong>: extra review for risky changes; reliability items prioritised in the next sprint.</p></div>
+    <div class="sb-step"><span class="sb-tag">Nothing left</span><h4>Freeze features</h4><p><strong>Budget exhausted</strong>: feature releases frozen for the service except fixes and reliability work, until the rolling window recovers; a postmortem required for any single incident consuming more than 20% of the budget.</p></div>
+    <div class="sb-step"><span class="sb-tag">Case by case</span><h4>Review exceptions</h4><p><strong>Exceptions</strong>: incidents caused by dependencies outside the team's control, or by a declared external event, are reviewed case by case; disagreements escalate to a named leader.</p></div>
+  </div>
   <p>The policy's point is not punishment; it is to make a decision in calm conditions that would otherwise be made in the middle of a crisis by whoever shouts loudest. Conversely, a budget that is <em>never</em> spent signals over-investment in reliability or an SLO that is too loose — either ship faster or tighten it.</p>
 
   <h3>3.5 Toil</h3>
@@ -157,14 +200,14 @@ timeline
 
   <h3>3.8 Failure handling: timeouts, retries, circuit breakers, bulkheads and load shedding</h3>
   <p>Distributed systems fail partially. The patterns that keep a partial failure partial:</p>
-  <ul>
-    <li><strong>Timeouts</strong> on every remote call, set from the dependency's measured latency distribution (e.g., slightly above its p99.9) and from the caller's own deadline. A missing timeout turns a slow dependency into exhausted threads. Propagate deadlines (gRPC deadlines, a remaining-time header) so downstream work stops when the caller has given up.</li>
-    <li><strong>Retries</strong> only for transient, idempotent failures, with <strong>exponential backoff and jitter</strong> so that retries from many clients spread out instead of synchronising into waves. Retry at <em>one</em> layer (usually the one closest to the failure), cap attempts, and use a <strong>retry budget</strong> (e.g., retries may add at most 10% to request volume) so that retries cannot multiply load during an outage.</li>
-    <li><strong>Circuit breakers</strong> stop calling a dependency that is failing, giving it room to recover and failing fast for callers. A breaker is <em>closed</em> (calls flow, outcomes are recorded in a sliding window), <em>opens</em> when the failure or slow-call rate exceeds a threshold over a minimum number of calls, rejects calls immediately while open, and after a wait moves to <em>half-open</em>, allowing a few trial calls whose outcome decides whether to close or re-open.</li>
-    <li><strong>Bulkheads</strong> isolate resources per dependency (separate thread pools, semaphores, connection pools) so one slow dependency cannot consume all capacity — the ship-compartment analogy.</li>
-    <li><strong>Load shedding and admission control</strong>: when overloaded, reject excess work early and cheaply (HTTP 429/503 with <code>Retry-After</code>), prioritising important traffic (checkout over browsing), rather than accepting everything and serving everyone slowly. Queues must be bounded.</li>
-    <li><strong>Graceful degradation</strong>: return a reduced but useful response — Lumen returns orders without recommendations when <code>assist-service</code> is unavailable, a cached product list when search is down.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Bound the wait</span><h4>Timeouts</h4><p><strong>Timeouts</strong> on every remote call, set from the dependency's measured latency distribution (e.g., slightly above its p99.9) and from the caller's own deadline. A missing timeout turns a slow dependency into exhausted threads. Propagate deadlines (gRPC deadlines, a remaining-time header) so downstream work stops when the caller has given up.</p></div>
+    <div class="sb-step"><span class="sb-tag">Retry carefully</span><h4>Retries with backoff and jitter</h4><p><strong>Retries</strong> only for transient, idempotent failures, with <strong>exponential backoff and jitter</strong> so that retries from many clients spread out instead of synchronising into waves. Retry at <em>one</em> layer (usually the one closest to the failure), cap attempts, and use a <strong>retry budget</strong> (e.g., retries may add at most 10% to request volume) so that retries cannot multiply load during an outage.</p></div>
+    <div class="sb-step"><span class="sb-tag">Fail fast</span><h4>Circuit breakers</h4><p><strong>Circuit breakers</strong> stop calling a dependency that is failing, giving it room to recover and failing fast for callers. A breaker is <em>closed</em> (calls flow, outcomes are recorded in a sliding window), <em>opens</em> when the failure or slow-call rate exceeds a threshold over a minimum number of calls, rejects calls immediately while open, and after a wait moves to <em>half-open</em>, allowing a few trial calls whose outcome decides whether to close or re-open.</p></div>
+    <div class="sb-step"><span class="sb-tag">Isolate resources</span><h4>Bulkheads</h4><p><strong>Bulkheads</strong> isolate resources per dependency (separate thread pools, semaphores, connection pools) so one slow dependency cannot consume all capacity — the ship-compartment analogy.</p></div>
+    <div class="sb-step"><span class="sb-tag">Reject early</span><h4>Load shedding and admission control</h4><p><strong>Load shedding and admission control</strong>: when overloaded, reject excess work early and cheaply (HTTP 429/503 with <code>Retry-After</code>), prioritising important traffic (checkout over browsing), rather than accepting everything and serving everyone slowly. Queues must be bounded.</p></div>
+    <div class="sb-step"><span class="sb-tag">Degrade usefully</span><h4>Graceful degradation</h4><p><strong>Graceful degradation</strong>: return a reduced but useful response — Lumen returns orders without recommendations when <code>assist-service</code> is unavailable, a cached product list when search is down.</p></div>
+  </div>
   <p>These patterns interact. A retry inside a circuit breaker counts attempts toward its window; a timeout longer than the caller's timeout is useless; a bulkhead without a timeout just queues. §4.5–4.6 and §6.6 work through the mechanics and the arithmetic.</p>
 
   <h3>3.9 Chaos engineering</h3>
@@ -430,6 +473,13 @@ stateDiagram-v2
   </table></div>
   <p>Intuition check: at 99.99%, a single incident that takes 5 minutes to detect and 5 to mitigate blows two months of budget. Four nines therefore require automated detection and mitigation (automatic failover, automatic rollback), not humans being paged. That is why the SLO must match the operational model you can actually afford.</p>
   <p>In request terms: Lumen expects 100 million checkout-path requests per 30 days. At 99.9%, the budget is \(10^8 \times 0.001 = 100{,}000\) failed requests.</p>
+  <div class="infographic">
+    <p class="ig-title">What the nines and the retries add up to</p>
+    <div class="ig-item"><b>43.2 min</b><span class="ig-unit">per 30 days at 99.9%</span><p>The time-based error budget for a constant-traffic service.</p></div>
+    <div class="ig-item"><b>100,000</b><span class="ig-unit">failed requests allowed</span><p>Lumen's 99.9% budget on 100 million checkout-path requests per 30 days.</p></div>
+    <div class="ig-item"><b>4.32 min</b><span class="ig-unit">per 30 days at 99.99%</span><p>One incident taking 5 minutes to detect and 5 to mitigate blows two months of budget.</p></div>
+    <div class="ig-item"><b>64</b><span class="ig-unit">calls from one request</span><p>Three layers each retrying 3 times (4 attempts) give 4<sup>3</sup> calls to the struggling LLM provider (§4.6).</p></div>
+  </div>
 
   <h3>6.2 Burn rate</h3>
   <p>Let the SLO period be \(T\) (30 days = 720 h), the budget fraction \(\epsilon = 1 - \text{SLO}\), and the observed error ratio over a window \(e\). The burn rate is</p>

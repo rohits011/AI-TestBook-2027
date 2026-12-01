@@ -19,6 +19,65 @@
     <li><strong>Prerequisites:</strong> <a href="p1-02-ai-assisted-development.html">AI-assisted development</a>, <a href="p8-02-prompting-structured-tools.html">structured output and tools</a>, <a href="p8-04-rag-retrieval.html">RAG and retrieval</a>, <a href="p8-05-llm-reliability-operations.html">LLM evaluation and operations</a>, <a href="p8-06-agents-mcp-security.html">agents and MCP security</a>, <a href="p8-08-projects-agents-java-integration.html">agents in Java</a>, <a href="p12-03-cicd-gitops-terraform.html">CI/CD and GitOps</a>, <a href="p12-05-observability-otel.html">observability</a>, <a href="p12-06-sre-incident-response.html">SRE and incident response</a>, <a href="p11-04-crypto-cloud-supply-chain.html">supply-chain security</a>.</li>
     <li><strong>You will be able to:</strong> design an internal developer platform around a software catalog and golden paths; build an AI code reviewer with diff chunking, repository context retrieval, structured findings, a verifier pass, a false-positive filter, cost limits and human override; draft postmortems whose every sentence cites evidence; expose platform operations to coding agents through an OAuth-protected MCP server; collect DORA metrics from Git, Argo CD and incident data without vanity metrics; and gate every prompt or model change on an offline evaluation.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph USERS["Users"]
+    DEV["Engineer"]
+    AG["Coding agent"]
+  end
+  subgraph KEEL["Keel platform"]
+    PORTAL["Backstage catalog ❶"]
+    GP["Golden path template ❷"]
+    BOT["AI review bot ❸"]
+    FB["Feedback and suppressions ❹"]
+    DRAFT["Postmortem drafter ❺"]
+    MCP["MCP server ❻"]
+    DORA["DORA metrics"]
+    EGR["Model egress gateway"]
+  end
+  subgraph SOR["Systems of record"]
+    REPO["Repo, CI and GitOps"]
+    PR["Pull request"]
+    PROD["Production"]
+    INC["Resolved incident"]
+  end
+  DEV --> PORTAL
+  PORTAL --> GP
+  GP -->|"scaffold"| REPO
+  REPO -->|"deploy"| PROD
+  DEV --> PR
+  PR --> BOT
+  BOT -->|"findings, neutral check"| PR
+  PR -.->|"thumbs-down, dismiss"| FB
+  FB -.-> BOT
+  PROD --> INC
+  INC --> DRAFT
+  AG -->|"user's token"| MCP
+  MCP -->|"read, request scaffold"| PORTAL
+  BOT --> EGR
+  DRAFT --> EGR
+  REPO -.-> DORA
+  INC -.-> DORA
+  class DEV,AG client
+  class PORTAL,GP,BOT,FB,DRAFT,MCP,DORA service
+  class EGR risk
+  class REPO,PR,PROD,INC infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>A catalog that knows owners.</b> Every deployable unit is a typed entity; owners are teams, never individuals, and <code>catalog-info.yaml</code> lives in the repository (§3.3).</li>
+    <li><b>Golden paths.</b> A scaffold, shared building blocks and an upgrade channel take time to first production deploy from about 10 working days to under 1 day (§3.4, §3.9).</li>
+    <li><b>Review that earns trust.</b> The bot chunks hunks, retrieves context from the base commit, generates findings with evidence, verifies and filters them, and never blocks merging (§4.3–§4.6).</li>
+    <li><b>Precision dominates adoption.</b> Dismissals feed suppressions and evaluation data: three dismissals of the same fingerprint in one repo within 30 days add a suppression (§3.6, §4.6).</li>
+    <li><b>A draft, not a verdict.</b> The drafter collects evidence, redacts it and creates a postmortem draft with citations for the incident owner (§3.1, §4.7).</li>
+    <li><b>Agents with least privilege.</b> The MCP server is an OAuth resource server that accepts only tokens whose audience is itself; a scaffold is a request a human approves (§3.1, §3.7).</li>
+  </ol>
+  <figcaption>The big picture: Keel's catalog and golden paths create services, the AI review bot and postmortem drafter work on pull requests and incidents through one model egress gateway, agents reach the platform through MCP, and DORA metrics read the systems of record.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -59,12 +118,14 @@
 
 <section id="history">
   <h2>2. History: From Build Scripts to Platforms That Talk to Agents</h2>
-  <p><strong>Automation and static analysis (2000s to early 2010s).</strong> Continuous integration servers (CruiseControl, then Hudson/Jenkins) and build tools such as Maven made builds reproducible. Static analysers moved from developer tools into the review process. Google's Tricorder paper (ICSE 2015) described a platform that showed analysis results as code-review comments and tracked whether developers found them useful. It treated "not useful" clicks as a signal to fix or remove an analyser. That rule, that a check which wastes reviewers' attention is a bug, is the ancestor of the false-positive discipline in this chapter.</p>
-  <p><strong>DevOps research (2014 to 2018).</strong> The <em>State of DevOps</em> reports, begun at Puppet in 2014 with Nicole Forsgren, Jez Humble and Gene Kim, surveyed tens of thousands of practitioners. The book <em>Accelerate</em> (2018) consolidated the findings into four key metrics: deployment frequency, lead time for changes, change failure rate and time to restore service. It showed that they correlate with organisational performance and that throughput and stability are not a trade-off. Google acquired the DORA research programme at the end of 2018 and has published the reports since.</p>
-  <p><strong>Platform engineering (2019 to 2022).</strong> <em>Team Topologies</em> (Skelton and Pais, 2019) named the "platform team" whose job is to reduce the cognitive load on stream-aligned teams. Spotify open-sourced <strong>Backstage</strong>, its internal developer portal, in March 2020. It joined the CNCF as a sandbox project that September and moved to incubation in 2022. Its software catalog, software templates and TechDocs became the default vocabulary of internal developer portals. "Golden path", Spotify's term for the supported, opinionated way to build something, became an industry term.</p>
-  <p><strong>Measuring developers more carefully (2021 to 2023).</strong> As remote work made "productivity" a board-level topic, researchers pushed back on single metrics. The <strong>SPACE</strong> framework (Forsgren, Storey, Maddila, Zimmermann, Houck and Butler, <em>ACM Queue</em>, 2021) argued that productivity has at least five dimensions: Satisfaction and well-being, Performance, Activity, Communication and collaboration, and Efficiency and flow. It said no single dimension, and certainly not activity counts alone, captures it. The 2023 <strong>DevEx</strong> paper (Noda, Storey, Forsgren and Greiler, <em>ACM Queue</em>) narrowed the focus to three experience dimensions: feedback loops, cognitive load and flow state.</p>
-  <p><strong>AI in the inner loop and the review loop (2023 to now).</strong> In May 2023, Google Research described an ML system that proposes code edits in response to reviewer comments. Their ICSE 2024 paper reported that it addressed a measurable share of reviewer comments, about 7.5% after several months of deployment. In August 2025, Uber described <strong>uReview</strong>, which reviews most of its diffs using a prompt chain of generation, filtering, validation and deduplication. Uber reports that engineers mark a large majority of its comments as useful. Meta described AI-assisted root-cause ranking for incident investigations in 2024. DORA's 2024 report examined AI adoption and added a fifth delivery metric, <em>rework rate</em>. Its 2025 report was titled the <em>State of AI-assisted Software Development</em>. It reported that AI adoption is associated with higher throughput but also with more delivery instability unless the underlying engineering practices are strong <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
-  <p><strong>Agents need a platform interface (2024 to now).</strong> Anthropic introduced the <strong>Model Context Protocol</strong> in November 2024 as an open standard for connecting models to tools and data. The specification added an OAuth-based authorisation model during 2025, and the current revision is dated 2026-07-28 <span class="tag version">Version-sensitive · checked Nov 2026</span>. For a platform team this changes the audience. The platform's API is now used by humans in a portal and by agents acting for those humans, so authorisation has to work for both.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">2000s to early 2010s</span><h4>Automation and static analysis</h4><p><strong>Automation and static analysis (2000s to early 2010s).</strong> Continuous integration servers (CruiseControl, then Hudson/Jenkins) and build tools such as Maven made builds reproducible. Static analysers moved from developer tools into the review process. Google's Tricorder paper (ICSE 2015) described a platform that showed analysis results as code-review comments and tracked whether developers found them useful. It treated "not useful" clicks as a signal to fix or remove an analyser. That rule, that a check which wastes reviewers' attention is a bug, is the ancestor of the false-positive discipline in this chapter.</p></div>
+    <div class="sb-step"><span class="sb-tag">2014 to 2018</span><h4>DevOps research</h4><p><strong>DevOps research (2014 to 2018).</strong> The <em>State of DevOps</em> reports, begun at Puppet in 2014 with Nicole Forsgren, Jez Humble and Gene Kim, surveyed tens of thousands of practitioners. The book <em>Accelerate</em> (2018) consolidated the findings into four key metrics: deployment frequency, lead time for changes, change failure rate and time to restore service. It showed that they correlate with organisational performance and that throughput and stability are not a trade-off. Google acquired the DORA research programme at the end of 2018 and has published the reports since.</p></div>
+    <div class="sb-step"><span class="sb-tag">2019 to 2022</span><h4>Platform engineering</h4><p><strong>Platform engineering (2019 to 2022).</strong> <em>Team Topologies</em> (Skelton and Pais, 2019) named the "platform team" whose job is to reduce the cognitive load on stream-aligned teams. Spotify open-sourced <strong>Backstage</strong>, its internal developer portal, in March 2020. It joined the CNCF as a sandbox project that September and moved to incubation in 2022. Its software catalog, software templates and TechDocs became the default vocabulary of internal developer portals. "Golden path", Spotify's term for the supported, opinionated way to build something, became an industry term.</p></div>
+    <div class="sb-step"><span class="sb-tag">2021 to 2023</span><h4>Measuring developers more carefully</h4><p><strong>Measuring developers more carefully (2021 to 2023).</strong> As remote work made "productivity" a board-level topic, researchers pushed back on single metrics. The <strong>SPACE</strong> framework (Forsgren, Storey, Maddila, Zimmermann, Houck and Butler, <em>ACM Queue</em>, 2021) argued that productivity has at least five dimensions: Satisfaction and well-being, Performance, Activity, Communication and collaboration, and Efficiency and flow. It said no single dimension, and certainly not activity counts alone, captures it. The 2023 <strong>DevEx</strong> paper (Noda, Storey, Forsgren and Greiler, <em>ACM Queue</em>) narrowed the focus to three experience dimensions: feedback loops, cognitive load and flow state.</p></div>
+    <div class="sb-step"><span class="sb-tag">2023 to now</span><h4>AI in the inner loop and the review loop</h4><p><strong>AI in the inner loop and the review loop (2023 to now).</strong> In May 2023, Google Research described an ML system that proposes code edits in response to reviewer comments. Their ICSE 2024 paper reported that it addressed a measurable share of reviewer comments, about 7.5% after several months of deployment. In August 2025, Uber described <strong>uReview</strong>, which reviews most of its diffs using a prompt chain of generation, filtering, validation and deduplication. Uber reports that engineers mark a large majority of its comments as useful. Meta described AI-assisted root-cause ranking for incident investigations in 2024. DORA's 2024 report examined AI adoption and added a fifth delivery metric, <em>rework rate</em>. Its 2025 report was titled the <em>State of AI-assisted Software Development</em>. It reported that AI adoption is associated with higher throughput but also with more delivery instability unless the underlying engineering practices are strong <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">2024 to now</span><h4>Agents need a platform interface</h4><p><strong>Agents need a platform interface (2024 to now).</strong> Anthropic introduced the <strong>Model Context Protocol</strong> in November 2024 as an open standard for connecting models to tools and data. The specification added an OAuth-based authorisation model during 2025, and the current revision is dated 2026-07-28 <span class="tag version">Version-sensitive · checked Nov 2026</span>. For a platform team this changes the audience. The platform's API is now used by humans in a portal and by agents acting for those humans, so authorisation has to work for both.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -139,6 +200,19 @@ timeline
 
   <h3>3.6 Precision, recall and the economics of attention</h3>
   <p>A review bot is a classifier over candidate issues. <strong>Precision</strong> is the fraction of posted comments that are real, useful issues. <strong>Recall</strong> is the fraction of real issues it catches. Static analysis taught the industry that precision dominates adoption. Developers who see a few wrong comments in a row stop reading <em>all</em> comments, so recall you cannot get noticed is worth nothing. The bot is therefore tuned for high precision and moderate recall. Humans remain the primary reviewers, and the bot's job is to catch a specific class of issues cheaply. False-positive control is a pipeline, not a prompt: anchoring checks, evidence requirements, a verifier pass, per-category confidence thresholds, learned suppressions, deduplication and a per-PR cap.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Tuned high</span><h4>Precision</h4><ul>
+      <li>The fraction of posted comments that are real, useful issues</li>
+      <li>Dominates adoption: developers who see a few wrong comments in a row stop reading all comments</li>
+      <li>Protected by a pipeline, not a prompt: anchoring checks, evidence, a verifier pass, per-category thresholds, suppressions, deduplication and a per-PR cap</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Tuned moderate</span><h4>Recall</h4><ul>
+      <li>The fraction of real issues the bot catches</li>
+      <li>Recall you cannot get noticed is worth nothing</li>
+      <li>Humans remain the primary reviewers; the bot catches a specific class of issues cheaply</li>
+    </ul></div>
+  </div>
 
   <h3>3.7 MCP for platform operations</h3>
   <p>MCP (covered in depth in <a href="p8-06-agents-mcp-security.html">chapter 8.6</a>) gives agents three kinds of primitive: <strong>tools</strong> (functions the model can call), <strong>resources</strong> (data the client can read) and <strong>prompts</strong> (templates the user can invoke). A remote MCP server over streamable HTTP is an OAuth 2.1 <strong>resource server</strong>. It publishes protected-resource metadata naming its authorisation server, accepts only access tokens whose audience is itself, and must not pass those tokens through to other APIs. For a platform the questions are which operations to expose (read-mostly), at what granularity (task-shaped tools, not a generic "call any API" tool), and how to keep a human in the loop for writes.</p>
@@ -237,9 +311,11 @@ sequenceDiagram
   <p>Context always comes from the base commit, never from the PR head, for the same injection reason as policy. Retrieved code is labelled as context, and the prompt tells the model it may cite it as evidence but must comment only on added lines.</p>
 
   <h3>4.5 Generation, verification and filtering</h3>
-  <p>The generator (Claude Sonnet by default) receives the system prompt, guidelines, PR description (untrusted, truncated), context bundle and rendered chunk. It returns a JSON object that matches the <code>ChunkFindings</code> schema, enforced through structured output. Each finding must include <em>evidence</em>: quoted lines that support it. Findings without evidence are dropped.</p>
-  <p>The <strong>verifier</strong> is a second, separate call (Claude Haiku by default) that sees each candidate finding with only its hunk. It must answer whether the claim follows from the code shown, and it re-scores confidence. Using a different prompt and a smaller view catches the generator's typical failure modes: claims that depend on code the model imagined, misreading which side of the diff a line is on, and generic advice dressed as a bug. Uber's published design uses a similar chain of generation, filtering, validation and deduplication.</p>
-  <p>The <strong>filter</strong> then applies deterministic rules, in this order: well-formed; anchored to a commentable line; not a nit (unless the repo opted in); has evidence; confidence at or above the category threshold (security is lower because misses are expensive, style is nearly unreachable because linters own style); not suppressed by a learned fingerprint; not a duplicate of a finding already posted on this PR; within the per-PR cap after sorting by severity × confidence. Rejected candidates are stored with their reason.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Draft with evidence</span><h4>Generate</h4><p>The generator (Claude Sonnet by default) receives the system prompt, guidelines, PR description (untrusted, truncated), context bundle and rendered chunk. It returns a JSON object that matches the <code>ChunkFindings</code> schema, enforced through structured output. Each finding must include <em>evidence</em>: quoted lines that support it. Findings without evidence are dropped.</p></div>
+    <div class="sb-step"><span class="sb-tag">Second opinion</span><h4>Verify</h4><p>The <strong>verifier</strong> is a second, separate call (Claude Haiku by default) that sees each candidate finding with only its hunk. It must answer whether the claim follows from the code shown, and it re-scores confidence. Using a different prompt and a smaller view catches the generator's typical failure modes: claims that depend on code the model imagined, misreading which side of the diff a line is on, and generic advice dressed as a bug. Uber's published design uses a similar chain of generation, filtering, validation and deduplication.</p></div>
+    <div class="sb-step"><span class="sb-tag">Deterministic rules</span><h4>Filter</h4><p>The <strong>filter</strong> then applies deterministic rules, in this order: well-formed; anchored to a commentable line; not a nit (unless the repo opted in); has evidence; confidence at or above the category threshold (security is lower because misses are expensive, style is nearly unreachable because linters own style); not suppressed by a learned fingerprint; not a duplicate of a finding already posted on this PR; within the per-PR cap after sorting by severity × confidence. Rejected candidates are stored with their reason.</p></div>
+  </div>
 
   <h3>4.6 Feedback, suppression and override</h3>
   <ul>
@@ -519,6 +595,13 @@ erDiagram
     <li><strong>MCP server</strong>: perhaps 200 agent sessions per day × 30 tool calls = 6,000 calls/day. The binding constraint is protecting downstream APIs from runaway agent loops, which the per-user rate limit (2/s, burst 20) addresses, not raw capacity.</li>
     <li><strong>Webhooks</strong>: peaks of a few events per second. The webhook endpoint needs two small replicas, and review workers scale on Kafka consumer lag.</li>
   </ul>
+  <div class="infographic">
+    <p class="ig-title">Keel's numbers, at a glance (illustrative)</p>
+    <div class="ig-item"><b>≈ $0.084</b><span class="ig-unit">per reviewed pull request</span><p>About $650/month for 1,800 PRs a week; the model bill is small next to the engineering time the bot consumes (§6.1).</p></div>
+    <div class="ig-item"><b>0.739</b><span class="ig-unit">Wilson lower bound, 160 of 200</span><p>The same observed 80% on only 20 findings has a lower bound of about 0.58, so Keel's CI gate uses the lower bound (§6.4).</p></div>
+    <div class="ig-item"><b>[1.5%, 35%]</b><span class="ig-unit">CFR interval, 1 failure in 12</span><p>An 8% change fail rate on 12 deployments is noise; windows under 20 deployments are flagged as low-confidence (§6.5).</p></div>
+    <div class="ig-item"><b>≈ 270</b><span class="ig-unit">PRs waiting for a first review</span><p>About 45 PRs per working hour times a 6-hour mean wait, by Little's law (§6.6).</p></div>
+  </div>
 </section>
 
 <section id="code">

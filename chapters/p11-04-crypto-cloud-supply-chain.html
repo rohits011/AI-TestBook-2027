@@ -19,6 +19,51 @@
     <li><strong>Prerequisites:</strong> Chapters 11.1–11.3; working knowledge of Docker, Kubernetes Deployments/Services, a cloud provider (examples use AWS, with GCP/Azure equivalents named), and CI pipelines.</li>
     <li><strong>You will be able to:</strong> keep secrets out of code and rotate them; choose the right cryptographic primitive and use it correctly; implement KMS envelope encryption; explain the TLS 1.3 handshake, certificate chains and mTLS; write least-privilege IAM policies and use workload identity; harden container images and Kubernetes workloads; generate SBOMs, produce SLSA provenance and verify Sigstore signatures; learn the right lessons from Log4Shell and the xz backdoor.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph SUP["Supply chain"]
+    direction TB
+    R["Reviewed source, pinned deps"] --> B["Ephemeral CI build"]
+    B --> SG["Sign, SBOM, provenance ❶"]
+    SG --> RG["Registry"]
+  end
+  subgraph K8S["Cluster"]
+    direction TB
+    AD{"Admission verifies ❷"} --> POD["Restricted, non-root pod"]
+  end
+  subgraph CLOUD["Cloud identity and keys"]
+    direction TB
+    WI["Workload identity token ❸"] --> STS["Short-lived role credentials"]
+    STS --> SM["Secret manager"]
+    STS --> KMS["KMS envelope encryption ❹"]
+  end
+  PEER["Peer service via mTLS ❺"]
+  RG --> AD
+  POD --> WI
+  POD -->|"TLS 1.3"| PEER
+  class R,RG data
+  class B,SG infra
+  class AD decision
+  class POD service
+  class WI,STS client
+  class SM,KMS data
+  class PEER service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Sign what you build.</b> CI signs the artifact keylessly with its OIDC identity, records it in Rekor, and attaches an SBOM and in-toto provenance (§3.17, §3.18, §4.6).</li>
+    <li><b>Verify at admission.</b> An admission controller checks signature, certificate identity, issuer and provenance; Pod Security "restricted" and NetworkPolicies constrain what starts (§3.15, §4.5).</li>
+    <li><b>No static credentials.</b> The platform issues a signed identity token that the cloud exchanges for short-lived credentials for one role (§3.12, §4.4).</li>
+    <li><b>Envelope encryption.</b> The KMS keeps the KEK; data is encrypted locally with a per-object DEK, and every unwrap is authorised and audited (§3.5, §4.3).</li>
+    <li><b>Authenticated transport.</b> TLS 1.3 with mTLS authenticates both workloads; it does not replace user-level authorization (§3.8, §3.10).</li>
+  </ol>
+  <figcaption>The big picture: an artifact's path from reviewed source to a verified pod, and how that pod gets credentials, secrets, keys and authenticated connections at runtime.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -146,6 +191,21 @@ timeline
 
   <h3>3.12 Workload identity</h3>
   <p>Instead of distributing static cloud credentials, the platform issues a signed identity token to the workload (the Kubernetes service account token projected into the pod, or a CI provider's OIDC token), and the cloud exchanges it for short-lived credentials for a specific role. AWS: IRSA (OIDC federation, annotate the service account with a role ARN) or EKS Pod Identity (agent-based association); GCP: Workload Identity Federation for GKE; Azure: Microsoft Entra Workload ID. CI: GitHub Actions OIDC → AWS <code>AssumeRoleWithWebIdentity</code>, with trust policy conditions on repository and branch (<code>token.actions.githubusercontent.com:sub</code>). The result: no secrets to leak, credentials that expire in about an hour, and audit trails naming the workload.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Access keys, Jasypt master passwords, CI variables</span><h4>Distributed static credentials</h4><ul>
+      <li>Unbounded lifetime until someone rotates them (§6.4)</li>
+      <li>A secret that can leak from Git, images or CI variables</li>
+      <li>Rotation must be designed and scheduled (§3.1)</li>
+      <li>A Jasypt master password has no per-access audit (§3.1)</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">IRSA, Pod Identity, Workload Identity, CI OIDC</span><h4>Workload identity</h4><ul>
+      <li>Platform-signed identity token exchanged for short-lived credentials</li>
+      <li>No secrets to leak</li>
+      <li>Credentials expire in about an hour and refresh automatically</li>
+      <li>Audit trails name the workload</li>
+    </ul></div>
+  </div>
 
   <h3>3.13 Shared responsibility, misconfiguration and CSPM</h3>
   <p>Cloud providers secure the infrastructure (physical, hypervisor, managed-service internals); customers secure what they configure: identities, network exposure, data protection settings, and their workloads. The more managed the service, the more the provider handles — but configuration is always yours. Industry reports have long found that most cloud security failures stem from customer misconfiguration: public buckets, overly permissive security groups (0.0.0.0/0 on SSH or databases), unencrypted snapshots shared publicly, disabled logging, wildcard IAM. <strong>CSPM</strong> (cloud security posture management — AWS Security Hub, Microsoft Defender for Cloud, Google Security Command Center, or open-source Prowler/ScoutSuite) continuously evaluates configurations against benchmarks such as the CIS Foundations Benchmarks. Preventive guardrails (SCPs denying public bucket ACLs, policy-as-code checks on Terraform with Checkov/tfsec/OPA Conftest) beat detective ones.</p>
@@ -226,6 +286,8 @@ timeline
   <p>Every API request passes: authentication (client certs, OIDC tokens, service-account tokens) → authorization (RBAC, plus Node authorizer and webhooks) → mutating admission (defaults, sidecar injection, Kyverno mutate rules) → object schema validation → validating admission (Pod Security Admission, ValidatingAdmissionPolicy, Kyverno/Gatekeeper validate rules, image-signature verification webhooks) → persistence in etcd. Policies that must not be bypassed belong in validating admission, which sees the final object after all mutations. Note that admission only applies to API writes; it does not re-check running pods when policies change (use audit/background scans for that).</p>
 
   <h3>4.6 Producing and verifying provenance in CI</h3>
+  <div class="feature">
+  <div class="feature-text"><span class="ft-tag">Keyless signing</span><h4>From a CI job's identity to an admission decision</h4>
   <ol>
     <li>The CI job (e.g. GitHub Actions on a hosted runner) builds the artifact from a specific commit.</li>
     <li>The job requests an OIDC token from the CI provider, whose claims identify the repository, workflow file, ref and commit.</li>
@@ -233,6 +295,30 @@ timeline
     <li>The signature and attestations are stored in the registry next to the image (as OCI referrers).</li>
     <li>At deploy time, an admission controller (Kyverno <code>verifyImages</code>, Sigstore policy-controller) verifies: the signature is valid; the certificate identity matches an expected workflow (e.g. <code>https://github.com/acme/orders/.github/workflows/release.yml@refs/heads/main</code>); the issuer is the expected OIDC issuer; the Rekor entry exists; and optionally that provenance claims (source repo, builder) match policy.</li>
   </ol>
+  </div>
+  <figure class="diagram">
+<pre class="mermaid">
+sequenceDiagram
+  participant CI as CI job
+  participant IdP as CI OIDC provider
+  participant Fu as Fulcio
+  participant Rk as Rekor
+  participant Reg as Registry
+  participant Adm as Admission controller
+  CI->>CI: build artifact from a commit
+  CI->>IdP: request OIDC token
+  IdP-->>CI: token naming repo, workflow, ref, commit
+  CI->>Fu: ephemeral public key plus token
+  Fu-->>CI: short-lived certificate
+  CI->>Rk: record signature
+  CI->>Reg: push signature and attestations
+  Adm->>Reg: fetch signature and provenance
+  Adm->>Adm: check identity, issuer, Rekor entry, policy
+</pre>
+  <figcaption>Figure 4.2 — Keyless signing and verification: the five steps above as messages between the CI job, the Sigstore services, the registry and the admission controller.</figcaption>
+  </figure>
+  </div>
+  <p><strong>Reading the diagram:</strong> no long-lived private key appears anywhere. The CI job's OIDC identity is the signer, Fulcio's certificate binds the ephemeral key to it, Rekor makes the signature auditable, and the admission controller trusts an expected workflow identity rather than a key.</p>
 
   <h3>4.7 How Log4Shell worked (defender's view)</h3>
   <p>Log4j 2 supported "lookups" — <code>${...}</code> expressions expanded inside log messages — including a JNDI lookup. When an application logged an attacker-controlled string (a header, a username), Log4j expanded the lookup, made a JNDI request (e.g. LDAP) to an attacker-controlled server, and could load and execute a remote Java class (on older JDKs or via deserialization gadgets on newer ones). The root causes: an interpreter (lookup expansion) hidden inside a logging call — an injection sink nobody considered a sink — plus unrestricted outbound network access from servers. Effective mitigations, in order: upgrade (2.17.1+ for the 2.x line, now later versions), remove the <code>JndiLookup</code> class as a stopgap, restrict egress so servers cannot reach arbitrary LDAP/HTTP endpoints, and WAF rules as temporary virtual patching. Early mitigations such as the <code>formatMsgNoLookups</code> flag turned out to be incomplete (CVE-2021-45046), which is why "upgrade and verify" beats configuration workarounds.</p>
@@ -264,7 +350,7 @@ sequenceDiagram
   C->>S: Application data (HTTP/2) under traffic keys
   end
 </pre>
-  <figcaption>Figure 4.2 — TLS 1.3 1-RTT handshake with client certificates (mTLS) and hybrid post-quantum key exchange. The purple band is the encrypted part of the handshake; the teal band is application traffic.</figcaption>
+  <figcaption>Figure 4.3 — TLS 1.3 1-RTT handshake with client certificates (mTLS) and hybrid post-quantum key exchange. The purple band is the encrypted part of the handshake; the teal band is application traffic.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the key exchange completes in the first flight (ClientHello/ServerHello), so the certificates travel encrypted — an observer cannot see which service identities are talking. CertificateVerify is a signature over the whole transcript, which both authenticates the server and prevents downgrade tampering. In mTLS the server's CertificateRequest triggers the client's own certificate; the server then maps the SPIFFE URI in the client certificate's SAN to an authorization principal. In a mesh, sidecars perform this on behalf of both applications.</p>
 
@@ -290,7 +376,7 @@ flowchart TB
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.3 — PKI chain from leaf to root and the checks a client performs. The root has long validity and lives in the client trust store; the intermediate is the online issuing CA; the leaf carries CN/SAN api.example.com, EKU serverAuth and a short validity.</figcaption>
+  <figcaption>Figure 4.4 — PKI chain from leaf to root and the checks a client performs. The root has long validity and lives in the client trust store; the intermediate is the online issuing CA; the leaf carries CN/SAN api.example.com, EKU serverAuth and a short validity.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the root key is kept offline because compromising it compromises everything below; day-to-day issuance uses an intermediate that can be revoked and replaced. The server must send the leaf <em>and</em> intermediate; the client already has the root. Each check on the right is a place where custom "trust all" code silently disables security.</p>
 
@@ -318,25 +404,25 @@ sequenceDiagram
   K-->>A: DEK plaintext (call authorised and logged)
   A->>A: decrypt locally, tag verified
 </pre>
-  <figcaption>Figure 4.4 — Envelope encryption with a KMS-held key-encryption key.</figcaption>
+  <figcaption>Figure 4.5 — Envelope encryption with a KMS-held key-encryption key.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the KMS only ever handles 32-byte keys, so bulk data never leaves your service, while every decryption still requires a KMS call that IAM can deny and CloudTrail records. The encryption context must match on decrypt; a blob copied from tenant t-42 into tenant t-7's records fails to decrypt under t-7's context.</p>
 
   <h3>5.4 AWS IAM policy evaluation (simplified)</h3>
-  <figure class="diagram">
+  <figure class="diagram annotated">
 <pre class="mermaid">
 flowchart TD
-  S["Request: principal, action, resource, context"] --> D{"Explicit Deny in any applicable policy?"}
+  S["Request: principal, action, resource, context"] --> D{"❶ Explicit Deny in any applicable policy?"}
   D -- yes --> X["DENY"]
-  D -- no --> O{"Allowed by SCPs / RCPs (if Organizations)?"}
+  D -- no --> O{"❷ Allowed by SCPs / RCPs (if Organizations)?"}
   O -- no --> X
-  O -- yes --> RB{"Allowed by resource-based policy?"}
+  O -- yes --> RB{"❸ Allowed by resource-based policy?"}
   RB -- "yes (same account)" --> A["ALLOW (subject to boundary/session nuances)"]
-  RB -- no --> B{"Permission boundary allows (if set)?"}
+  RB -- no --> B{"❹ Permission boundary allows (if set)?"}
   B -- no --> X
   B -- yes --> SP{"Session policy allows (if set)?"}
   SP -- no --> X
-  SP -- yes --> I{"Identity-based policy allows?"}
+  SP -- yes --> I{"❺ Identity-based policy allows?"}
   I -- yes --> A
   I -- no --> X
   class S client
@@ -350,7 +436,14 @@ flowchart TD
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.5 — Simplified single-account evaluation logic; cross-account access requires allows on both sides.</figcaption>
+  <ol class="annotations">
+    <li><b>Explicit Deny wins.</b> Start with implicit deny; any applicable explicit <code>Deny</code> anywhere is final (§3.11).</li>
+    <li><b>Organisation guardrails.</b> SCPs and RCPs are account- and organisation-wide guardrails that can only restrict, never grant (§3.11).</li>
+    <li><b>Resource-based policy.</b> Bucket and KMS key policies can grant access; for same-account access an identity- or resource-based allow suffices in most cases (§3.11).</li>
+    <li><b>Boundaries and session policies.</b> A permission boundary caps what identity policies can grant; session policies narrow further (§3.11).</li>
+    <li><b>Identity-based grant.</b> The grant must come from an identity- or resource-based policy, which is why "I added an Allow and it still fails" usually points at a guardrail or key policy (§3.11).</li>
+  </ol>
+  <figcaption>Figure 4.6 — Simplified single-account evaluation logic; cross-account access requires allows on both sides.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the default is deny; an explicit Deny anywhere is final; guardrails (SCPs/RCPs, boundaries, session policies) can only restrict, never grant; and a grant must come from an identity- or resource-based policy. The real algorithm has more nuance (e.g. how resource-based policies interact with boundaries for role sessions); consult the AWS documentation's evaluation flowchart when debugging. For KMS keys, the key policy is required to allow access — identity policies alone are not enough unless the key policy delegates to IAM.</p>
 
@@ -378,7 +471,7 @@ flowchart LR
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.6 — Controls across build, admission and runtime for a Kubernetes workload.</figcaption>
+  <figcaption>Figure 4.7 — Controls across build, admission and runtime for a Kubernetes workload.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> build-time controls reduce what can go wrong; admission controls ensure only compliant workloads start; runtime controls limit and detect what a compromised workload can do. Each layer catches failures of the previous one: an unsigned image is rejected at admission; a signed-but-vulnerable image is constrained by NetworkPolicy and a read-only filesystem; an exploit that spawns a shell is detected at runtime (and fails outright on distroless, which has no shell).</p>
 
@@ -415,7 +508,7 @@ flowchart LR
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.7 — Supply-chain controls mapped to each step, grouped by stage.</figcaption>
+  <figcaption>Figure 4.8 — Supply-chain controls mapped to each step, grouped by stage.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> each arrow is a trust transfer that an attacker could intercept. The controls ensure that what runs in production can be traced to reviewed source built by a trusted builder from known dependencies — and that this is checked by machine at deploy time rather than assumed. Continuous scanning closes the loop: an image that was clean when built becomes vulnerable when a new CVE is published, and the SBOM makes that query instant.</p>
 </section>
@@ -432,6 +525,13 @@ flowchart LR
   <p>If a key is compromised at a uniformly random time and remains in use until the next rotation every \( T \), the expected data exposed under that key (for constant write rate \( w \)) is \( w\,T \) for past data (if no forward secrecy at rest) and the exposure window for future data averages \( T/2 \). Rotation does not help past data already encrypted under a stolen KEK unless you re-encrypt; it bounds future exposure.</p>
   <h3>6.4 Credential lifetime</h3>
   <p>Static access keys have unbounded lifetime until someone rotates them; workload-identity credentials typically last about an hour. If a credential leaks at a random point in its life, the expected remaining validity for 1-hour credentials is 30 minutes; for a key rotated yearly, about six months. This back-of-envelope comparison is the strongest argument for workload identity.</p>
+  <div class="infographic">
+    <p class="ig-title">Bounds that shape key and credential design (from 6.1 and 6.4)</p>
+    <div class="ig-item"><b>2<sup>32</sup></b><span class="ig-unit">invocations per key</span><p>NIST SP 800-38D's limit for random-nonce GCM with 96-bit nonces.</p></div>
+    <div class="ig-item"><b>~5 days</b><span class="ig-unit">at 10,000 records/s</span><p>How soon a single key would reach that limit (illustrative); per-object DEKs make the bound irrelevant.</p></div>
+    <div class="ig-item"><b>2<sup>80</sup></b><span class="ig-unit">XChaCha20 bound</span><p>Its 192-bit nonce pushes the collision bound this far.</p></div>
+    <div class="ig-item"><b>30 min vs ~6 months</b><span class="ig-unit">expected remaining validity</span><p>A leaked 1-hour workload credential versus a key rotated yearly.</p></div>
+  </div>
   <h3>6.5 TLS overhead</h3>
   <p>A full TLS 1.3 handshake costs one round trip plus a signature and a key exchange; on modern servers ECDHE + ECDSA/RSA verification takes well under a millisecond of CPU. Hybrid ML-KEM adds roughly a kilobyte to the ClientHello and ServerHello — which can push ClientHello over a single packet and break buggy middleboxes, the main practical deployment issue Chrome and Cloudflare reported. Connection reuse (HTTP/2, keep-alive pools) amortises handshakes; for mTLS-heavy meshes, CPU cost is dominated by data encryption (AES-GCM with AES-NI runs at gigabytes per second per core).</p>
 </section>
@@ -936,7 +1036,7 @@ flowchart TD
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
-  <figcaption>Figure 4.8 — The "Choose when" column of the table above as a decision tree. Layers stack: each later choice adds to disk encryption rather than replacing it.</figcaption>
+  <figcaption>Figure 4.9 — The "Choose when" column of the table above as a decision tree. Layers stack: each later choice adds to disk encryption rather than replacing it.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> start from the baseline that is always on, then ask who you must protect the data from. Each "yes" moves encryption closer to the data's origin, which protects against more insiders but costs more features — end-to-end leaves the server unable to search or process the data, and field encryption costs searchability as described above.</p>
   <h3>11.2 Mesh mTLS vs application TLS</h3>

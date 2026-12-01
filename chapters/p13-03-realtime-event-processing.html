@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> <a href="p2-07-kafka-event-driven.html">Kafka internals and event-driven architecture</a>, <a href="p9-03-pipelines-spark-streaming.html">data pipelines and stream processing</a>, <a href="p2-06-consistency-transactions.html">consistency and transactions</a>, <a href="p10-02-serving-monitoring-drift.html">model serving and drift</a>, and <a href="p12-02-docker-kubernetes-helm.html">Kubernetes</a>.</li>
     <li><strong>You will be able to:</strong> choose between Flink and Kafka Streams with reasons; design keyed state, timers and TTLs for per-entity features; reason precisely about event time, watermarks, idleness and late data; deliver exactly-once results and know where at-least-once with idempotency is the better choice; hot-swap rules and score a model inside the stream; feed ClickHouse and an alerting service; replay history safely; evolve schemas and state; and operate the job with savepoints, checkpoints and the right alerts.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph ING["Ingest: Kafka and schema registry"]
+    AUTH["authorization service"]
+    T1[("payments.authorized ❶")]
+    RL[("rules.sentinel")]
+  end
+  subgraph FL["Flink Sentinel job"]
+    SP["Source with watermarks ❷"]
+    EN["Enrich with merchant"]
+    CV["Per-card keyed state ❸"]
+    SC["Rules plus ONNX model ❹"]
+  end
+  CKP[("Checkpoints in S3 ❺")]
+  subgraph OUT["Sinks ❻"]
+    S1[("payments.scored, exactly-once")]
+    S2[("fraud.alerts, at-least-once")]
+    S4[("olap.merchant_minute to ClickHouse")]
+    LATE[("payments.late")]
+  end
+  AUTH --> T1 --> SP
+  SP -->|"keyBy merchant"| EN
+  EN -->|"keyBy card"| CV
+  CV --> SC
+  RL -->|"broadcast"| SC
+  CV -. "late" .-> LATE
+  SC --> S1
+  SC --> S2
+  SC --> S4
+  FL -.-|"state and offsets"| CKP
+  class AUTH client
+  class T1,RL,S1,S4,CKP data
+  class SP infra
+  class EN,CV,SC service
+  class S2 client
+  class LATE risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Schemas at the door.</b> Producers register Avro schemas in the schema registry with <code>BACKWARD_TRANSITIVE</code> compatibility, so every new schema can read data written with all previous schemas (§4.10).</li>
+    <li><b>Event time and watermarks.</b> Flink generates watermarks per Kafka partition at the source, as max event time seen − 5 seconds; event-time timers and windows fire when the watermark passes their time (§3.4).</li>
+    <li><b>Per-card state.</b> Keyed state is scoped to the current key, here a card ID; with the RocksDB backend it can be much larger than the heap (§3.5, §4.4).</li>
+    <li><b>Rules and model in the stream.</b> Rule sets arrive on a broadcast stream, and a gradient-boosted tree model exported to ONNX runs inside the scoring operator (§4.7).</li>
+    <li><b>Checkpoints.</b> A checkpoint is a consistent snapshot of all operator state together with the source offsets that produced it, which gives exactly-once state (§3.5).</li>
+    <li><b>A guarantee per sink.</b> Exactly-once for the system of record and aggregates; at-least-once with deterministic IDs for alerts and features, where seconds matter (§3.6).</li>
+  </ol>
+  <figcaption>The big picture: a payment's path through Sentinel, from an authorization event on Kafka through watermarked, keyed and checkpointed Flink operators that score it with rules and a model, to sinks that each get the delivery guarantee they need.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -47,10 +100,12 @@
 
 <section id="history">
   <h2>2. History: From Lambda Architecture to Unified Streaming</h2>
-  <p>In 2011, LinkedIn open-sourced <strong>Kafka</strong>, a distributed commit log, and Twitter open-sourced <strong>Storm</strong>, a stream processor that gave low latency but only at-least-once guarantees and no built-in state. The same year, Nathan Marz described the <strong>Lambda architecture</strong>: a batch layer that recomputes exact results from all data, plus a speed layer that provides approximate real-time results, merged at query time. It worked, but every piece of logic had to be written twice, in two systems, and kept consistent.</p>
-  <p>Research systems in 2013 attacked the problem from different sides. Google's <strong>MillWheel</strong> paper described exactly-once, stateful stream processing with low watermarks. Spark Streaming's <strong>discretized streams</strong> processed micro-batches with batch-style fault tolerance. LinkedIn's <strong>Samza</strong> paired Kafka with local, changelog-backed state. In 2014, Jay Kreps proposed the <strong>Kappa architecture</strong>, in "Questioning the Lambda Architecture": keep the log, use one streaming system, and reprocess by replaying the log through a new version of the job.</p>
-  <p>The <strong>Dataflow model</strong> paper (Akidau et al., VLDB 2015) gave the field its vocabulary: event time versus processing time, windows, watermarks, triggers and accumulation. <strong>Apache Flink</strong>, which grew out of the Stratosphere research project and became an Apache top-level project at the end of 2014, implemented these ideas with <strong>asynchronous barrier snapshotting</strong> (Carbone et al., 2015), a variant of the Chandy–Lamport algorithm that checkpoints distributed state without stopping the stream. Kafka added <strong>Kafka Streams</strong> (2016) as a library for stateful processing, and <strong>exactly-once semantics</strong> with idempotent producers and transactions in 2017. Flink added a two-phase-commit sink the same year, which made end-to-end exactly-once pipelines from Kafka to Kafka practical.</p>
-  <p>Since then the trend has been operational rather than conceptual. Kafka 4.0 (2025) removed ZooKeeper entirely in favour of KRaft and made the new consumer rebalance protocol (KIP-848) generally available. Later 4.x releases made share groups (KIP-932, queue-like consumption) production-ready. Flink 2.0 (2025) removed long-deprecated APIs and introduced disaggregated state storage for very large state, and Flink 2.3 was released in June 2026. Tiered storage lets Kafka keep months of history cheaply, which makes Kappa-style replay realistic. <span class="tag version">Version-sensitive · checked Nov 2026</span> The engineering problems that remain are the ones this chapter focuses on: modelling time correctly, sizing state, choosing delivery guarantees per sink, and evolving a long-running stateful job without losing correctness.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">2011 · Lambda</span><p>In 2011, LinkedIn open-sourced <strong>Kafka</strong>, a distributed commit log, and Twitter open-sourced <strong>Storm</strong>, a stream processor that gave low latency but only at-least-once guarantees and no built-in state. The same year, Nathan Marz described the <strong>Lambda architecture</strong>: a batch layer that recomputes exact results from all data, plus a speed layer that provides approximate real-time results, merged at query time. It worked, but every piece of logic had to be written twice, in two systems, and kept consistent.</p></div>
+  <div class="sb-step"><span class="sb-tag">2013–2014 · Kappa</span><p>Research systems in 2013 attacked the problem from different sides. Google's <strong>MillWheel</strong> paper described exactly-once, stateful stream processing with low watermarks. Spark Streaming's <strong>discretized streams</strong> processed micro-batches with batch-style fault tolerance. LinkedIn's <strong>Samza</strong> paired Kafka with local, changelog-backed state. In 2014, Jay Kreps proposed the <strong>Kappa architecture</strong>, in "Questioning the Lambda Architecture": keep the log, use one streaming system, and reprocess by replaying the log through a new version of the job.</p></div>
+  <div class="sb-step"><span class="sb-tag">2015–2017 · Dataflow and Flink</span><p>The <strong>Dataflow model</strong> paper (Akidau et al., VLDB 2015) gave the field its vocabulary: event time versus processing time, windows, watermarks, triggers and accumulation. <strong>Apache Flink</strong>, which grew out of the Stratosphere research project and became an Apache top-level project at the end of 2014, implemented these ideas with <strong>asynchronous barrier snapshotting</strong> (Carbone et al., 2015), a variant of the Chandy–Lamport algorithm that checkpoints distributed state without stopping the stream. Kafka added <strong>Kafka Streams</strong> (2016) as a library for stateful processing, and <strong>exactly-once semantics</strong> with idempotent producers and transactions in 2017. Flink added a two-phase-commit sink the same year, which made end-to-end exactly-once pipelines from Kafka to Kafka practical.</p></div>
+  <div class="sb-step"><span class="sb-tag">2025–2026 · Operations</span><p>Since then the trend has been operational rather than conceptual. Kafka 4.0 (2025) removed ZooKeeper entirely in favour of KRaft and made the new consumer rebalance protocol (KIP-848) generally available. Later 4.x releases made share groups (KIP-932, queue-like consumption) production-ready. Flink 2.0 (2025) removed long-deprecated APIs and introduced disaggregated state storage for very large state, and Flink 2.3 was released in June 2026. Tiered storage lets Kafka keep months of history cheaply, which makes Kappa-style replay realistic. <span class="tag version">Version-sensitive · checked Nov 2026</span> The engineering problems that remain are the ones this chapter focuses on: modelling time correctly, sizing state, choosing delivery guarantees per sink, and evolving a long-running stateful job without losing correctness.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -112,6 +167,13 @@ timeline
     <li><strong>Alignment:</strong> during a replay, one partition can be read much faster than another, which inflates state (windows wait for the slow partition). Watermark alignment pauses splits that are more than 30 seconds of event time ahead.</li>
   </ul>
   <p>An event whose timestamp is below the current watermark is <strong>late</strong>. Sentinel accepts late events into features and windows for up to 10 minutes (the <em>allowed lateness</em>) and sends anything later to a side output for correction. That threshold is a business decision. It trades completeness against state size and against how long windows remain open for updates.</p>
+  <div class="infographic">
+    <p class="ig-title">Sentinel's event-time settings</p>
+    <div class="ig-item"><b>5 s</b><span class="ig-unit">bounded out-of-orderness</span><p>Watermarks are generated per Kafka partition as max event time seen − 5 seconds.</p></div>
+    <div class="ig-item"><b>1 min</b><span class="ig-unit">withIdleness</span><p>A partition with no events is marked idle so the others can advance the watermark.</p></div>
+    <div class="ig-item"><b>30 s</b><span class="ig-unit">watermark alignment</span><p>During a replay, splits more than 30 seconds of event time ahead are paused.</p></div>
+    <div class="ig-item"><b>10 min</b><span class="ig-unit">allowed lateness</span><p>Late events still update features and windows; anything later goes to a side output for correction.</p></div>
+  </div>
 
   <h3>3.5 State, checkpoints and savepoints</h3>
   <p><strong>Keyed state</strong> is state scoped to the current key (here, a card ID or merchant ID): <code>ValueState</code>, <code>ListState</code>, <code>MapState</code>. Flink partitions keys into <em>key groups</em> (the number is the job's max parallelism, fixed for the life of the state) and assigns key groups to parallel subtasks. With the RocksDB state backend, state lives on local disk with an in-memory cache, so it can be much larger than the heap. <strong>Broadcast state</strong> is the same on every subtask and holds small reference data such as the current rule set.</p>
@@ -119,10 +181,13 @@ timeline
 
   <h3>3.6 Delivery guarantees at the sinks</h3>
   <p>Exactly-once state is not enough when results leave Flink. A Kafka sink with <code>EXACTLY_ONCE</code> writes each checkpoint interval's output in a Kafka transaction and commits it only when the checkpoint completes (a two-phase commit coordinated by the checkpoint). Consumers that read with <code>isolation.level=read_committed</code> never see output from a failed attempt. The cost is <strong>latency</strong>: committed output becomes visible only after the checkpoint, so its delay is bounded by the checkpoint interval plus the checkpoint duration. Sentinel therefore uses two guarantees:</p>
-  <ul>
-    <li><strong>Exactly-once</strong> for the system of record (<code>payments.scored</code>) and for aggregates (<code>olap.merchant_minute</code>), where duplicates would corrupt counts and a few seconds of delay are acceptable.</li>
-    <li><strong>At-least-once with deterministic IDs</strong> for alerts and features, where seconds matter. Consumers deduplicate: alerts carry <code>alertId = "alert:" + eventId</code>, and the feature loader keeps only versions newer than what Redis holds. The combination is "effectively once" with much lower latency.</li>
-  </ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">payments.scored, olap.merchant_minute</span><h4>Exactly-once</h4>
+    <p><strong>Exactly-once</strong> for the system of record (<code>payments.scored</code>) and for aggregates (<code>olap.merchant_minute</code>), where duplicates would corrupt counts and a few seconds of delay are acceptable.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">fraud.alerts, features.card</span><h4>At-least-once with deterministic IDs</h4>
+    <p><strong>At-least-once with deterministic IDs</strong> for alerts and features, where seconds matter. Consumers deduplicate: alerts carry <code>alertId = "alert:" + eventId</code>, and the feature loader keeps only versions newer than what Redis holds. The combination is "effectively once" with much lower latency.</p></div>
+  </div>
 </section>
 
 <section id="internals">
@@ -256,19 +321,24 @@ sequenceDiagram
   </figure>
   <p><strong>Reading the diagram:</strong> the sink's pending transaction ID is part of the checkpoint. If the job fails after the checkpoint completes but before the commit, recovery restores the checkpoint, finds the pending transaction and commits it. If the job fails before the checkpoint completes, the transaction is aborted (or times out), and its records are replayed from the restored offsets. Output is visible to <code>read_committed</code> consumers only after step 11, so the latency of exactly-once output is roughly the checkpoint interval plus checkpoint duration. That is why Sentinel uses exactly-once only where the delay is acceptable. The transaction timeout must exceed the worst-case time between pre-commit and commit (including a restart), and must not exceed the broker's <code>transaction.max.timeout.ms</code>.</p>
 
-  <h3>4.7 Rules and model in the stream</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Score in-stream</span><h3>4.7 Rules and model in the stream</h3>
   <p>Rules are JSON documents published to a compacted topic by the rules service (an internal UI with review and approval). The scoring operator receives each new rule set on the broadcast stream, validates it (unknown features, invalid operators and inconsistent thresholds are rejected and counted), and stores it in broadcast state, which is checkpointed like everything else. Each rule is <code>ACTIVE</code> or <code>SHADOW</code>. Shadow rules are evaluated and recorded on every scored payment but never change a decision, so the fraud team can measure a new rule's hit rate and precision on live traffic for a week before activating it.</p>
   <p>The model is a gradient-boosted tree ensemble trained in Python and exported to ONNX. It runs inside the scoring operator through ONNX Runtime, with one thread per operator instance (parallelism comes from Flink). Inference for a model of this size typically takes tens of microseconds, so it adds no meaningful latency and no network dependency. The model file carries its feature order and version as metadata, and the operator refuses to start if the model expects a feature it does not provide. Model updates are deployed by a savepoint-based upgrade with a new image (about a minute of processing pause, absorbed by Kafka). Section 11 discusses when to call a remote model server instead.</p>
 
-  <h3>4.8 Aggregates for OLAP and the late-data path</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Aggregate and correct</span><h3>4.8 Aggregates for OLAP and the late-data path</h3>
   <p>Per-merchant, per-minute aggregates use tumbling event-time windows with an <code>AggregateFunction</code>, which keeps one small accumulator per window rather than buffering events. A window fires when the watermark passes its end. With an allowed lateness of 10 minutes, a late event re-fires the window with an updated result, and the output carries an increasing <code>revision</code>. ClickHouse stores the results in a <code>ReplacingMergeTree</code> keyed by merchant and minute with the revision as version, so queries with <code>FINAL</code> always see the latest revision. Events later than the allowed lateness go to <code>payments.late</code>. A daily batch job recomputes affected minutes from <code>payments.scored</code> in the lake and writes corrections with a higher revision. Nothing is silently dropped.</p>
 
-  <h3>4.9 Replay and backfill</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Replay history</span><h3>4.9 Replay and backfill</h3>
   <p>Kafka keeps 7 days of each event topic on broker disks and 90 days in tiered object storage. A replay runs a <em>second</em> instance of the same job with <code>--replay-from</code> and <code>--replay-to</code>: the payment source starts at the offset for the start timestamp and stops at the end timestamp, the reference sources read to their current end and stop, and all sinks write to <code>*.replay</code> topics with their own transactional ID prefixes and consumer group. The live job is unaffected. Uses include backtesting a new rule set or model over the last 30 days ("how many alerts would this have raised, and how many were confirmed fraud?"), rebuilding aggregates after a bug, and bootstrapping a new feature. Section 6.6 estimates replay duration, and Exercise 4 covers promoting replayed state into production.</p>
 
-  <h3>4.10 Schema evolution</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Evolve safely</span><h3>4.10 Schema evolution</h3>
   <p>Producers register Avro schemas in the schema registry under the subject <code>payments.authorized-value</code> with <code>BACKWARD_TRANSITIVE</code> compatibility, so every new schema can read data written with all previous schemas. The Sentinel job reads with the schema it was compiled against (the <em>reader</em> schema) and resolves each record against the schema it was written with (the <em>writer</em> schema, identified by the ID in the first five bytes of each message). Adding an optional field with a default (such as <code>three_ds_result</code>) is safe in both directions. Removing a field that has no default, renaming a field, or turning a string into an enum is not. Enums deserve particular caution: adding a symbol breaks old readers unless the enum declares a default, so Sentinel uses strings for open-ended categories like <code>channel</code>.</p>
-  <p>Flink state has its own evolution rules. POJO and Avro state types support adding and removing fields when restoring from a savepoint. Changing a field's type, or the key type, needs a state migration (the State Processor API can read a savepoint, transform it, and write a new one). Every stateful operator has a stable <code>uid</code>, because state in a savepoint is matched to operators by UID, and an auto-generated UID changes when the graph changes.</p>
+  <p>Flink state has its own evolution rules. POJO and Avro state types support adding and removing fields when restoring from a savepoint. Changing a field's type, or the key type, needs a state migration (the State Processor API can read a savepoint, transform it, and write a new one). Every stateful operator has a stable <code>uid</code>, because state in a savepoint is matched to operators by UID, and an auto-generated UID changes when the graph changes.</p></div>
+  </div>
 </section>
 
 <section id="architecture">

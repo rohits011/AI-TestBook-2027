@@ -19,6 +19,60 @@
     <li><strong>Prerequisites:</strong> You have shipped and operated Spring Boot services behind a load balancer, used a relational database through JPA, and looked at an Actuator/Micrometer dashboard. High-school algebra and a little probability.</li>
     <li><strong>You will be able to:</strong> run a structured design session from vague prompt to justified architecture; turn "100 million users" into QPS, storage, bandwidth and memory numbers; reason about p50/p99/p99.9 and fan-out amplification; compute composite availability for serial and redundant components; write SLIs, SLOs and burn-rate alerts; and use Little's Law to size thread pools, connection pools and queues.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph ASK["Ask precisely"]
+    P["Vague prompt"]
+    FR["Functional requirements ❶"]
+    NFR["Non-functional requirements as numbers"]
+  end
+  subgraph QUANT["Quantify"]
+    EST["Estimate QPS, storage, bandwidth ❷"]
+    LAT["Percentiles and fan-out ❸"]
+    AV["Series and parallel availability ❹"]
+    LL["Little's Law sizes pools ❻"]
+  end
+  subgraph BUILD["Design"]
+    HLD["Simplest architecture meeting the numbers"]
+    DD["Deep dives on tight spots"]
+  end
+  subgraph RUN["Operate"]
+    SLO["SLIs, SLOs, error budget ❺"]
+    BR["Burn-rate alerts"]
+  end
+  P --> FR
+  FR --> NFR
+  NFR --> EST
+  EST --> HLD
+  HLD --> DD
+  DD --> LAT
+  DD --> AV
+  DD --> LL
+  LAT --> SLO
+  AV --> SLO
+  SLO --> BR
+  BR -.->|"evolve the design"| HLD
+  class P client
+  class FR,NFR client
+  class EST,LAT,AV,LL data
+  class HLD,DD service
+  class SLO,BR infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Frame, then require.</b> Restate the prompt, list the three to six capabilities that define the product, then quantify scale, latency as percentiles, availability, durability and cost (§3.1, §3.2).</li>
+    <li><b>Estimate.</b> Convert non-functional requirements into peak QPS, storage over the retention horizon, bandwidth and the working set that must live in memory (§3.3, §6.8).</li>
+    <li><b>Design for the tail.</b> With 100 parallel calls at p = 0.01 each, about 63% of requests see at least one p99-or-worse call (§3.5, §6.5).</li>
+    <li><b>Compose the nines.</b> Components in series multiply availabilities; redundant components in parallel multiply unavailabilities (§3.6, §6.4).</li>
+    <li><b>Spend the error budget.</b> The error budget is 1 − SLO, and burn-rate alerts fire on how fast it is being consumed (§3.8, §6.7).</li>
+    <li><b>Size with Little's Law.</b> <em>L</em> = λ<em>W</em>: concurrent workers needed ≥ arrival rate × time each request holds a worker (§3.9, §6.6).</li>
+  </ol>
+  <figcaption>The big picture: the design method of this chapter, from a vague prompt through requirements and estimation to an architecture whose latency, availability and capacity are quantified and then held to SLOs.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -76,16 +130,13 @@ timeline
   <figcaption>Figure 1.1 — Where the vocabulary of this chapter came from, 1909 to 2019.</figcaption>
   </figure>
   <p><strong>Reading the timeline:</strong> the ideas arrived in three waves. Queueing theory and reliability maths are decades older than the web; internet companies rediscovered them when commodity hardware made failure and tail latency routine; and the SRE books and OpenTelemetry turned them into everyday practice. The subsections below take each wave in turn.</p>
-  <h3>2.1 Queueing theory (1909–1960s)</h3>
-  <p>Agner Krarup Erlang, working for the Copenhagen Telephone Company, published his first work on telephone traffic in 1909 and the formulas that still bear his name (Erlang B and Erlang C) shortly after. The question he answered, "how many circuits do we need so that only a small fraction of calls are blocked?", is exactly the question you answer when sizing a connection pool. In 1961 John D. C. Little published a proof of the relationship \(L = \lambda W\) that now carries his name; its generality (it holds for almost any stable system regardless of arrival distribution) is why it is the single most useful formula in capacity planning. David Kendall's 1953 notation (M/M/1, M/M/c, M/G/1) gave the field its shorthand.</p>
-  <h3>2.2 Reliability engineering (1950s–1980s)</h3>
-  <p>Availability as a probability, mean time between failures (MTBF), mean time to repair (MTTR) and the series/parallel composition rules came out of military and aerospace reliability work in the 1950s and 1960s and were standardised in telecom, where "five nines" (99.999%) became the folklore target for switching equipment. The mainframe and fault-tolerant computing era (Tandem NonStop, 1970s onwards) brought redundancy and failover into commercial computing.</p>
-  <h3>2.3 The web-scale era (late 1990s–2010s)</h3>
-  <p>Internet companies discovered that commodity hardware fails constantly at scale and that designing for failure is cheaper than preventing it. Amazon's 2007 Dynamo paper is notable for this chapter because it framed its service-level agreements in terms of the <strong>99.9th percentile</strong> of latency rather than mean or median, explicitly to protect the experience of all customers rather than the typical one. Jeff Dean popularised the "latency numbers every programmer should know" table in talks around 2009–2010, and in 2013 Dean and Luiz André Barroso published <em>The Tail at Scale</em> in Communications of the ACM, explaining why tail latency dominates in fan-out systems and describing mitigations such as hedged requests.</p>
-  <h3>2.4 SRE, SLOs and error budgets (2003–present)</h3>
-  <p>Google's Site Reliability Engineering function (founded in 2003 under Ben Treynor Sloss) formalised the practice of setting explicit service-level objectives and spending the gap between the objective and 100% as an <strong>error budget</strong> on releases and experiments. The 2016 O'Reilly book <em>Site Reliability Engineering</em> and the 2018 <em>Site Reliability Workbook</em> (both free online) took these ideas mainstream, including multi-window, multi-burn-rate alerting. Today SLOs are built into most observability products, and OpenTelemetry (a CNCF project formed in 2019 from the merger of OpenTracing and OpenCensus) has become the vendor-neutral way to emit the telemetry SLIs are computed from.</p>
-  <h3>2.5 The system design interview (2010s–present)</h3>
-  <p>As distributed systems became normal, the "system design interview" became a standard part of senior hiring loops. Its format (open-ended prompt, requirements, estimation, high-level design, deep dive, trade-offs) is effectively a compressed version of a real design review. That is why this chapter treats the interview method and the real-world method as the same method at different time scales.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Erlang and Little</span><h3>2.1 Queueing theory (1909–1960s)</h3><p>Agner Krarup Erlang, working for the Copenhagen Telephone Company, published his first work on telephone traffic in 1909 and the formulas that still bear his name (Erlang B and Erlang C) shortly after. The question he answered, "how many circuits do we need so that only a small fraction of calls are blocked?", is exactly the question you answer when sizing a connection pool. In 1961 John D. C. Little published a proof of the relationship \(L = \lambda W\) that now carries his name; its generality (it holds for almost any stable system regardless of arrival distribution) is why it is the single most useful formula in capacity planning. David Kendall's 1953 notation (M/M/1, M/M/c, M/G/1) gave the field its shorthand.</p></div>
+    <div class="sb-step"><span class="sb-tag">MTBF and five nines</span><h3>2.2 Reliability engineering (1950s–1980s)</h3><p>Availability as a probability, mean time between failures (MTBF), mean time to repair (MTTR) and the series/parallel composition rules came out of military and aerospace reliability work in the 1950s and 1960s and were standardised in telecom, where "five nines" (99.999%) became the folklore target for switching equipment. The mainframe and fault-tolerant computing era (Tandem NonStop, 1970s onwards) brought redundancy and failover into commercial computing.</p></div>
+    <div class="sb-step"><span class="sb-tag">Designing for failure</span><h3>2.3 The web-scale era (late 1990s–2010s)</h3><p>Internet companies discovered that commodity hardware fails constantly at scale and that designing for failure is cheaper than preventing it. Amazon's 2007 Dynamo paper is notable for this chapter because it framed its service-level agreements in terms of the <strong>99.9th percentile</strong> of latency rather than mean or median, explicitly to protect the experience of all customers rather than the typical one. Jeff Dean popularised the "latency numbers every programmer should know" table in talks around 2009–2010, and in 2013 Dean and Luiz André Barroso published <em>The Tail at Scale</em> in Communications of the ACM, explaining why tail latency dominates in fan-out systems and describing mitigations such as hedged requests.</p></div>
+    <div class="sb-step"><span class="sb-tag">Error budgets</span><h3>2.4 SRE, SLOs and error budgets (2003–present)</h3><p>Google's Site Reliability Engineering function (founded in 2003 under Ben Treynor Sloss) formalised the practice of setting explicit service-level objectives and spending the gap between the objective and 100% as an <strong>error budget</strong> on releases and experiments. The 2016 O'Reilly book <em>Site Reliability Engineering</em> and the 2018 <em>Site Reliability Workbook</em> (both free online) took these ideas mainstream, including multi-window, multi-burn-rate alerting. Today SLOs are built into most observability products, and OpenTelemetry (a CNCF project formed in 2019 from the merger of OpenTracing and OpenCensus) has become the vendor-neutral way to emit the telemetry SLIs are computed from.</p></div>
+    <div class="sb-step"><span class="sb-tag">The interview</span><h3>2.5 The system design interview (2010s–present)</h3><p>As distributed systems became normal, the "system design interview" became a standard part of senior hiring loops. Its format (open-ended prompt, requirements, estimation, high-level design, deep dive, trade-offs) is effectively a compressed version of a real design review. That is why this chapter treats the interview method and the real-world method as the same method at different time scales.</p></div>
+  </div>
 </section>
 
 <section id="fundamentals">
@@ -115,6 +166,10 @@ pie showData
   "Deep dives and failure modes" : 20
   "Wrap-up" : 5
 </pre>
+  <ul class="chart-notes">
+    <li><b>20 min</b> on deep dives and failure modes, the largest slice.</li>
+    <li><b>10 min</b> on framing, requirements and estimation together.</li>
+  </ul>
   <figcaption>Figure 1.2 — The suggested 45-minute time box from the tip above (an opinion, not a standard).</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> deep dives and failure modes get the largest single slice, close to half the interview, because that is where seniority shows. Requirements and estimation together take a fifth of the time: enough to fix the numbers, not so much that the design never starts.</p>
@@ -225,6 +280,19 @@ flowchart LR
 
   <h3>3.10 Scalability versus performance, and the dimensions of scale</h3>
   <p>Interviewers often open with "what is scalability?", and the weak answer is "handling more users". A sharper definition separates two problems that look alike on a dashboard. A <strong>performance problem</strong> means the system is slow for a single user at low load: a bad query plan, an N+1, a synchronous call that should be cached. A <strong>scalability problem</strong> means the system is fast for one user but degrades as load, data or geography grows. You fix the first by making one request cheaper; you fix the second by making the cost of the next unit of load (roughly) constant. A system is <em>scalable</em> when adding resources raises capacity in proportion to the resources added, without redesign, while still meeting its latency and availability targets.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Slow for one user</span><h4>Performance problem</h4><ul>
+      <li>The system is slow for a single user at low load</li>
+      <li>Causes: a bad query plan, an N+1, a synchronous call that should be cached</li>
+      <li>Fix: make one request cheaper</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Slow as it grows</span><h4>Scalability problem</h4><ul>
+      <li>Fast for one user but degrades as load, data or geography grows</li>
+      <li>Fix: make the cost of the next unit of load (roughly) constant</li>
+      <li>Scalable when added resources raise capacity in proportion, without redesign</li>
+    </ul></div>
+  </div>
   <p>Load is only one axis. Name the axis before proposing a fix, because each one has a different remedy:</p>
   <div class="table-wrap"><table>
     <thead><tr><th>Dimension</th><th>What grows</th><th>Typical limit you hit</th><th>Typical remedy (chapter)</th></tr></thead>
@@ -327,6 +395,11 @@ pie showData
   "DB failover, 30% errors for 2 min" : 1.5
   "Remaining budget" : 29.5
 </pre>
+  <ul class="chart-notes">
+    <li><b>54%</b> of the budget went to a slow memory leak at 0.5% errors for 3 days, which never crossed a threshold alert.</li>
+    <li><b>15%</b> went to a bad deploy at 100% errors for 6 minutes.</li>
+    <li><b>1.5%</b> went to a database failover at 30% errors for 2 minutes.</li>
+  </ul>
   <figcaption>Figure 1.5 — Where the month's error budget went (Illustrative; percentages from the list above, remainder = 100 − 54 − 15 − 1.5).</figcaption>
   </figure>
   <p>The third incident is the instructive one. It never triggered a threshold alert ("error rate above 5%") yet consumed more than half the budget. This is the motivation for <strong>burn-rate alerting</strong>: alert on how fast the budget is being consumed relative to the rate that would exactly exhaust it by the end of the window. A burn rate of 1 consumes the budget exactly over 28 days; a burn rate of 5 (0.5% errors against a 0.1% budget) exhausts it in under six days and deserves a ticket; a burn rate of 14.4 sustained for an hour consumes 2% of a 30-day budget and deserves a page. Section 6.7 gives the formulas and the standard multi-window scheme.</p>
@@ -573,6 +646,11 @@ xychart-beta
   y-axis "Mean time in system W (multiples of S)" 0 --> 100
   line [2.0, 3.3, 5.0, 10.0, 20.0, 100.0]
 </pre>
+  <ul class="chart-notes">
+    <li><b>2 S → 5 S</b> from 0.50 to 0.80 utilisation: a gentle rise.</li>
+    <li><b>10 S</b> at 0.90 utilisation.</li>
+    <li><b>20 S → 100 S</b> from 0.95 to 0.99: the knee.</li>
+  </ul>
   <figcaption>Figure 1.10 — The values from the table above plotted: the knee of the M/M/1 curve. The x-axis is categorical, so the last step (0.95 to 0.99) is narrower in ρ than it looks.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> from 0.50 to 0.80 utilisation the mean time only rises from 2 S to 5 S; from 0.95 to 0.99 it jumps from 20 S to 100 S. That shape, not the exact model, is what you should carry into capacity planning.</p>
@@ -587,6 +665,13 @@ xychart-beta
   <p>For SLO target \(s\) (e.g. 0.999) over a window \(T\), the error budget fraction is \(b = 1 - s\). If the observed error ratio over some lookback window is \(e\), the <strong>burn rate</strong> is</p>
   \[ r = \frac{e}{b} \]
   <p>A burn rate \(r\) sustained for time \(t\) consumes a fraction \(\frac{r\,t}{T}\) of the budget. To page when 2% of a 30-day budget is consumed within 1 hour: \(r = 0.02 \times 720 / 1 = 14.4\). To page when 5% is consumed within 6 hours: \(r = 0.05 \times 720 / 6 = 6\). To ticket when 10% is consumed within 3 days: \(r = 0.1 \times 720 / 72 = 1\). For a 99.9% SLO, a burn rate of 14.4 corresponds to an error ratio of 1.44% over the hour.</p>
+  <div class="infographic">
+    <p class="ig-title">Four results from §6.4–§6.7</p>
+    <div class="ig-item"><b>≈ 99.79%</b><span class="ig-unit">four-component chain</span><p>Load balancer, service, Redis and Postgres in series: below every individual component.</p></div>
+    <div class="ig-item"><b>≈ 63%</b><span class="ig-unit">slow at fan-out 100</span><p>Requests that meet at least one p99-or-worse call when each of 100 calls has <em>p</em> = 0.01.</p></div>
+    <div class="ig-item"><b>6.4</b><span class="ig-unit">connections in use</span><p>800 requests per second × 8 ms of connection time each.</p></div>
+    <div class="ig-item"><b>14.4</b><span class="ig-unit">page burn rate</span><p>Consumes 2% of a 30-day budget within 1 hour.</p></div>
+  </div>
 
   <h3>6.8 Worked example: a URL shortener at scale</h3>
   <p><span class="tag illus">Illustrative</span> assumptions: 100 million new short URLs per month; read:write ratio 100:1; 5-year retention; each record (short code, long URL averaging 200 bytes, owner, timestamps) about 500 bytes including overhead; peak factor 3x; 20% of URLs receive 80% of clicks.</p>
@@ -1023,17 +1108,12 @@ func main() {
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Amazon Dynamo: designing to the 99.9th percentile</h3>
-  <p><span class="tag fact">Verified</span> The 2007 SOSP paper <a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"><em>Dynamo: Amazon's Highly Available Key-value Store</em></a> describes how Amazon's internal services expressed their SLAs in terms of the 99.9th percentile of the latency distribution, rather than the mean or median, so that the experience of all customers (including those with long histories who generate more expensive requests) would be good. It explains that a single page render could involve calls to well over a hundred services, so each service's tail directly affects user-perceived latency. The lesson that carries over to a Spring Boot fleet: pick SLO percentiles according to how many times the dependency is invoked per user action, not by habit.</p>
-
-  <h3>9.2 Google: tail latency at scale</h3>
-  <p><span class="tag fact">Verified</span> Jeffrey Dean and Luiz André Barroso's 2013 CACM article <a href="https://research.google/pubs/the-tail-at-scale/"><em>The Tail at Scale</em></a> formalises the fan-out amplification in §6.5 and describes the techniques Google used to build "tail-tolerant" systems: hedged requests issued after a short delay, tied requests that cancel each other, micro-partitioning so load can be rebalanced finely, selective replication of hot items, and putting slow machines on "probation". The article's central argument is that, as with fault tolerance, it is more practical to build systems that tolerate latency variability than to eliminate all sources of it. This is the intellectual origin of the hedging features found today in gRPC and several client libraries.</p>
-
-  <h3>9.3 Google SRE: error budgets as policy</h3>
-  <p><span class="tag fact">Verified</span> The free online <a href="https://sre.google/sre-book/embracing-risk/"><em>Site Reliability Engineering</em> book, chapter "Embracing Risk"</a>, describes how Google sets availability targets per service based on user needs and cost, and how the error budget aligns incentives between product development (which wants velocity) and SRE (which wants stability): launches proceed while budget remains, and are slowed when it is exhausted. The <a href="https://sre.google/workbook/alerting-on-slos/"><em>Site Reliability Workbook</em> chapter "Alerting on SLOs"</a> walks through progressively better alerting strategies ending with the multi-window, multi-burn-rate approach implemented in §7.2, including the 14.4x and 6x thresholds.</p>
-
-  <h3>9.4 Amazon S3: durability as an explicit design target</h3>
-  <p><span class="tag fact">Verified</span> AWS documents that Amazon S3 storage classes are designed for 99.999999999% (eleven nines) of data durability over a given year, achieved by redundantly storing objects across multiple devices and (for most classes) multiple Availability Zones, while availability SLAs for the same classes are far lower (on the order of 99.9%) <span class="tag version">Version-sensitive · checked Nov 2026</span>. See the <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html">S3 data durability documentation</a>. The contrast is the clearest real-world illustration that durability and availability are separate dimensions with separate engineering (erasure coding, checksums and repair for durability; redundancy and failover for availability).</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Percentile SLAs</span><h3>9.1 Amazon Dynamo: designing to the 99.9th percentile</h3><p><span class="tag fact">Verified</span> The 2007 SOSP paper <a href="https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf"><em>Dynamo: Amazon's Highly Available Key-value Store</em></a> describes how Amazon's internal services expressed their SLAs in terms of the 99.9th percentile of the latency distribution, rather than the mean or median, so that the experience of all customers (including those with long histories who generate more expensive requests) would be good. It explains that a single page render could involve calls to well over a hundred services, so each service's tail directly affects user-perceived latency. The lesson that carries over to a Spring Boot fleet: pick SLO percentiles according to how many times the dependency is invoked per user action, not by habit.</p></div>
+    <div class="sb-step"><span class="sb-tag">Tail tolerance</span><h3>9.2 Google: tail latency at scale</h3><p><span class="tag fact">Verified</span> Jeffrey Dean and Luiz André Barroso's 2013 CACM article <a href="https://research.google/pubs/the-tail-at-scale/"><em>The Tail at Scale</em></a> formalises the fan-out amplification in §6.5 and describes the techniques Google used to build "tail-tolerant" systems: hedged requests issued after a short delay, tied requests that cancel each other, micro-partitioning so load can be rebalanced finely, selective replication of hot items, and putting slow machines on "probation". The article's central argument is that, as with fault tolerance, it is more practical to build systems that tolerate latency variability than to eliminate all sources of it. This is the intellectual origin of the hedging features found today in gRPC and several client libraries.</p></div>
+    <div class="sb-step"><span class="sb-tag">Budget as policy</span><h3>9.3 Google SRE: error budgets as policy</h3><p><span class="tag fact">Verified</span> The free online <a href="https://sre.google/sre-book/embracing-risk/"><em>Site Reliability Engineering</em> book, chapter "Embracing Risk"</a>, describes how Google sets availability targets per service based on user needs and cost, and how the error budget aligns incentives between product development (which wants velocity) and SRE (which wants stability): launches proceed while budget remains, and are slowed when it is exhausted. The <a href="https://sre.google/workbook/alerting-on-slos/"><em>Site Reliability Workbook</em> chapter "Alerting on SLOs"</a> walks through progressively better alerting strategies ending with the multi-window, multi-burn-rate approach implemented in §7.2, including the 14.4x and 6x thresholds.</p></div>
+    <div class="sb-step"><span class="sb-tag">Durability target</span><h3>9.4 Amazon S3: durability as an explicit design target</h3><p><span class="tag fact">Verified</span> AWS documents that Amazon S3 storage classes are designed for 99.999999999% (eleven nines) of data durability over a given year, achieved by redundantly storing objects across multiple devices and (for most classes) multiple Availability Zones, while availability SLAs for the same classes are far lower (on the order of 99.9%) <span class="tag version">Version-sensitive · checked Nov 2026</span>. See the <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/DataDurability.html">S3 data durability documentation</a>. The contrast is the clearest real-world illustration that durability and availability are separate dimensions with separate engineering (erasure coding, checksums and repair for durability; redundancy and failover for availability).</p></div>
+  </div>
 
   <div class="callout note"><p class="callout-title">What we deliberately did not include</p><p>Many blog posts circulate specific numbers such as "every 100 ms of latency costs 1% of sales". Some come from real internal studies presented in talks, but the primary sources are hard to verify today and the results are context-specific. We omit them; measure the effect of latency on your own product with controlled experiments instead.</p></div>
 </section>

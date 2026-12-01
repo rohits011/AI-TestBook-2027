@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> Chapter 12.2 (images, Kubernetes manifests, Helm/Kustomize); Git branching and pull requests; experience with a Jenkins or similar pipeline.</li>
     <li><strong>You will be able to:</strong> design a pipeline with the right tests at the right stage; publish immutable, signed artifacts; explain push vs pull deployment and GitOps principles; promote releases across environments; run canary and blue-green rollouts with automated analysis; and write, structure, test and safely operate Terraform with remote state and locking.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph CI["CI: GitHub Actions"]
+    C["Small commit to main"]
+    T["Test stages, fast first ❶"]
+    B["Build once, scan, sign ❷"]
+  end
+  subgraph DS["Artifacts and desired state"]
+    REG[("Registry: image by digest")]
+    G[("GitOps repo: env directories ❸")]
+  end
+  subgraph CL["Cluster"]
+    ACD["Argo CD pulls and reconciles ❹"]
+    RO["Rollouts canary with analysis ❺"]
+    P["Production traffic"]
+  end
+  subgraph IAC["Infrastructure as code"]
+    TF["Terraform plan in PR, apply ❻"]
+    ST[("Remote state with lock")]
+    INF["VPC, cluster, database"]
+  end
+  C --> T
+  T --> B
+  B -->|"push by digest"| REG
+  B -->|"PR bumps digest"| G
+  G -->|"pull"| ACD
+  REG -.->|"pull image"| RO
+  ACD --> RO
+  RO -->|"promote on success"| P
+  TF --> ST
+  TF --> INF
+  INF -.->|"hosts"| ACD
+  class C client
+  class T,B,ACD,RO infra
+  class REG,G,ST data
+  class P,INF service
+  class TF infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Fast feedback first.</b> Commit checks run unit tests, lint and secret scanning within minutes; integration tests with real dependencies follow, and flaky tests are treated as pipeline bugs (§3.2, §3.3).</li>
+    <li><b>Build once, sign it.</b> The artifact tested in staging is byte-for-byte the one deployed to production, referenced by digest, with an SBOM, a signature and provenance (§3.4, §3.5).</li>
+    <li><b>Promote by pull request.</b> One directory per environment on a single branch; promotion is a reviewed PR that copies the digest to the next environment (§3.12).</li>
+    <li><b>Pull, do not push.</b> CI only writes to Git; an agent inside the cluster compares live state with Git continuously and can self-heal drift (§3.9, §3.10, §4.2).</li>
+    <li><b>Let metrics decide.</b> An AnalysisRun queries Prometheus at each canary step; a failed analysis returns the weight to 0 without human intervention (§3.7, §4.3).</li>
+    <li><b>Infrastructure the same way.</b> Terraform refreshes state, builds a graph and shows a plan that is reviewed in the pull request; remote state with locking prevents concurrent applies (§3.15, §4.4).</li>
+  </ol>
+  <figcaption>The big picture: a small commit is tested, built once and signed, promoted through Git, pulled and reconciled by Argo CD, released by a metric-gated canary, onto infrastructure that Terraform declares, plans and applies the same way.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -84,11 +137,11 @@ timeline
   <h2>3. Fundamentals</h2>
 
   <h3>3.1 Continuous integration, delivery and deployment</h3>
-  <ul>
-    <li><strong>Continuous integration</strong>: everyone merges small changes to the mainline frequently (at least daily), and every merge is built and tested automatically. A broken mainline is fixed immediately.</li>
-    <li><strong>Continuous delivery</strong>: every change that passes the pipeline is <em>releasable</em>; deploying to production is a business decision executed by a button or a merge.</li>
-    <li><strong>Continuous deployment</strong>: every change that passes the pipeline goes to production automatically, usually with progressive delivery and automated rollback as the safety net.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Merge and test daily</span><h4>Continuous integration</h4><p><strong>Continuous integration</strong>: everyone merges small changes to the mainline frequently (at least daily), and every merge is built and tested automatically. A broken mainline is fixed immediately.</p></div>
+    <div class="sb-step"><span class="sb-tag">Always releasable</span><h4>Continuous delivery</h4><p><strong>Continuous delivery</strong>: every change that passes the pipeline is <em>releasable</em>; deploying to production is a business decision executed by a button or a merge.</p></div>
+    <div class="sb-step"><span class="sb-tag">Released automatically</span><h4>Continuous deployment</h4><p><strong>Continuous deployment</strong>: every change that passes the pipeline goes to production automatically, usually with progressive delivery and automated rollback as the safety net.</p></div>
+  </div>
   <p><strong>Trunk-based development</strong> — short-lived branches merged to <code>main</code> within a day or two, with incomplete features hidden behind flags — is the branching model that makes CI real. Long-lived feature branches and GitFlow's release branches delay integration and create merge risk.</p>
 
   <h3>3.2 Pipeline stages</h3>
@@ -146,7 +199,12 @@ timeline
   <p>Notice that principle 4 is the Kubernetes controller pattern (Chapter 2 §3.7) applied one level up: Argo CD is a controller whose desired state is a Git repository.</p>
 
   <h3>3.10 Push vs pull deployment</h3>
-  <p>In <strong>push</strong> deployment, the CI system holds cluster credentials and runs <code>kubectl apply</code> or <code>helm upgrade</code>. It is simple, but the CI system becomes a high-value target with production access, and nothing notices if someone changes the cluster afterward. In <strong>pull</strong> (GitOps) deployment, an agent inside the cluster has the credentials; CI only writes to Git. The cluster's state is continuously compared with Git, so manual changes are detected (and optionally reverted — <em>self-heal</em>). The trade-off: an extra repository and an extra hop of latency, and the need to wire feedback (sync status) back to developers.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">CI holds cluster credentials</span><h4>Push</h4><p>In <strong>push</strong> deployment, the CI system holds cluster credentials and runs <code>kubectl apply</code> or <code>helm upgrade</code>. It is simple, but the CI system becomes a high-value target with production access, and nothing notices if someone changes the cluster afterward.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">An in-cluster agent pulls</span><h4>Pull (GitOps)</h4><p>In <strong>pull</strong> (GitOps) deployment, an agent inside the cluster has the credentials; CI only writes to Git. The cluster's state is continuously compared with Git, so manual changes are detected (and optionally reverted — <em>self-heal</em>).</p></div>
+  </div>
+  <p>The trade-off: an extra repository and an extra hop of latency, and the need to wire feedback (sync status) back to developers.</p>
 
   <h3>3.11 Argo CD and Flux</h3>
   <p><strong>Argo CD</strong> models deployments as <code>Application</code> resources (source: repo, path, revision, Helm/Kustomize options; destination: cluster and namespace; sync policy), offers a rich UI with resource trees and diffs, SSO and RBAC, multi-cluster management from one instance, sync waves and hooks for ordering, and <code>ApplicationSet</code> to generate Applications from templates (per cluster, per directory, per pull request). <strong>Flux</strong> is a set of composable controllers (<code>GitRepository</code>/<code>OCIRepository</code> sources, <code>Kustomization</code> and <code>HelmRelease</code> appliers, image automation that writes new tags back to Git) designed to run in each cluster, with no UI by default. Both are mature CNCF Graduated projects; Argo CD tends to win when teams want a central UI and multi-cluster view, Flux when they want lightweight, per-cluster, CRD-only automation <span class="tag opinion">Opinion</span>.</p>
@@ -155,7 +213,12 @@ timeline
   <p>Common repository layouts: <em>directory per environment</em> (<code>envs/dev</code>, <code>envs/staging</code>, <code>envs/prod</code>, each a Kustomize overlay or a values file) on a single branch — recommended — versus <em>branch per environment</em>, which causes painful merges and drift between branches. Promotion is a pull request that copies the digest (and any config changes) from one environment directory to the next, approved by the appropriate owners. Tools such as Kargo automate promotion pipelines on top of Argo CD; Argo CD Image Updater and Flux image automation can bump dev automatically.</p>
 
   <h3>3.13 Infrastructure as code: declarative vs imperative</h3>
-  <p><strong>Imperative</strong> IaC (shell scripts with the AWS CLI, Ansible playbooks for provisioning) describes steps: "create a VPC, then create subnets". Running it twice may create two VPCs. <strong>Declarative</strong> IaC (Terraform, CloudFormation, Pulumi's model, Crossplane) describes the end state: "there exists a VPC with these subnets"; the tool computes the steps by comparing the desired state with the current state. Declarative tools are idempotent and can show a plan before acting. Pulumi and the AWS CDK let you write the declaration in general-purpose languages (Java, Python, Go, TypeScript), which is attractive to application engineers but makes it easier to write non-deterministic code; Crossplane manages cloud resources as Kubernetes CRDs reconciled continuously.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Describe the steps</span><h4>Imperative</h4><p><strong>Imperative</strong> IaC (shell scripts with the AWS CLI, Ansible playbooks for provisioning) describes steps: "create a VPC, then create subnets". Running it twice may create two VPCs.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Describe the end state</span><h4>Declarative</h4><p><strong>Declarative</strong> IaC (Terraform, CloudFormation, Pulumi's model, Crossplane) describes the end state: "there exists a VPC with these subnets"; the tool computes the steps by comparing the desired state with the current state. Declarative tools are idempotent and can show a plan before acting.</p></div>
+  </div>
+  <p>Pulumi and the AWS CDK let you write the declaration in general-purpose languages (Java, Python, Go, TypeScript), which is attractive to application engineers but makes it easier to write non-deterministic code; Crossplane manages cloud resources as Kubernetes CRDs reconciled continuously.</p>
 
   <h3>3.14 Drift and immutable infrastructure</h3>
   <p><strong>Drift</strong> is the difference between the declared state and reality, caused by console edits, scripts, other tools, or cloud-side changes. Terraform detects drift at plan time (it refreshes the real state); scheduled "drift detection" plans in CI catch it between changes. <strong>Immutable infrastructure</strong> means you never modify running servers in place: you build a new image (AMI, container) and replace instances. Combined with IaC, it eliminates snowflake servers and makes rollback a matter of pointing back to the previous image.</p>
@@ -204,24 +267,24 @@ timeline
 <section id="architecture">
   <h2>5. Architecture Diagrams</h2>
   <h3>5.1 The Lumen CI/CD and GitOps flow</h3>
-<figure class="diagram">
+<figure class="diagram annotated">
 <pre class="mermaid">
 flowchart LR
   subgraph L1["Developer"]
     DEV["Developer PR"]
   end
   subgraph L2["CI: GitHub Actions"]
-    CI["Test, build once, scan, SBOM, sign"]
+    CI["❶ Test, build once, scan, SBOM, sign"]
   end
   subgraph L3["Artifacts and desired state"]
     ECR[("Amazon ECR")]
-    GITOPS[("lumen-gitops repo")]
+    GITOPS[("❷ lumen-gitops repo")]
   end
   subgraph L4["Dev cluster"]
-    ARGO_DEV["Argo CD (dev)"] -->|"pull + reconcile"| DEVK8S["dev EKS"]
+    ARGO_DEV["❸ Argo CD (dev)"] -->|"pull + reconcile"| DEVK8S["dev EKS"]
   end
   subgraph L5["Prod cluster"]
-    ARGO_PROD["Argo CD (prod)"] --> ROLL["Argo Rollouts canary"] --> PRODK8S["prod EKS"]
+    ARGO_PROD["Argo CD (prod)"] --> ROLL["❹ Argo Rollouts canary"] --> PRODK8S["prod EKS"]
     ROLL -->|"AnalysisRun queries"| PROM[("Prometheus")]
   end
   DEV --> CI
@@ -243,6 +306,12 @@ flowchart LR
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
+  <ol class="annotations">
+    <li><b>CI ends at artifacts.</b> The arrows out of CI go only to the registry and to Git; CI holds no cluster credentials.</li>
+    <li><b>Git is the desired state.</b> Promotion to production is a reviewed pull request, giving an audit trail and a one-commit rollback.</li>
+    <li><b>Each environment pulls.</b> An Argo CD instance (or one central instance managing several clusters) pulls from the gitops repository and reconciles.</li>
+    <li><b>Metrics gate production.</b> Argo Rollouts decides whether to continue based on Prometheus, closing the loop between delivery and observability.</li>
+  </ol>
 <figcaption>Figure 3.2 — CI/CD and GitOps as swimlanes: CI produces artifacts and Git commits; it never touches clusters. Argo CD pulls.</figcaption>
 </figure>
   <p><strong>Reading the diagram:</strong> the arrows out of CI go only to the registry and to Git — CI holds no cluster credentials. Each environment is reconciled by an Argo CD instance (or one central instance managing several clusters) that pulls from the gitops repository. Promotion to production is a reviewed pull request, giving an audit trail and a one-commit rollback. The production rollout is gated by metrics: Argo Rollouts decides whether to continue based on Prometheus, closing the loop between delivery and observability (Chapter 5).</p>
@@ -349,6 +418,10 @@ xychart-beta
   y-axis "Probability the deploy fails (%)" 0 --> 50
   bar [2, 45]
 </pre>
+<ul class="chart-notes">
+  <li><b>2%</b> failure probability for a 1-change deploy with \(p = 0.02\).</li>
+  <li><b>≈ 45%</b> for a 30-change monthly release, \(1 - 0.98^{30}\), with 30 suspects to bisect.</li>
+</ul>
 <figcaption>Figure 3.6 — Illustrative: the two cases computed above, 1 − 0.98<sup>n</sup> for n = 1 and n = 30 (≈ 45%).</figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the monthly release is not merely 30 times bigger; it is a near coin-flip that something breaks, and the right-hand bar also hides 30 suspects to bisect.</p>

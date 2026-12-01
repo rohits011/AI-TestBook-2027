@@ -19,6 +19,57 @@
     <li><strong>Prerequisites:</strong> <a href="p2-01-system-design-foundations.html">Chapter 1</a> (Little's Law, percentiles, availability maths). Experience deploying Spring Boot behind a cloud load balancer or Kubernetes Service/Ingress.</li>
     <li><strong>You will be able to:</strong> choose between vertical and horizontal scaling with a cost argument; make services stateless and externalise sessions; select an L4 or L7 balancer and an algorithm for a given workload; configure health checks and graceful draining that drop zero requests on deploy; decide what belongs in an API gateway versus a BFF versus the service; and implement, compare and operate token bucket, leaky bucket, fixed window, sliding log and sliding window counter limiters, locally and on Redis.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  C["Clients"]
+  subgraph EDGE["Edge"]
+    DNS["DNS: global distribution"]
+    L4["L4 balancer: per connection ❶"]
+  end
+  subgraph GWT["Gateway tier"]
+    GW["L7 gateway: per request ❷"]
+    RL[("Redis token bucket ❸")]
+  end
+  subgraph FLEET["Stateless fleet"]
+    LB{"P2C: fewer in-flight? ❹"}
+    P1["Pod A"]
+    P2["Pod B"]
+    SESS[("Sessions in Redis ❺")]
+  end
+  HC["Readiness probes and draining ❻"]
+  AS["Autoscaler"]
+  C --> DNS --> L4 --> GW
+  GW -->|"atomic Lua check"| RL
+  GW --> LB
+  LB --> P1
+  LB --> P2
+  P1 --> SESS
+  P2 --> SESS
+  HC -.->|"remove unready pods"| LB
+  AS -.->|"add or remove pods"| P2
+  class C client
+  class DNS,L4,GW,HC,AS infra
+  class LB decision
+  class P1,P2 service
+  class RL,SESS data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Layer 4 balances connections.</b> An L4 balancer decides per TCP connection using addresses and ports only, and is extremely fast because it does not parse HTTP (§3.3, §4.1).</li>
+    <li><b>Layer 7 balances requests.</b> An L7 proxy terminates the connection, parses HTTP, and can route by host, path or header, retry idempotent requests and terminate TLS (§3.3, §3.8).</li>
+    <li><b>One global limit.</b> Limiter state lives in Redis and the whole algorithm runs in a Lua script, which executes atomically so two gateway instances cannot double-spend tokens (§3.11, §4.5).</li>
+    <li><b>Power of two choices.</b> Pick two backends at random and send to the one with fewer outstanding requests: nearly as good as least-connections, but O(1) and robust to stale information (§3.4, §6.2).</li>
+    <li><b>Statelessness first.</b> Any instance can handle any request because sessions are externalised to Redis or carried in a token (§3.2).</li>
+    <li><b>Leave without dropping requests.</b> Readiness fails during shutdown so the balancer stops routing, and draining lets in-flight requests finish (§3.5, §3.6, §4.3).</li>
+  </ol>
+  <figcaption>The big picture: one request's path through the traffic layer, from DNS and an L4 balancer to an L7 gateway that enforces a shared rate limit, then a load-aware choice among interchangeable stateless pods kept healthy by probes and autoscaling.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -68,24 +119,44 @@ timeline
   <figcaption>Figure 2.1 — Milestones from the subsections below, in date order.</figcaption>
   </figure>
   <p><strong>Reading the timeline:</strong> the algorithms (buckets, P2C) predate the products that made them mainstream. Hardware appliances gave way to event-driven software proxies, then to managed cloud balancers and plugin gateways, and finally to dynamically configured proxies (Envoy) and a standard configuration API (Gateway API).</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Appliances</span>
   <h3>2.1 DNS and hardware appliances (1990s–2000s)</h3>
   <p>The first web-scale load balancing was DNS round-robin: return several A records and let clients pick. It is crude (no health awareness, at the mercy of resolver caching) but still used today for coarse global distribution. In the late 1990s dedicated appliances from vendors such as F5 (BIG-IP) and Cisco took over, doing layer-4 balancing in specialised hardware and, increasingly, layer-7 features such as SSL termination and cookie persistence.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Event-driven software</span>
   <h3>2.2 Software proxies (2000s)</h3>
   <p>HAProxy (Willy Tarreau, first released in 2001) and NGINX (Igor Sysoev, first public release 2004) showed that event-driven software on commodity servers could match appliances for most workloads. NGINX's asynchronous architecture was a direct response to the "C10K problem" (handling ten thousand concurrent connections), articulated by Dan Kegel around 1999. Both remain foundational.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Managed and pluggable</span>
   <h3>2.3 Cloud load balancers and API gateways (2009–2016)</h3>
   <p>AWS launched Elastic Load Balancing in 2009, followed by the Application Load Balancer (L7) in 2016 and the Network Load Balancer (L4) in 2017. Netflix open-sourced Zuul, a JVM edge gateway, in 2013; many Spring engineers met gateways through Spring Cloud Netflix Zuul. Kong (2015) built a plugin-based gateway on NGINX/OpenResty, and AWS API Gateway launched in 2015. Google published Maglev (NSDI 2016), its software L4 balancer using consistent hashing across commodity machines.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Dynamic configuration</span>
   <h3>2.4 Envoy, service mesh and Spring Cloud Gateway (2016–present)</h3>
   <p>Lyft open-sourced Envoy in September 2016: a C++ L4/L7 proxy designed around dynamic configuration APIs (xDS), rich observability, and advanced load balancing. Envoy became the data plane for Istio and many gateways (Envoy Gateway, Contour, Emissary, Gloo). Spring Cloud Gateway arrived in 2017–2018 as the reactive (Netty/WebFlux) successor to Zuul 1, and later gained a servlet-based "Server MVC" variant. The Kubernetes Gateway API reached v1.0 (GA for its core resources) in October 2023, standardising how gateways are configured across implementations.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Algorithms from networking</span>
   <h3>2.5 Rate limiting algorithms</h3>
   <p>Token and leaky buckets come from network traffic shaping and policing in the 1980s–1990s (ATM networks standardised a leaky-bucket-equivalent, the Generic Cell Rate Algorithm). The web adopted them for API quotas. In 2017 Stripe and Cloudflare published widely read posts on production rate limiting, and in 2021 GitHub described moving its API limiter to sharded, replicated Redis with Lua scripts; §9 covers all three. Michael Mitzenmacher's 1996 thesis on the "power of two choices" provided the theory behind P2C balancing, now standard in Envoy, Finagle, gRPC and many others.</p>
+  </div>
+  </div>
+
 </section>
 
 <section id="fundamentals">
   <h2>3. Fundamentals</h2>
 
   <h3>3.1 Vertical versus horizontal scaling</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Scale up</span><h4>Vertical scaling</h4>
   <p><strong>Vertical scaling</strong> (scale up) means a bigger machine: more cores, more RAM, faster disks. It requires no code changes, keeps everything in one process and one memory space (no network hops, no distributed state), and is often the right first move. Its limits are hard ceilings (the largest instance type), super-linear cost at the top end, a single failure domain, and diminishing returns from contention: Amdahl's law (§6.1) says the serial fraction of work caps speed-up, and lock contention, memory bandwidth and GC can make a 96-core JVM slower per core than a 16-core one.</p>
+  </div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Scale out</span><h4>Horizontal scaling</h4>
   <p><strong>Horizontal scaling</strong> (scale out) means more machines behind a balancer. It gives near-linear capacity growth <em>if</em> instances are independent, allows incremental cost, provides redundancy, and enables rolling deploys. Its cost is distribution: state must live elsewhere, requests must be routed, and coordination (locks, consistency, distributed transactions) becomes expensive.</p>
+  </div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Dimension</th><th>Vertical</th><th>Horizontal</th></tr></thead>
     <tbody>
@@ -109,8 +180,15 @@ timeline
   <p>Other hidden state to hunt for when making a service stateless: local file uploads (use object storage), in-memory caches that must be consistent across instances (use a distributed cache or accept per-instance staleness), in-process scheduled jobs that must run once (use ShedLock or a dedicated scheduler), WebSocket connections (need a pub/sub fan-out layer so any instance can deliver to a user connected elsewhere), and in-memory rate-limit counters (§3.10).</p>
 
   <h3>3.3 Load balancing at layer 4 and layer 7</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">AWS NLB, Maglev, IPVS</span><h4>Layer 4: per connection</h4>
   <p>A <strong>layer-4 (transport) load balancer</strong> makes decisions per TCP connection (or UDP flow) using addresses and ports only. It does not parse HTTP. It either rewrites packet addresses (NAT), encapsulates packets to the backend, or uses direct server return (DSR) where responses bypass the balancer. L4 balancers are extremely fast (millions of packets per second per node), protocol-agnostic (work for databases, gRPC, MQTT, anything over TCP), and preserve end-to-end TLS if desired. Their limitation is granularity: all requests on a long-lived connection (an HTTP/2 or gRPC connection carrying thousands of requests) go to the same backend, which can badly unbalance load.</p>
+  </div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">AWS ALB, Envoy, NGINX</span><h4>Layer 7: per request</h4>
   <p>A <strong>layer-7 (application) load balancer</strong> terminates the client connection, parses the application protocol (HTTP/1.1, HTTP/2, HTTP/3, gRPC), and makes a decision <em>per request</em>. It can route by host, path, header or cookie; retry idempotent requests; terminate TLS; compress; add headers (<code>X-Forwarded-For</code>, trace context); and observe status codes and latency for health decisions. The cost is CPU (TLS and parsing), an extra hop with its own connection pools, and the need to hold certificates at the balancer.</p>
+  </div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Aspect</th><th>L4</th><th>L7</th></tr></thead>
     <tbody>
@@ -216,11 +294,11 @@ flowchart TD
 
   <h3>3.11 Distributed rate limiting</h3>
   <p>A limiter that runs in each of 20 gateway instances with a limit of 100 per second admits up to 2,000 per second for a client whose requests are spread evenly, and an unpredictable amount if load is uneven. There are three ways to get a global limit:</p>
-  <ul>
-    <li><strong>Centralised store.</strong> Keep limiter state in Redis (or Memcached, or a dedicated service such as Envoy's global rate limit service backed by Redis) and update it atomically per request. Accurate, but adds a network round trip (~0.3–1 ms in-zone) and makes the store a critical dependency: decide whether to <em>fail open</em> (allow traffic when Redis is unreachable, prioritising availability) or <em>fail closed</em> (reject, prioritising protection). Most user-facing APIs fail open with a local fallback limiter.</li>
-    <li><strong>Local limits with division.</strong> Give each of \(n\) instances a limit of \(L/n\). No network hop, but inaccurate when load is uneven or \(n\) changes; acceptable for protective limits, not for contractual quotas.</li>
-    <li><strong>Hybrid / batched.</strong> Each instance consumes from a local allowance and periodically syncs with the central store (reserving batches of tokens). Reduces store load at the cost of brief over-admission. Common at very high request rates.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Accurate, one hop</span><h4>Centralised store</h4><p><strong>Centralised store.</strong> Keep limiter state in Redis (or Memcached, or a dedicated service such as Envoy's global rate limit service backed by Redis) and update it atomically per request. Accurate, but adds a network round trip (~0.3–1 ms in-zone) and makes the store a critical dependency: decide whether to <em>fail open</em> (allow traffic when Redis is unreachable, prioritising availability) or <em>fail closed</em> (reject, prioritising protection). Most user-facing APIs fail open with a local fallback limiter.</p></div>
+    <div class="sb-step"><span class="sb-tag">No hop, approximate</span><h4>Local limits with division</h4><p><strong>Local limits with division.</strong> Give each of \(n\) instances a limit of \(L/n\). No network hop, but inaccurate when load is uneven or \(n\) changes; acceptable for protective limits, not for contractual quotas.</p></div>
+    <div class="sb-step"><span class="sb-tag">Batched allowance</span><h4>Hybrid / batched</h4><p><strong>Hybrid / batched.</strong> Each instance consumes from a local allowance and periodically syncs with the central store (reserving batches of tokens). Reduces store load at the cost of brief over-admission. Common at very high request rates.</p></div>
+  </div>
   <p>Atomicity matters: a read-modify-write of a token count from two gateway instances concurrently will double-spend tokens. In Redis, run the whole algorithm in a Lua script (or Redis Function), which executes atomically on the server; §7 implements this. In Redis Cluster all keys touched by a script must hash to the same slot, which is natural when the key is the client identifier.</p>
 
   <h3>3.12 Making the load balancer itself highly available</h3>

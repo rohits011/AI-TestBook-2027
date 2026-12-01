@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> Part 6 (supervised learning and evaluation), Chapter 9.4 (data quality and feature stores), Chapter 12.3 (CI/CD and GitOps). Comfortable with Python and Docker.</li>
     <li><strong>You will be able to:</strong> describe every stage of the ML lifecycle and the artifacts each one produces; run an MLflow tracking server with a Postgres backend and S3-compatible artifact store; log experiments, signatures and models; version data with DVC; manage promotion with registry aliases instead of deprecated stages; write data, model and infrastructure tests scored against the ML Test Score; build a CI/CD/CT pipeline with automated promotion gates; serve a registered model from Spring Boot through ONNX Runtime; trace and evaluate a GenAI application with MLflow; and place a team on the MLOps maturity ladder with a concrete plan to move up.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph DATA["Data"]
+    PF["Problem framing"]
+    DC["Data collection &amp; labelling"]
+    DP["Versioned data splits ❶"]
+    FE["Feature engineering"]
+  end
+  subgraph EXP["Experimentation"]
+    TR["Tracked training runs ❷"]
+    EV["Evaluation gate ❸"]
+  end
+  subgraph REL["Release"]
+    REG["Registry version and alias ❹"]
+    DEP["Deployment"]
+  end
+  subgraph PRD["Production"]
+    MON["Monitoring ❺"]
+    CT["Continuous training ❻"]
+  end
+  PF --> DC --> DP --> FE --> TR
+  TR --> EV
+  EV -->|"passes"| REG
+  REG -->|"@champion"| DEP
+  DEP --> MON
+  MON -->|"data and signals"| CT
+  CT -->|"new candidate"| TR
+  class PF,DC client
+  class DP,FE data
+  class TR,CT service
+  class EV decision
+  class REG data
+  class DEP,MON infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Version every parent.</b> Reproducibility requires versioning all parents of the model; with DVC, the Git commit pins the data (§3.3, §3.4).</li>
+    <li><b>Track every run.</b> An experiment tracker is a database of training runs, and most experiments are dead ends that still need recording so that nobody repeats them (§3.1, §3.2).</li>
+    <li><b>Gate on evidence.</b> Offline metrics are noisy estimates, so a sound gate quantifies sampling error and training variance instead of comparing raw numbers (§6.1).</li>
+    <li><b>Promote with aliases.</b> Aliases are named, mutable pointers to a version; deployments reference <code>models:/churn-classifier@champion</code> and pick up promotions without code changes (§3.6).</li>
+    <li><b>Loop through production.</b> Monitoring produces the data and signals that drive the next training run (§3.1).</li>
+    <li><b>Retrain automatically.</b> Continuous training retrains on a schedule or trigger, runs the evaluation gate, and registers and possibly promotes the result (§3.8).</li>
+  </ol>
+  <figcaption>The big picture: the ML lifecycle as a loop, from versioned data through tracked runs, an evaluation gate and a registry alias to production monitoring that triggers the next training run.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -52,19 +102,25 @@
 <section id="history">
   <h2>2. History: From Notebooks to Platforms</h2>
 
-  <h3>2.1 Process models before MLOps (1996–2014)</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">CRISP-DM era</span><h3>2.1 Process models before MLOps (1996–2014)</h3>
   <p>The <strong>CRISP-DM</strong> process model (Cross-Industry Standard Process for Data Mining), developed by a consortium including SPSS, NCR and Daimler-Benz from 1996 and published as version 1.0 in 2000, described six phases: business understanding, data understanding, data preparation, modelling, evaluation and deployment. It got the loop right but treated deployment as the end of a project. For most of the 2000s, "deployment" meant handing a PMML file or a scoring script to an engineering team who reimplemented the model, often in Java, a process that was slow and introduced training-serving skew (Chapter 10.2).</p>
 
-  <h3>2.2 The debt paper and the platform era (2014–2018)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Platform era</span><h3>2.2 The debt paper and the platform era (2014–2018)</h3>
   <p>In 2014 D. Sculley and colleagues at Google presented "Machine Learning: The High-Interest Credit Card of Technical Debt" at a NeurIPS workshop, expanded the following year into <strong>"Hidden Technical Debt in Machine Learning Systems"</strong> (NeurIPS 2015). Its famous figure showed the ML code as a tiny box surrounded by much larger boxes for configuration, data collection, feature extraction, data verification, resource management, analysis tools, process management, serving infrastructure and monitoring. That figure is still the best single argument for MLOps. In 2017 Eric Breck and colleagues published <strong>"The ML Test Score: A Rubric for ML Production Readiness and Technical Debt Reduction"</strong> (IEEE Big Data 2017), with 28 concrete tests. Also in 2017, Google described <strong>TFX</strong> (TensorFlow Extended) at KDD, a general-purpose ML platform with data validation, training, model analysis and serving components.</p>
   <p>At the same time large companies published their internal platforms: Uber's <strong>Michelangelo</strong> (blog post, September 2017) with a feature store, training, model repository and serving; Facebook's FBLearner Flow (2016); Airbnb's Bighead (2018); Netflix's <strong>Metaflow</strong> (open-sourced December 2019). Kubeflow was announced at KubeCon in December 2017 to run ML workflows on Kubernetes. Iterative.ai released <strong>DVC</strong> (Data Version Control) in 2017, bringing Git-like versioning to datasets and models. Weights &amp; Biases launched its hosted experiment tracker in 2018.</p>
 
-  <h3>2.3 MLflow (2018–2026)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">MLflow</span><h3>2.3 MLflow (2018–2026)</h3>
   <p>Databricks announced <strong>MLflow</strong> in June 2018 as an open-source platform with three components: Tracking, Projects and Models. MLflow 1.0 shipped in June 2019. The <strong>Model Registry</strong> arrived in late 2019 (MLflow 1.4), introducing registered models, versions and fixed stages (<code>None</code>, <code>Staging</code>, <code>Production</code>, <code>Archived</code>). MLflow joined the Linux Foundation in 2020. MLflow 2.x (from late 2022) added the evaluation API, LLM-oriented features, and in 2023 <strong>model version aliases</strong> and tags, after which the fixed stages were deprecated because they could not express real promotion workflows (more than one production model, per-region champions, shadow candidates) <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
   <p><strong>MLflow 3.0</strong> (June 2025) reoriented the project for generative AI: a first-class <strong>LoggedModel</strong> entity that links a model or GenAI application version to its code commit, configuration, traces and evaluation results independently of runs; production-grade <strong>tracing</strong> compatible with OpenTelemetry, with automatic instrumentation for dozens of LLM and agent frameworks; and <strong>GenAI evaluation</strong> (<code>mlflow.genai.evaluate</code>) with LLM judges and code-based scorers, open-sourced in 3.3. Releases through 2026 have continued at a fast cadence (3.10 added conversation evaluation and trace cost tracking; the 3.17/3.18 line was current in late 2026) <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
 
-  <h3>2.4 MLOps as a discipline (2018–2026)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">One lifecycle</span><h3>2.4 MLOps as a discipline (2018–2026)</h3>
   <p>The term <strong>MLOps</strong> spread from around 2018. Google Cloud's architecture article "MLOps: Continuous delivery and automation pipelines in machine learning" (2020) defined the widely quoted <strong>levels 0, 1 and 2</strong>; Microsoft published a five-level MLOps maturity model (levels 0–4). Chip Huyen's <em>Designing Machine Learning Systems</em> (O'Reilly, 2022) became the standard practitioner text. From 2023, LLM applications added prompt versioning, tracing and LLM-as-judge evaluation to the lifecycle, sometimes called LLMOps; MLflow 3, Langfuse, Arize Phoenix and others absorbed these into the same tracking-and-registry model. By 2026 the consensus is that GenAI applications and classical models share one lifecycle: version everything, evaluate before promotion, trace in production, and close the loop with feedback data.</p>
+  </div>
+  </div>
 <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -254,13 +310,19 @@ timeline
   </ul>
 
   <h3>3.14 MLOps maturity levels</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Google Cloud architecture article, 2020</span><h4>Levels 0, 1 and 2</h4>
   <p><strong>Google's levels</strong> (2020 architecture article):</p>
   <ul>
     <li><strong>Level 0, manual process</strong>: data scientists train in notebooks and hand a model file to engineering; deployment is infrequent and manual; there is no CI/CD for the model and little monitoring. Deployment deploys a <em>model</em>.</li>
     <li><strong>Level 1, ML pipeline automation</strong>: the training pipeline is automated and orchestrated; continuous training runs on new data in production; experimentation uses the same modular pipeline components; model validation and data validation gate promotion; a feature store and metadata store exist. Deployment deploys a <em>pipeline</em>.</li>
     <li><strong>Level 2, CI/CD pipeline automation</strong>: in addition, the pipeline itself is built, tested and deployed by CI/CD, so data scientists can rapidly explore new features and architectures and ship them through automated testing to production pipelines.</li>
-  </ul>
-  <p><strong>Microsoft's model</strong> has five levels: 0 No MLOps; 1 DevOps but no MLOps (automated app builds, manual model handling); 2 Automated training (tracked experiments, managed compute, registered models); 3 Automated model deployment (A/B testing, full traceability from deployment to data); 4 Full MLOps automated operations (automatic retraining on monitoring signals, near-zero-downtime). Neither model is a target in itself: the right level depends on how many models you run, how fast their world changes, and what an error costs <span class="tag opinion">Opinion</span>.</p>
+  </ul></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Microsoft MLOps maturity model</span><h4>Levels 0 to 4</h4>
+  <p><strong>Microsoft's model</strong> has five levels: 0 No MLOps; 1 DevOps but no MLOps (automated app builds, manual model handling); 2 Automated training (tracked experiments, managed compute, registered models); 3 Automated model deployment (A/B testing, full traceability from deployment to data); 4 Full MLOps automated operations (automatic retraining on monitoring signals, near-zero-downtime).</p></div>
+  </div>
+  <p>Neither model is a target in itself: the right level depends on how many models you run, how fast their world changes, and what an error costs <span class="tag opinion">Opinion</span>.</p>
 
   <h3>3.15 GenAI applications in the same lifecycle</h3>
   <p>An LLM application has the same four parents, with different contents: <em>code</em> (orchestration, tools), <em>configuration</em> (model name, temperature, prompts, retrieval parameters), <em>data</em> (the retrieval corpus, few-shot examples, evaluation datasets), and <em>environment</em>. Instead of training, you iterate on prompts, retrieval and model choice; instead of a holdout set, you have an <strong>evaluation dataset</strong> of inputs with expectations; instead of accuracy, <strong>scorers</strong> (exact checks, retrieval relevance, groundedness, LLM judges). Tracing replaces most of what logging did, and production traces become the next evaluation dataset. MLflow 3's LoggedModel represents an application version and links it to traces and evaluation runs. Chapter 8.5 covers LLM evaluation methodology; this chapter shows the MLflow plumbing.</p>
@@ -1387,45 +1449,61 @@ print(results.metrics)
 <section id="applications">
   <h2>8. Applications: How Teams Actually Use This</h2>
 
-  <h3>8.1 The single data scientist who needs to stop losing work</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">One person</span><h3>8.1 The single data scientist who needs to stop losing work</h3>
   <p>The first, cheapest win is an experiment tracker. A data scientist working alone adds <code>mlflow.autolog()</code> and a tracking server (or even a local <code>mlruns</code> directory), and immediately gets a searchable history of every run, the ability to answer "which parameters produced the model we shipped in March?", and artifacts that do not live only in a notebook kernel. Teams consistently report that this alone removes a large share of "I can't reproduce my own result" pain <span class="tag opinion">Opinion</span>.</p>
 
-  <h3>8.2 The product team with a handful of models</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">3–10 models</span><h3>8.2 The product team with a handful of models</h3>
   <p>A team running three to ten models in production (fraud score, churn, search ranking) adds a registry with aliases, a promotion gate in CI, behavioural tests, and a deployment pipeline that resolves <code>@champion</code>. Retraining is often still scheduled weekly or monthly rather than triggered. This is the level at which backend engineers typically get involved: they own the serving side (frequently a Spring Boot or Go service loading ONNX or calling a model server) and bring CI/CD rigour to the training side.</p>
 
-  <h3>8.3 The platform team serving many teams</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Many teams</span><h3>8.3 The platform team serving many teams</h3>
   <p>At tens to hundreds of models, a central ML platform team provides a shared tracking server and registry with SSO and per-team permissions, templates (cookiecutter repos with the pipeline, tests and CI already wired), a feature store, standard training images, a pipeline orchestrator (Kubeflow Pipelines, Airflow, Flyte, Metaflow), standard serving (KServe or an internal service), and monitoring. Their job looks like an internal developer platform (Chapter 13.6): golden paths that make the right thing the easy thing. Uber's Michelangelo and Netflix's Metaflow are public examples of this shape.</p>
 
-  <h3>8.4 Regulated industries</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Full lineage</span><h3>8.4 Regulated industries</h3>
   <p>Banks and insurers under model risk management regimes (for example the US Federal Reserve's SR 11-7 guidance on model risk management) need complete lineage: for any decision, which model version, which data, which validation report, who approved. The registry plus tags, the gate report attached to each version, and prediction logs carrying the version number satisfy most of this. Approval becomes a required tag set by a named validator, and the CD pipeline refuses to move <code>champion</code> without it. The EU AI Act's obligations for high-risk systems (risk management, data governance, technical documentation, logging, human oversight) map onto the same artifacts.</p>
 
-  <h3>8.5 GenAI applications</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Prompts and traces</span><h3>8.5 GenAI applications</h3>
   <p>Teams building LLM features use the same platform differently: there is little training, but many versions of prompts, retrieval configurations and model choices. They register prompts in a prompt registry with aliases, represent each application version as a logged model, run evaluation datasets on every change in CI, trace all production requests, sample traces for human review and LLM-judge scoring, and promote application versions with the same champion/challenger pattern. Section 7.10 shows the plumbing; Chapter 8.5 covers evaluation design.</p>
 
-  <h3>8.6 Batch scoring pipelines</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Offline scoring</span><h3>8.6 Batch scoring pipelines</h3>
   <p>Many valuable models never serve online: nightly churn scores written to a CRM, weekly demand forecasts, monthly credit line reviews. Here the inference pipeline is an Airflow or Spark job that loads <code>models:/name@champion</code> (often via <code>mlflow.pyfunc.spark_udf</code> to score a Spark DataFrame in parallel), writes predictions with the model version and run date, and is gated by the same registry. Batch is simpler to operate, easier to audit, and should be the default unless the product needs fresh predictions per request <span class="tag opinion">Opinion</span>.</p>
+  </div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Google: hidden technical debt and the ML Test Score</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Debt and tests</span><h3>9.1 Google: hidden technical debt and the ML Test Score</h3>
   <p><span class="tag fact">Verified</span> Sculley et al.'s NeurIPS 2015 paper (<a href="https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html">"Hidden Technical Debt in Machine Learning Systems"</a>) distilled experience from Google's production ML systems into the debt taxonomy of Section 3.13, and argued that only a small fraction of a real ML system is ML code. Breck et al.'s companion rubric (<a href="https://research.google/pubs/the-ml-test-score-a-rubric-for-ml-production-readiness-and-technical-debt-reduction/">"The ML Test Score"</a>, IEEE Big Data 2017) turned that diagnosis into 28 actionable tests and reported applying it to internal teams, finding that many had substantial gaps, particularly in monitoring. The lesson for backend engineers: the gaps are mostly in the parts you already know how to build (tests, monitoring, rollbacks, canaries), not in the modelling.</p>
 
-  <h3>9.2 Google: TFX</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Validation gates</span><h3>9.2 Google: TFX</h3>
   <p><span class="tag fact">Verified</span> Baylor et al., <a href="https://dl.acm.org/doi/10.1145/3097983.3098021">"TFX: A TensorFlow-Based Production-Scale Machine Learning Platform"</a> (KDD 2017), described a platform whose components (data analysis and validation, transformation, training, model evaluation and validation, serving) became the template for most later platforms. Its emphasis on <em>data validation</em> as a first-class pipeline step, catching schema and distribution anomalies before training, and <em>model validation</em> before pushing to serving, is the origin of the gates in Section 7. The paper reported that adopting the platform at Google Play reduced custom code and increased the pace of experimentation.</p>
 
-  <h3>9.3 Uber: Michelangelo</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Lineage records</span><h3>9.3 Uber: Michelangelo</h3>
   <p><span class="tag fact">Verified</span> Uber's 2017 engineering blog post <a href="https://www.uber.com/blog/michelangelo-machine-learning-platform/">"Meet Michelangelo: Uber's Machine Learning Platform"</a> described a six-step workflow (manage data, train, evaluate, deploy, predict, monitor) supported by a shared feature store, a model repository that stored for every trained model its configuration, training data reference, metrics and the model itself, and deployment to both online prediction services and offline batch jobs. Two points from it remain relevant: every model in the repository was a <em>record with lineage</em>, not just a file, and online and offline prediction used the same model artifacts and feature definitions to avoid skew.</p>
 
-  <h3>9.4 Netflix: Metaflow</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Versioned steps</span><h3>9.4 Netflix: Metaflow</h3>
   <p><span class="tag fact">Verified</span> Netflix <a href="https://netflixtechblog.com/open-sourcing-metaflow-a-human-centric-framework-for-data-science-fa72e04a5d9">open-sourced Metaflow in December 2019</a>, describing a "human-centric" framework in which data scientists write flows as Python classes, every step's data artifacts are automatically versioned and stored, and the same code scales from a laptop to cloud compute and production schedulers. Its key idea for this chapter: <em>automatic artifact versioning of every step</em> makes reproducibility and debugging (inspecting any past run's intermediate state) the default rather than a discipline people must remember.</p>
 
-  <h3>9.5 Spotify: from bespoke to standard pipelines</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Standardisation</span><h3>9.5 Spotify: from bespoke to standard pipelines</h3>
   <p><span class="tag fact">Verified</span> Spotify's 2019 engineering post <a href="https://engineering.atspotify.com/2019/12/the-winding-road-to-better-machine-learning-infrastructure-through-tensorflow-extended-and-kubeflow/">"The Winding Road to Better Machine Learning Infrastructure Through Tensorflow Extended and Kubeflow"</a> describes moving teams from ad hoc, per-team ML workflows to standardised components on TFX and Kubeflow, motivated by long and inconsistent paths from prototype to production. It is a candid account of the platform-team path in Section 8.3, including the organisational effort of adoption.</p>
 
-  <h3>9.6 Practitioners' view: the interview study</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Three Vs</span><h3>9.6 Practitioners' view: the interview study</h3>
   <p><span class="tag fact">Verified</span> Shankar, Garcia, Hellerstein and Parameswaran, <a href="https://arxiv.org/abs/2209.09125">"Operationalizing Machine Learning: An Interview Study"</a> (2022), interviewed 18 ML engineers and identified three variables that govern MLOps success: <em>velocity</em> (iterate quickly), <em>validation</em> (catch errors early) and <em>versioning</em> (keep multiple versions to roll back and debug). Its findings, such as engineers favouring simple models and frequent retraining, and much of the pain living in data and evaluation rather than modelling, match this chapter's emphasis.</p>
+  </div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

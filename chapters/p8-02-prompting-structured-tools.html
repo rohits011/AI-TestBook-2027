@@ -19,6 +19,55 @@
     <li><strong>Prerequisites:</strong> <a href="p8-01-llm-foundations.html">Chapter 1</a> (tokens, sampling, context); Resilience4j and Spring Boot configuration; basic JSON Schema.</li>
     <li><strong>You will be able to:</strong> write and version prompts like code; get schema-valid JSON reliably; implement a correct tool-use loop including parallel calls and errors; stream, batch and cache requests; handle rate limits and timeouts; and choose between the raw SDKs, Spring AI and LangChain4j.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph APP["Spring Boot service"]
+    PR["Versioned prompt template ❶"] --> CL["Resilient LLM client ❷"]
+  end
+  subgraph API["LLM API"]
+    CACHE{"Prefix cached? ❸"}
+    GEN["Generate with constrained decoding ❹"]
+  end
+  subgraph CODE["Your code"]
+    TOOL["Execute tool calls ❺"]
+    VAL{"Valid against schema and rules? ❻"}
+    OUT["Typed result"]
+    FAIL["Fail closed"]
+  end
+  CL -->|"messages, tools, schema"| CACHE
+  CACHE -->|"hit: cache read"| GEN
+  CACHE -->|"miss: cache write"| GEN
+  GEN -->|"stop_reason tool_use"| TOOL
+  TOOL -->|"tool_result blocks"| CL
+  GEN -->|"end_turn"| VAL
+  VAL -->|"yes"| OUT
+  VAL -->|"no: repair"| CL
+  VAL -->|"still invalid"| FAIL
+  class PR client
+  class CL service
+  class CACHE,VAL decision
+  class GEN infra
+  class TOOL service
+  class OUT data
+  class FAIL risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Prompts as code.</b> Keep prompt templates and few-shot examples in versioned files alongside each other and include them in evaluation (§3.3, §3.6).</li>
+    <li><b>One retry layer.</b> Retry only retryable errors (429, 408, 5xx, overloaded, connection failures) with exponential backoff, full jitter and a deadline; the official SDKs already retry, so pick one layer (§3.15, §6.1).</li>
+    <li><b>Prompt caching.</b> The cache is a byte-exact prefix match, so put static content first and variable content last; a write costs more than plain input and a read about a tenth (§3.7, §4.3).</li>
+    <li><b>Constrained decoding.</b> The schema is compiled into a grammar, and tokens that would make the output invalid are masked out before sampling (§4.1).</li>
+    <li><b>The tool-use loop.</b> When the model stops with <code>tool_use</code>, run the calls with the user's authorisation and send every result back in one user message, marking failures with <code>is_error</code> (§3.9, §5.1).</li>
+    <li><b>Validate, repair, fail closed.</b> Check the stop reason, validate against the schema and business rules, repair at most once or twice, then fail closed (§5.2).</li>
+  </ol>
+  <figcaption>The big picture: one LLM request treated as an engineering contract: a versioned prompt, a resilient client, prompt caching and constrained decoding at the provider, the tool-use loop, and validation with bounded repair.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -98,7 +147,12 @@ timeline
 
   <h3>3.3 Few-shot examples</h3>
   <p>Examples (input → output pairs) demonstrate format and decision boundaries more efficiently than prose. Three to five diverse examples covering edge cases usually suffice. Pitfalls: the model copies surface features of examples (length, vocabulary, even specific values), so vary them; examples consume input tokens on every request (cache them); and examples encode decisions — if an example is wrong, you have trained the wrong behaviour into every call. Keep examples in a versioned file alongside the prompt and include them in evaluation.</p>
-  <p><strong>Zero-shot versus few-shot.</strong> A zero-shot prompt states the task with no examples and relies on instruction tuning; it is cheaper and avoids biasing the model toward example surface features, and for current instruction-tuned models it is the right default for well-specified tasks. Reach for few-shot when the output format is unusual, the decision boundary is subtle (what counts as "urgent"), or zero-shot evaluation shows consistent misclassification of a category. Research on in-context learning has found that the format and label space shown by examples can matter as much as whether each example's label is correct — a reminder that examples teach shape as much as content. Measure both variants on the same eval set rather than guessing.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">The default</span><h4>Zero-shot</h4><p>A zero-shot prompt states the task with no examples and relies on instruction tuning; it is cheaper and avoids biasing the model toward example surface features, and for current instruction-tuned models it is the right default for well-specified tasks.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">When evaluation demands it</span><h4>Few-shot</h4><p>Reach for few-shot when the output format is unusual, the decision boundary is subtle (what counts as "urgent"), or zero-shot evaluation shows consistent misclassification of a category.</p></div>
+  </div>
+  <p><strong>Zero-shot versus few-shot.</strong> Research on in-context learning has found that the format and label space shown by examples can matter as much as whether each example's label is correct — a reminder that examples teach shape as much as content. Measure both variants on the same eval set rather than guessing.</p>
   <div class="callout insight"><p class="callout-title">Key point</p><p><strong>Role (persona) prompts.</strong> "You are a senior tax accountant" in the system prompt sets vocabulary, tone and the level of detail. It helps when it carries real information — audience, domain, what the role would refuse — and does little when it is decoration. A role is not a capability: it will not make a model know tax law it does not know, and it is not a security control. Prefer concrete context (who the user is, what they need, what to do when unsure) over a bare job title.</p></div>
 
   <h3>3.4 Chain-of-thought and extended thinking</h3>
@@ -154,6 +208,11 @@ xychart-beta
   y-axis "Multiple of base input price" 0 --&gt; 2.2
   bar [1, 1.25, 2, 0.1]
 </pre>
+<ul class="chart-notes">
+  <li><b>1.25×</b> the base input price for a five-minute cache write.</li>
+  <li><b>2×</b> for a one-hour cache write.</li>
+  <li><b>0.1×</b> for a cache read on most models, so a prefix pays for itself after one or two reads.</li>
+</ul>
 <figcaption>Figure 8.2.3 — Prompt-cache price multipliers from §3.7 (0.1× read applies to most models; some newer ones are lower). <span class="tag version">Version-sensitive · checked Nov 2026</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> a write costs more than plain input, a read costs a tenth, so the cache pays for itself once a prefix is read even once or twice within its lifetime; §6.3 works out the exact break-even.</p>
@@ -192,17 +251,16 @@ xychart-beta
     <li>Keep the tool list deterministic in order and content so prompt caching works.</li>
   </ul>
 
-  <h3>3.11 The messages API shape</h3>
-  <p>Across providers, chat APIs share a shape: model ID, a list of messages with roles and typed content blocks (text, image, document, tool use, tool result), an optional system prompt, tool definitions, output constraints and limits, and a response with content blocks, a stop reason and usage. Anthropic's endpoint is <code>POST /v1/messages</code> with a required <code>max_tokens</code>; OpenAI's current primary interface is its Responses API, with Chat Completions still widely used; many open-model servers implement an OpenAI-compatible endpoint. Differences matter at the edges — where the system prompt goes, how tool results are represented, what usage fields mean — which is precisely what client abstractions like Spring AI and LangChain4j smooth over.</p>
-
-  <h3>3.12 Streaming with server-sent events</h3>
-  <p>With streaming enabled, the response is a <code>text/event-stream</code>. Anthropic's stream, for example, emits <code>message_start</code>, then for each content block a <code>content_block_start</code>, many <code>content_block_delta</code> events (text deltas, or partial JSON for tool inputs), and <code>content_block_stop</code>, followed by <code>message_delta</code> (stop reason and final usage) and <code>message_stop</code>; <code>ping</code> events may appear and an <code>error</code> event can arrive mid-stream. Practical consequences: an HTTP 200 does not mean success — errors can arrive inside the stream; your read timeout should be an <em>idle</em> timeout between events plus an overall deadline; and to relay to a browser you re-emit events from a Spring MVC <code>SseEmitter</code> or a WebFlux <code>Flux&lt;ServerSentEvent&gt;</code>.</p>
-
-  <h3>3.13 Batch APIs</h3>
-  <p>For work that does not need an immediate answer — nightly classification of the day's tickets, backfilling embeddings, evaluation runs — batch APIs accept thousands of requests in one submission and return results asynchronously within a deadline (Anthropic: most batches within an hour, at most 24 hours, results in any order keyed by <code>custom_id</code>) at a substantial discount (50% at both Anthropic and OpenAI). <span class="tag version">Version-sensitive · checked Nov 2026</span> This is the LLM equivalent of moving work from a synchronous endpoint to a Spring Batch job: cheaper, more throughput, no latency guarantee.</p>
-
-  <h3>3.14 Rate limits</h3>
-  <p>Providers limit requests per minute and tokens per minute (often separately for input and output), per organisation, model and tier; some also cap concurrent requests or have separate limits for special modes. Exceeding them yields HTTP 429 with a <code>retry-after</code> header; overloaded upstream capacity may yield a 5xx or provider-specific "overloaded" error. Treat token rate limits as a shared quota: a single batch job can starve your interactive traffic, so isolate workloads by API key or workspace and apply your own client-side rate limiting and bulkheads.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Common shape</span><h3>3.11 The messages API shape</h3>
+    <p>Across providers, chat APIs share a shape: model ID, a list of messages with roles and typed content blocks (text, image, document, tool use, tool result), an optional system prompt, tool definitions, output constraints and limits, and a response with content blocks, a stop reason and usage. Anthropic's endpoint is <code>POST /v1/messages</code> with a required <code>max_tokens</code>; OpenAI's current primary interface is its Responses API, with Chat Completions still widely used; many open-model servers implement an OpenAI-compatible endpoint. Differences matter at the edges — where the system prompt goes, how tool results are represented, what usage fields mean — which is precisely what client abstractions like Spring AI and LangChain4j smooth over.</p></div>
+  <div class="sb-step"><span class="sb-tag">Errors mid-stream</span><h3>3.12 Streaming with server-sent events</h3>
+    <p>With streaming enabled, the response is a <code>text/event-stream</code>. Anthropic's stream, for example, emits <code>message_start</code>, then for each content block a <code>content_block_start</code>, many <code>content_block_delta</code> events (text deltas, or partial JSON for tool inputs), and <code>content_block_stop</code>, followed by <code>message_delta</code> (stop reason and final usage) and <code>message_stop</code>; <code>ping</code> events may appear and an <code>error</code> event can arrive mid-stream. Practical consequences: an HTTP 200 does not mean success — errors can arrive inside the stream; your read timeout should be an <em>idle</em> timeout between events plus an overall deadline; and to relay to a browser you re-emit events from a Spring MVC <code>SseEmitter</code> or a WebFlux <code>Flux&lt;ServerSentEvent&gt;</code>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Half price, later</span><h3>3.13 Batch APIs</h3>
+    <p>For work that does not need an immediate answer — nightly classification of the day's tickets, backfilling embeddings, evaluation runs — batch APIs accept thousands of requests in one submission and return results asynchronously within a deadline (Anthropic: most batches within an hour, at most 24 hours, results in any order keyed by <code>custom_id</code>) at a substantial discount (50% at both Anthropic and OpenAI). <span class="tag version">Version-sensitive · checked Nov 2026</span> This is the LLM equivalent of moving work from a synchronous endpoint to a Spring Batch job: cheaper, more throughput, no latency guarantee.</p></div>
+  <div class="sb-step"><span class="sb-tag">Shared quota</span><h3>3.14 Rate limits</h3>
+    <p>Providers limit requests per minute and tokens per minute (often separately for input and output), per organisation, model and tier; some also cap concurrent requests or have separate limits for special modes. Exceeding them yields HTTP 429 with a <code>retry-after</code> header; overloaded upstream capacity may yield a 5xx or provider-specific "overloaded" error. Treat token rate limits as a shared quota: a single batch job can starve your interactive traffic, so isolate workloads by API key or workspace and apply your own client-side rate limiting and bulkheads.</p></div>
+  </div>
 
   <h3>3.15 Retries, backoff and timeouts</h3>
   <p>Retry only what is retryable: 429, 408, 409 (where documented), 5xx, overloaded errors and connection failures. Never retry 400 (bad request), 401/403 (auth), 404, or 413 (too large) — they will fail again and waste quota. Use exponential backoff with full jitter, honour <code>retry-after</code>, cap attempts (2–3), and cap total time with a deadline. Remember that official SDKs retry by default (the Anthropic SDKs retry twice by default); if you add Resilience4j retries on top without disabling the SDK's, you get multiplicative retry storms. Pick one layer. For timeouts, distinguish connection timeout (short), idle/read timeout between streamed events (tens of seconds), and the overall request deadline (driven by your SLO and output size; long generations can legitimately take minutes).</p>
@@ -437,6 +495,13 @@ flowchart LR
 
   <h3>6.5 Validation-retry expectation</h3>
   <p>If a structured response fails business validation with probability \(v\) and one repair attempt succeeds with probability \(s\), the expected calls per request are \(1 + v\), and the residual failure rate after one repair is \(v (1 - s)\). With \(v = 0.03\), \(s = 0.8\): 1.03 calls on average and 0.6% routed to humans. Measure \(v\) per prompt version; a jump in \(v\) after a model upgrade is a regression signal.</p>
+  <div class="infographic">
+    <p class="ig-title">The worked numbers of this section</p>
+    <div class="ig-item"><b>99.9%</b><span class="ig-unit">three independent attempts</span><p>Success within three attempts when each fails independently with probability 0.1 (§6.2).</p></div>
+    <div class="ig-item"><b>~10%</b><span class="ig-unit">of uncached prefix cost</span><p>A 4,000-token system prompt reused 1,000 times with the five-minute cache (§6.3).</p></div>
+    <div class="ig-item"><b>120</b><span class="ig-unit">calls in flight</span><p>20 requests per second at 6 seconds per LLM call, by Little's law (§6.4).</p></div>
+    <div class="ig-item"><b>0.6%</b><span class="ig-unit">routed to humans</span><p>With a 3% validation failure rate and one repair that succeeds 80% of the time (§6.5).</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1279,21 +1344,20 @@ class TicketController {
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 LinkedIn: structured output errors at scale</h3>
-  <p><span class="tag fact">Verified</span> In "Musings on building a Generative AI product" (LinkedIn Engineering, 2024), the team behind LinkedIn's AI-assisted job and feed experiences described having the model emit tool-call parameters in YAML (chosen over JSON because it used fewer tokens) and finding that around 10% of responses were malformed or schema-invalid. Rather than re-prompting — costly in latency and GPU capacity — they wrote a defensive parser that patched common mistakes. <strong>Lesson:</strong> this was before provider-side schema enforcement was widespread; today, constrained decoding removes most such failures, but the underlying lesson stands — measure your output failure rate per route and design the recovery path deliberately. (<a href="https://www.linkedin.com/blog/engineering/generative-ai/musings-on-building-a-generative-ai-product">LinkedIn Engineering blog</a>)</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Structured errors</span><h3>9.1 LinkedIn: structured output errors at scale</h3>
+    <p><span class="tag fact">Verified</span> In "Musings on building a Generative AI product" (LinkedIn Engineering, 2024), the team behind LinkedIn's AI-assisted job and feed experiences described having the model emit tool-call parameters in YAML (chosen over JSON because it used fewer tokens) and finding that around 10% of responses were malformed or schema-invalid. Rather than re-prompting — costly in latency and GPU capacity — they wrote a defensive parser that patched common mistakes. <strong>Lesson:</strong> this was before provider-side schema enforcement was widespread; today, constrained decoding removes most such failures, but the underlying lesson stands — measure your output failure rate per route and design the recovery path deliberately. (<a href="https://www.linkedin.com/blog/engineering/generative-ai/musings-on-building-a-generative-ai-product">LinkedIn Engineering blog</a>)</p></div>
+  <div class="sb-step"><span class="sb-tag">Decompose</span><h3>9.2 Uber QueryGPT: decomposition beats one big prompt</h3>
+    <p><span class="tag fact">Verified</span> Uber's QueryGPT post (September 2024) describes evolving a natural-language-to-SQL tool from a single retrieval-plus-generation prompt into a pipeline of specialised steps: an intent agent that maps the question to a business-domain "workspace," a table agent that proposes relevant tables for the user to confirm, a column-pruning step that trims huge schemas to fit the context, and then SQL generation. <strong>Lesson:</strong> decomposition (§3.5) narrows each step's context, improves accuracy, controls token cost, and creates natural points for human confirmation. (<a href="https://www.uber.com/blog/query-gpt/">Uber Engineering blog</a>)</p></div>
+  <div class="sb-step"><span class="sb-tag">Enforced schemas</span><h3>9.3 Provider-enforced schemas</h3>
+    <p><span class="tag fact">Verified</span> When OpenAI introduced Structured Outputs in August 2024, its announcement reported that the new model with strict schema mode scored 100% on its internal evaluation of complex JSON-schema following, compared with under 40% for an earlier model relying on prompting alone. Anthropic later added structured outputs (JSON schema output formats and strict tool inputs) to Claude. <strong>Lesson:</strong> the difference between "usually valid" and "always valid" is a different engineering regime — with enforcement you delete defensive parsing and focus validation on semantics. (<a href="https://openai.com/index/introducing-structured-outputs-in-the-api/">OpenAI announcement</a>; <a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">Anthropic structured outputs docs</a>)</p></div>
+  <div class="sb-step"><span class="sb-tag">Caching economics</span><h3>9.4 Prompt caching economics</h3>
+    <p><span class="tag fact">Verified</span> Anthropic's August 2024 launch of prompt caching stated that caching could reduce costs by up to 90% and latency by up to 85% for long prompts, citing use cases such as conversational agents with long instructions, coding assistants holding a codebase summary, and large-document Q&amp;A. <strong>Lesson:</strong> the gains are real only when prefixes are stable and reused within the cache lifetime — which is an application design property you control (§3.7, §6.3). (<a href="https://www.anthropic.com/news/prompt-caching">Anthropic announcement</a>)</p></div>
+  <div class="sb-step"><span class="sb-tag">Tools in advisors</span><h3>9.5 Spring AI moves the tool loop into the advisor chain</h3>
+    <p><span class="tag fact">Verified</span> The Spring AI 2.0 release (June 2026) removed each chat model's private tool-execution loop and introduced a <code>ToolCallingAdvisor</code>, auto-registered by <code>ChatClient</code>, so tool calling runs as part of the same ordered advisor chain as logging, memory and retrieval; advisors can re-enter the downstream chain to loop. <strong>Lesson:</strong> the framework now treats "call the model, run tools, call again" as a composable interception pipeline — the same design you would choose for a servlet filter chain — which makes cross-cutting concerns such as approvals, auditing and limits pluggable. (<a href="https://spring.io/blog/2026/06/15/spring-ai-composable-tool-calling/">Spring blog</a>)</p></div>
+  </div>
 
-  <h3>9.2 Uber QueryGPT: decomposition beats one big prompt</h3>
-  <p><span class="tag fact">Verified</span> Uber's QueryGPT post (September 2024) describes evolving a natural-language-to-SQL tool from a single retrieval-plus-generation prompt into a pipeline of specialised steps: an intent agent that maps the question to a business-domain "workspace," a table agent that proposes relevant tables for the user to confirm, a column-pruning step that trims huge schemas to fit the context, and then SQL generation. <strong>Lesson:</strong> decomposition (§3.5) narrows each step's context, improves accuracy, controls token cost, and creates natural points for human confirmation. (<a href="https://www.uber.com/blog/query-gpt/">Uber Engineering blog</a>)</p>
-
-  <h3>9.3 Provider-enforced schemas</h3>
-  <p><span class="tag fact">Verified</span> When OpenAI introduced Structured Outputs in August 2024, its announcement reported that the new model with strict schema mode scored 100% on its internal evaluation of complex JSON-schema following, compared with under 40% for an earlier model relying on prompting alone. Anthropic later added structured outputs (JSON schema output formats and strict tool inputs) to Claude. <strong>Lesson:</strong> the difference between "usually valid" and "always valid" is a different engineering regime — with enforcement you delete defensive parsing and focus validation on semantics. (<a href="https://openai.com/index/introducing-structured-outputs-in-the-api/">OpenAI announcement</a>; <a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">Anthropic structured outputs docs</a>)</p>
-
-  <h3>9.4 Prompt caching economics</h3>
-  <p><span class="tag fact">Verified</span> Anthropic's August 2024 launch of prompt caching stated that caching could reduce costs by up to 90% and latency by up to 85% for long prompts, citing use cases such as conversational agents with long instructions, coding assistants holding a codebase summary, and large-document Q&amp;A. <strong>Lesson:</strong> the gains are real only when prefixes are stable and reused within the cache lifetime — which is an application design property you control (§3.7, §6.3). (<a href="https://www.anthropic.com/news/prompt-caching">Anthropic announcement</a>)</p>
-
-  <h3>9.5 Spring AI moves the tool loop into the advisor chain</h3>
-  <p><span class="tag fact">Verified</span> The Spring AI 2.0 release (June 2026) removed each chat model's private tool-execution loop and introduced a <code>ToolCallingAdvisor</code>, auto-registered by <code>ChatClient</code>, so tool calling runs as part of the same ordered advisor chain as logging, memory and retrieval; advisors can re-enter the downstream chain to loop. <strong>Lesson:</strong> the framework now treats "call the model, run tools, call again" as a composable interception pipeline — the same design you would choose for a servlet filter chain — which makes cross-cutting concerns such as approvals, auditing and limits pluggable. (<a href="https://spring.io/blog/2026/06/15/spring-ai-composable-tool-calling/">Spring blog</a>)</p>
-</section>
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages, Limitations and Operational Cost</h2>

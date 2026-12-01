@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> Basic Go syntax (structs, methods, slices, maps, closures); solid Java concurrency (thread pools, <code>CompletableFuture</code>, locks, <code>volatile</code>, happens-before) and some exposure to Java 21 virtual threads.</li>
     <li><strong>You will be able to:</strong> explain the G/M/P scheduler, preemption and the netpoller precisely; reason about channel and <code>select</code> semantics from the <code>hchan</code> data structure; build cancellable pipelines, worker pools, bounded fan-outs, rate limiters and pub/sub; choose correctly between channels, mutexes and atomics; apply the Go memory model; propagate deadlines across HTTP and gRPC with <code>context</code>; and detect, diagnose and prevent goroutine leaks and data races in production.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph CODE["Your code"]
+    GO["go f() ❶"]
+    CTX["Context tree ❻"]
+  end
+  subgraph SCHED["Runtime scheduler"]
+    GQ["Global run queue"]
+    P["P with local run queue ❷"]
+    M["M: an OS thread"]
+    CPU["CPU core"]
+  end
+  subgraph PARK["Where a goroutine waits"]
+    CH["Channel wait queue ❸"]
+    NP["Netpoller ❹"]
+    SYS["Blocking system call ❺"]
+  end
+  GO -->|"newproc, runnext slot"| P
+  GQ -->|"fairness, overflow"| P
+  P -->|"held by"| M
+  M --> CPU
+  M -->|"gopark"| CH
+  M -->|"IO wait"| NP
+  CH -->|"made runnable"| P
+  NP -->|"descriptor ready"| P
+  M -->|"entersyscall"| SYS
+  SYS -.->|"sysmon hands P to another M"| P
+  CTX -.->|"Done channel closed"| CH
+  class GO,CTX client
+  class GQ,P,M service
+  class CPU infra
+  class CH,NP data
+  class SYS risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Spawn.</b> The <code>go</code> statement compiles to <code>runtime.newproc</code>, which takes a G (or allocates one with a fresh 2&nbsp;KiB stack) and puts it in the P's <code>runnext</code> slot (§4.1).</li>
+    <li><b>Ps bound parallelism.</b> There are exactly <code>GOMAXPROCS</code> Ps, each with a local run queue; an M executes Go code only while it holds a P, and <code>findRunnable</code> falls back to the global queue, the netpoller and work stealing (§3.3, §4.2).</li>
+    <li><b>Park on a channel.</b> Runtime-managed blocking saves the goroutine's state on the channel's wait queue as a sudog, and the M immediately picks another G: no thread is consumed (§3.6, §4.7).</li>
+    <li><b>Network I/O without threads.</b> Sockets are non-blocking and registered with the netpoller; when the kernel reports readiness the goroutine is made runnable again (§3.6, §4.5).</li>
+    <li><b>System calls hand off the P.</b> The M really blocks in the kernel, so sysmon retakes its P and hands it to another M so other goroutines keep running (§4.3).</li>
+    <li><b>Cancel a tree.</b> Cancelling a context closes its <code>done</code> channel, broadcasting to every goroutine selecting on it, and cancels its children (§4.12).</li>
+  </ol>
+  <figcaption>The big picture: how the Go runtime multiplexes goroutines onto OS threads through Ps, where a goroutine parks when it blocks, and how it becomes runnable again.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -125,11 +175,11 @@ timeline
 
   <h3>3.3 G, M and P: the scheduler's three entities</h3>
   <p>The runtime scheduler multiplexes goroutines onto OS threads using three kinds of object, named by single letters in the runtime source:</p>
-  <ul>
-    <li><strong>G</strong> (goroutine): a stack, a saved program counter and stack pointer, a status, and bookkeeping. Created by <code>go</code>, destroyed (and recycled into a free list) when its function returns.</li>
-    <li><strong>M</strong> (machine): an OS thread. An M executes Go code only while it holds a P. The runtime creates Ms as needed, for example when an M blocks in a system call, and caps them at 10,000 by default (<code>debug.SetMaxThreads</code>).</li>
-    <li><strong>P</strong> (processor): a scheduling context and the right to run Go code. There are exactly <code>GOMAXPROCS</code> Ps. Each P owns a local run queue of runnable Gs, a cache of memory spans for allocation (<code>mcache</code>), a timer heap, and other per-CPU state.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">The task</span><h4>G</h4><p>(goroutine): a stack, a saved program counter and stack pointer, a status, and bookkeeping. Created by <code>go</code>, destroyed (and recycled into a free list) when its function returns.</p></div>
+    <div class="sb-step"><span class="sb-tag">The thread</span><h4>M</h4><p>(machine): an OS thread. An M executes Go code only while it holds a P. The runtime creates Ms as needed, for example when an M blocks in a system call, and caps them at 10,000 by default (<code>debug.SetMaxThreads</code>).</p></div>
+    <div class="sb-step"><span class="sb-tag">The right to run</span><h4>P</h4><p>(processor): a scheduling context and the right to run Go code. There are exactly <code>GOMAXPROCS</code> Ps. Each P owns a local run queue of runnable Gs, a cache of memory spans for allocation (<code>mcache</code>), a timer heap, and other per-CPU state.</p></div>
+  </div>
   <p>The P is the clever part. Before Go 1.1, run queues and allocator caches belonged to Ms, so a thread blocked in a syscall held resources it could not use. Separating "a thread" from "the right to run Go code" means a blocked M can hand its P to another M, and the number of Ps, not the number of threads, bounds parallelism. Java's virtual-thread scheduler has an analogous split: carrier threads (Ms) in a <code>ForkJoinPool</code> whose parallelism (the Ps) defaults to the CPU count, with work-stealing deques per carrier.</p>
 
   <h3>3.4 GOMAXPROCS and containers</h3>
@@ -140,11 +190,11 @@ timeline
 
   <h3>3.6 Three ways to block</h3>
   <p>What happens to the thread when a goroutine blocks depends on <em>why</em> it blocks, and the distinction drives capacity planning:</p>
-  <ol>
-    <li><strong>Runtime-managed blocking</strong>: channel operations, <code>sync.Mutex</code>, <code>WaitGroup.Wait</code>, <code>time.Sleep</code>, <code>select</code>. The goroutine is <em>parked</em>: its state is saved, it is put on the wait queue of the channel or semaphore, and the M immediately picks another G. No thread is consumed. Cost: about the price of a function call plus some bookkeeping.</li>
-    <li><strong>Network I/O</strong>: sockets are put in non-blocking mode and registered with the <strong>netpoller</strong> (epoll on Linux, kqueue on BSD/macOS, IOCP on Windows). A read that would block parks the goroutine; when the kernel reports readiness the goroutine is made runnable again. Again no thread is consumed, which is why one Go process can hold a million idle connections.</li>
-    <li><strong>System calls and cgo</strong> that the runtime cannot make non-blocking: regular file I/O on Linux, DNS via the C resolver, calls into C libraries. The M really blocks in the kernel. The runtime detaches the P from the blocked M (immediately for known-blocking calls, or after about 20&nbsp;µs via the <code>sysmon</code> thread) and gives it to another M so that other goroutines keep running. Many goroutines doing blocking file I/O therefore create many threads.</li>
-  </ol>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Parked, no thread</span><h4>Runtime-managed blocking</h4><p>Channel operations, <code>sync.Mutex</code>, <code>WaitGroup.Wait</code>, <code>time.Sleep</code>, <code>select</code>. The goroutine is <em>parked</em>: its state is saved, it is put on the wait queue of the channel or semaphore, and the M immediately picks another G. No thread is consumed. Cost: about the price of a function call plus some bookkeeping.</p></div>
+    <div class="sb-step"><span class="sb-tag">Parked on the netpoller</span><h4>Network I/O</h4><p>Sockets are put in non-blocking mode and registered with the <strong>netpoller</strong> (epoll on Linux, kqueue on BSD/macOS, IOCP on Windows). A read that would block parks the goroutine; when the kernel reports readiness the goroutine is made runnable again. Again no thread is consumed, which is why one Go process can hold a million idle connections.</p></div>
+    <div class="sb-step"><span class="sb-tag">Thread really blocks</span><h4>System calls and cgo</h4><p>System calls and cgo that the runtime cannot make non-blocking: regular file I/O on Linux, DNS via the C resolver, calls into C libraries. The M really blocks in the kernel. The runtime detaches the P from the blocked M (immediately for known-blocking calls, or after about 20&nbsp;µs via the <code>sysmon</code> thread) and gives it to another M so that other goroutines keep running. Many goroutines doing blocking file I/O therefore create many threads.</p></div>
+  </div>
   <p>Java virtual threads have the same three categories with different edges: <code>j.u.c</code> locks and NIO-backed sockets unmount the virtual thread; file I/O and native calls <em>pin</em> the carrier and the JDK compensates by temporarily growing the carrier pool; and, until JDK 24 (JEP 491), blocking inside a <code>synchronized</code> block pinned the carrier too. Go has no equivalent of pinning-by-monitor: a goroutine holding a <code>sync.Mutex</code> can park anywhere.</p>
 
   <h3>3.7 Channels</h3>
@@ -386,6 +436,19 @@ type hchan struct {
   <h3>4.10 sync.Mutex internals: normal and starvation mode</h3>
   <p>A <code>sync.Mutex</code> is two 32-bit words: a <code>state</code> (locked bit, woken bit, starving bit, waiter count) and a semaphore. <code>Lock</code> first tries a single CAS from 0 to locked, which is all an uncontended lock costs (around 10–20&nbsp;ns). Under contention, a goroutine may <em>spin</em> briefly (only on multicore, only a few iterations, only if other Ps are running) hoping the holder releases soon, then parks on the semaphore.</p>
   <p>In <strong>normal mode</strong>, a woken waiter competes with newly arriving goroutines, which usually win because they are already running on a CPU. That maximises throughput but can starve a waiter. If a waiter fails to acquire the lock for more than 1&nbsp;ms, the mutex switches to <strong>starvation mode</strong>: ownership is handed directly from the unlocking goroutine to the waiter at the front of the queue, and newcomers queue at the tail without spinning. It reverts to normal mode when the queue empties or a waiter got the lock in under 1&nbsp;ms. Java's <code>ReentrantLock</code> exposes this choice as the <code>fair</code> constructor flag; Go chooses adaptively.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Default, maximises throughput</span><h4>Normal mode</h4><ul>
+      <li>A woken waiter competes with newly arriving goroutines</li>
+      <li>Newcomers usually win because they are already running on a CPU</li>
+      <li>Can starve a waiter</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">After a waiter misses for more than 1&nbsp;ms</span><h4>Starvation mode</h4><ul>
+      <li>Ownership is handed directly from the unlocking goroutine to the waiter at the front of the queue</li>
+      <li>Newcomers queue at the tail without spinning</li>
+      <li>Reverts to normal mode when the queue empties or a waiter got the lock in under 1&nbsp;ms</li>
+    </ul></div>
+  </div>
   <p><code>sync.RWMutex</code> is writer-preferring: once a writer calls <code>Lock</code>, new <code>RLock</code> calls block until the writer has finished. This prevents writer starvation, but it means a goroutine that calls <code>RLock</code> twice (recursively) can deadlock if a writer arrives between the two calls. <code>sync.WaitGroup</code> is a 64-bit atomic counter plus a waiter count and a semaphore.</p>
 
   <h3>4.11 Timers</h3>
@@ -611,6 +674,12 @@ xychart-beta
   y-axis "Time per operation (ns)" 0 --&gt; 500
   bar [9.459, 20.57, 87.66, 105.2, 268.0, 452.6]
 </pre>
+  <ul class="chart-notes">
+    <li><b>9.459 ns</b> an atomic add, the cheapest primitive measured.</li>
+    <li><b>20.57 ns</b> an uncontended mutex, against 87.66 ns once it is contended.</li>
+    <li><b>268.0 ns</b> an unbuffered channel handoff, against 105.2 ns for a buffered channel operation.</li>
+    <li><b>452.6 ns</b> spawning plus joining a goroutine, the most expensive bar.</li>
+  </ul>
   <figcaption>Figure 5.1.9 — The benchmark output above, sorted from cheapest to most expensive. <span class="tag illus">Illustrative</span> Measured on one VM; absolute values are machine-specific.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the bars climb roughly an order of magnitude from an atomic add to an unbuffered channel handoff, and the spawn-plus-join bar shows why a goroutine per nanosecond-sized item is wasteful while a goroutine per microsecond-sized item is not.</p>
@@ -625,6 +694,13 @@ xychart-beta
   <p>If each of \( n \) parallel downstream calls independently exceeds its p99 latency with probability \( p = 0.01 \), the probability that a request waiting for <em>all</em> of them sees at least one slow call is</p>
   \[ P(\text{slow}) = 1 - (1 - p)^n \]
   <p>For \( n = 10 \) that is about 9.6%; for \( n = 100 \), about 63%. Your fan-out's p50 is its components' p99. This is the arithmetic behind three patterns in this chapter: strict per-call deadlines via <code>context</code>, cancelling siblings on first error via <code>errgroup</code>, and hedged requests ("first response wins", §7.12), whose leak-free implementation is a buffered channel of size <code>n</code>.</p>
+  <div class="infographic">
+    <p class="ig-title">The arithmetic of goroutines, at a glance</p>
+    <div class="ig-item"><b>2&nbsp;KiB</b><span class="ig-unit">initial goroutine stack</span><p>100,000 parked goroutines added exactly 2,048 bytes each of stack (195&nbsp;MiB total) in §7.1 (§6.1).</p></div>
+    <div class="ig-item"><b>80</b><span class="ig-unit">calls in flight</span><p>2,000 downstream calls per second with a mean latency of 40&nbsp;ms: the minimum limiter size by Little's Law (§6.3).</p></div>
+    <div class="ig-item"><b>~63%</b><span class="ig-unit">fan-out of n = 100</span><p>Chance that a request waiting for all calls sees at least one slower than its p99, against about 9.6% for \( n = 10 \) (§6.4).</p></div>
+    <div class="ig-item"><b>≈ 4.7</b><span class="ig-unit">Amdahl bound, f = 0.9, P = 8</span><p>With 1,000 goroutines instead of 8 the bound does not change, because only 8 can run (§6.6).</p></div>
+  </div>
 
   <h3>6.5 Token bucket arithmetic</h3>
   <p>A token bucket with rate \( r \) tokens per second and burst \( b \) admits a burst of \( b \) instantly, then one event every \( 1/r \) seconds. The time to admit \( N \) back-to-back events starting from a full bucket is</p>

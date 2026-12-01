@@ -19,6 +19,68 @@
     <li><strong>Prerequisites:</strong> <a href="p2-01-system-design-foundations.html">Chapter 1</a>; production experience with JPA/Hibernate, Spring Data repositories, <code>@Transactional</code>, Flyway or Liquibase, and PostgreSQL or MySQL.</li>
     <li><strong>You will be able to:</strong> choose a data store from access patterns and NFRs; predict which anomalies each isolation level allows on PostgreSQL and MySQL; explain MVCC, vacuum and the InnoDB clustered index; compare B+tree and LSM-tree engines quantitatively; design composite, partial, covering, expression, GIN, GiST and BRIN indexes; read <code>EXPLAIN (ANALYZE, BUFFERS)</code> output; eliminate N+1 queries; size HikariCP pools; and implement keyset pagination in Spring Data, Python and Go.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph APP["Spring application"]
+    direction TB
+    R["Repository call via Hibernate"]
+    HP["HikariCP pool ❶"]
+  end
+  subgraph QP["Query pipeline"]
+    direction TB
+    PA["Parse, analyse, rewrite"]
+    PL["Planner: cost from statistics ❷"]
+    EX["Executor: pull rows"]
+  end
+  subgraph AC["Access and visibility"]
+    direction TB
+    IX["B+tree index scan ❸"]
+    SQ["Sequential scan"]
+    MV["MVCC visibility check ❹"]
+  end
+  subgraph ST["Durability and storage"]
+    direction TB
+    WAL["Write-ahead log, checkpoints ❺"]
+    PG[("Pages: update in place")]
+    LSM[("LSM: memtable, SSTables ❻")]
+  end
+  R --> HP
+  HP --> PA
+  PA --> PL
+  PL --> EX
+  EX -->|"selective predicate"| IX
+  EX -->|"large fraction"| SQ
+  IX --> MV
+  SQ --> MV
+  MV --> PG
+  EX -->|"writes"| WAL
+  WAL --> PG
+  WAL -.->|"alternative engine"| LSM
+  class R client
+  class HP infra
+  class PA,PL,EX service
+  class IX,SQ,MV service
+  class WAL infra
+  class PG,LSM data
+  class PL decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Borrow a connection.</b> A connection pool keeps expensive connections open and lends them to threads; bigger is usually worse, because the database can only execute so much at once (§3.10, §6.7).</li>
+    <li><b>Plan from statistics.</b> The planner generates access paths and join orders and estimates their cost from <code>ANALYZE</code> statistics and cost parameters (§4.5).</li>
+    <li><b>Index or scan.</b> Indexes win for selective predicates; for predicates matching a large fraction of the table, a sequential scan is correct, not a planner bug (§6.4).</li>
+    <li><b>See the right row version.</b> Every PostgreSQL tuple carries <code>xmin</code> and <code>xmax</code>, and an <code>UPDATE</code> never modifies a tuple in place (§3.4, §4.1).</li>
+    <li><b>Durable once logged.</b> A change is durable once its log record is flushed; data pages can be written lazily later, and checkpoints bound recovery (§4.3).</li>
+    <li><b>Two storage designs.</b> B+trees update pages in place; LSM-trees write to a memtable and immutable SSTables merged by compaction (§3.7, §4.4).</li>
+  </ol>
+  <figcaption>The big picture: a query's journey from a Spring repository call, through the connection pool and the planner, to an index or sequential scan, MVCC visibility, and the log-first storage engine underneath.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -76,16 +138,18 @@ timeline
   <figcaption>Figure 4.1 — Database milestones from the subsections below, 1970 to 2026.</figcaption>
   </figure>
   <p><strong>Reading the timeline:</strong> the B-tree, the cost-based optimizer and write-ahead recovery are all more than thirty years old and still define how relational engines work. The NoSQL wave of 2006–2012 brought partitioned, log-structured stores; the decade since has been PostgreSQL absorbing many of those use cases and vector search becoming a database feature.</p>
-  <h3>2.1 The relational model (1970–1990s)</h3>
-  <p>Edgar F. Codd's 1970 paper <em>A Relational Model of Data for Large Shared Data Banks</em> separated logical data from physical storage. IBM's System R (mid-1970s) produced SQL and the first cost-based optimizer (Selinger et al., 1979), whose dynamic-programming join ordering remains the template for planners today. Oracle shipped commercially in 1979. Rudolf Bayer and Edward McCreight published the B-tree in 1970–1972; its B+tree variant became the universal on-disk index. Jim Gray's work on transactions and the ACID acronym (named by Härder and Reuter in 1983), and the ARIES recovery algorithm (Mohan et al., 1992) defined how databases survive crashes using write-ahead logging.</p>
-  <h3>2.2 Open-source relational databases (1990s–2000s)</h3>
-  <p>Michael Stonebraker's POSTGRES project at Berkeley (from 1986) became PostgreSQL in 1996; MySQL appeared in 1995 and gained the transactional InnoDB engine (made the default in MySQL 5.5, 2010). Multi-version concurrency control, described academically in the late 1970s and early 1980s, became the dominant concurrency approach in both.</p>
-  <h3>2.3 The NoSQL wave (2006–2015)</h3>
-  <p>Google's Bigtable paper (2006) and Amazon's Dynamo paper (2007) showed how to build massively scalable stores by relaxing relational features. Their descendants include HBase, Cassandra (open-sourced by Facebook in 2008) and DynamoDB (2012). MongoDB (2009) popularised the document model; Redis (2009) the data-structure server; Neo4j the graph model. The log-structured merge-tree (O'Neil et al., 1996) became the storage engine of choice for write-heavy stores via LevelDB (2011) and RocksDB (Facebook, 2012). The "NoSQL" label itself spread in 2009.</p>
-  <h3>2.4 NewSQL and the relational comeback (2012–present)</h3>
-  <p>Google Spanner (2012) demonstrated globally distributed, externally consistent SQL transactions; CockroachDB, YugabyteDB and TiDB followed. Meanwhile PostgreSQL absorbed many NoSQL use cases: <code>jsonb</code> with GIN indexes (9.4, 2014), declarative partitioning (10, 2017), logical replication, and an extension ecosystem (PostGIS, TimescaleDB, Citus, pgvector). PostgreSQL 18 (September 2025) added an asynchronous I/O subsystem, B-tree skip scan for multicolumn indexes, and a built-in <code>uuidv7()</code> function; PostgreSQL 19 was released in November 2026 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
-  <h3>2.5 Vector search (2017–present)</h3>
-  <p>Approximate nearest-neighbour (ANN) indexes such as HNSW (Malkov and Yashunin, first published 2016) and libraries such as Faiss (Meta, 2017) made similarity search over embeddings practical. With retrieval-augmented generation, vector search became a mainstream database feature: dedicated systems (Milvus, Qdrant, Weaviate, Pinecone) and extensions/features in general-purpose stores (pgvector for PostgreSQL, OpenSearch/Elasticsearch k-NN, Redis 8 vector sets, MongoDB Atlas Vector Search).</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Codd and System R</span><h3>2.1 The relational model (1970–1990s)</h3>
+      <p>Edgar F. Codd's 1970 paper <em>A Relational Model of Data for Large Shared Data Banks</em> separated logical data from physical storage. IBM's System R (mid-1970s) produced SQL and the first cost-based optimizer (Selinger et al., 1979), whose dynamic-programming join ordering remains the template for planners today. Oracle shipped commercially in 1979. Rudolf Bayer and Edward McCreight published the B-tree in 1970–1972; its B+tree variant became the universal on-disk index. Jim Gray's work on transactions and the ACID acronym (named by Härder and Reuter in 1983), and the ARIES recovery algorithm (Mohan et al., 1992) defined how databases survive crashes using write-ahead logging.</p></div>
+    <div class="sb-step"><span class="sb-tag">Open source</span><h3>2.2 Open-source relational databases (1990s–2000s)</h3>
+      <p>Michael Stonebraker's POSTGRES project at Berkeley (from 1986) became PostgreSQL in 1996; MySQL appeared in 1995 and gained the transactional InnoDB engine (made the default in MySQL 5.5, 2010). Multi-version concurrency control, described academically in the late 1970s and early 1980s, became the dominant concurrency approach in both.</p></div>
+    <div class="sb-step"><span class="sb-tag">Relax for scale</span><h3>2.3 The NoSQL wave (2006–2015)</h3>
+      <p>Google's Bigtable paper (2006) and Amazon's Dynamo paper (2007) showed how to build massively scalable stores by relaxing relational features. Their descendants include HBase, Cassandra (open-sourced by Facebook in 2008) and DynamoDB (2012). MongoDB (2009) popularised the document model; Redis (2009) the data-structure server; Neo4j the graph model. The log-structured merge-tree (O'Neil et al., 1996) became the storage engine of choice for write-heavy stores via LevelDB (2011) and RocksDB (Facebook, 2012). The "NoSQL" label itself spread in 2009.</p></div>
+    <div class="sb-step"><span class="sb-tag">SQL comes back</span><h3>2.4 NewSQL and the relational comeback (2012–present)</h3>
+      <p>Google Spanner (2012) demonstrated globally distributed, externally consistent SQL transactions; CockroachDB, YugabyteDB and TiDB followed. Meanwhile PostgreSQL absorbed many NoSQL use cases: <code>jsonb</code> with GIN indexes (9.4, 2014), declarative partitioning (10, 2017), logical replication, and an extension ecosystem (PostGIS, TimescaleDB, Citus, pgvector). PostgreSQL 18 (September 2025) added an asynchronous I/O subsystem, B-tree skip scan for multicolumn indexes, and a built-in <code>uuidv7()</code> function; PostgreSQL 19 was released in November 2026 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Embeddings</span><h3>2.5 Vector search (2017–present)</h3>
+      <p>Approximate nearest-neighbour (ANN) indexes such as HNSW (Malkov and Yashunin, first published 2016) and libraries such as Faiss (Meta, 2017) made similarity search over embeddings practical. With retrieval-augmented generation, vector search became a mainstream database feature: dedicated systems (Milvus, Qdrant, Weaviate, Pinecone) and extensions/features in general-purpose stores (pgvector for PostgreSQL, OpenSearch/Elasticsearch k-NN, Redis 8 vector sets, MongoDB Atlas Vector Search).</p></div>
+  </div>
 </section>
 
 <section id="fundamentals">
@@ -167,8 +231,13 @@ timeline
 
   <h3>3.7 Storage engines: B+trees and LSM-trees</h3>
   <p>Under any data model, a storage engine organises bytes on disk. Two designs dominate.</p>
-  <p><strong>B+tree (update-in-place).</strong> Data lives in fixed-size pages (8 KB in PostgreSQL, 16 KB default in InnoDB) organised as a balanced tree. Internal pages hold keys and child pointers; leaf pages hold keys and either the row data (InnoDB clustered index) or pointers to it (PostgreSQL heap TIDs), and leaves are linked for range scans. Lookups descend from root to leaf in \(O(\log_F N)\) page reads, where fanout \(F\) is in the hundreds, so even billions of rows need only 3–5 levels, of which the upper levels are almost always cached. Writes modify pages in place (after logging to the WAL); a full page splits. Reads are fast and predictable; writes cost random I/O and write amplification (a 100-byte change rewrites an 8 KB page, plus WAL, plus full-page images after checkpoints in PostgreSQL). Used by PostgreSQL, InnoDB, SQL Server, Oracle, SQLite.</p>
-  <p><strong>LSM-tree (log-structured merge).</strong> Writes go to an in-memory sorted structure (the <strong>memtable</strong>) and a sequential WAL for durability. When the memtable fills, it is flushed to disk as an immutable sorted file (an <strong>SSTable</strong>). Over time many SSTables accumulate; background <strong>compaction</strong> merges them, discarding overwritten and deleted (tombstoned) entries. Reads check the memtable, then SSTables from newest to oldest; <strong>Bloom filters</strong> per SSTable skip files that definitely do not contain the key, and sparse indexes/fence pointers locate the block within a file. Writes are sequential and fast; reads may touch several files; compaction consumes I/O and CPU in the background. Used by RocksDB (and through it MyRocks, CockroachDB's earlier storage, TiKV, Kafka Streams state stores), Cassandra, ScyllaDB, HBase, LevelDB, and Pebble (CockroachDB).</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">PostgreSQL, InnoDB, SQL Server, Oracle, SQLite</span><h4>B+tree: update in place</h4>
+      <p><strong>B+tree (update-in-place).</strong> Data lives in fixed-size pages (8 KB in PostgreSQL, 16 KB default in InnoDB) organised as a balanced tree. Internal pages hold keys and child pointers; leaf pages hold keys and either the row data (InnoDB clustered index) or pointers to it (PostgreSQL heap TIDs), and leaves are linked for range scans. Lookups descend from root to leaf in \(O(\log_F N)\) page reads, where fanout \(F\) is in the hundreds, so even billions of rows need only 3–5 levels, of which the upper levels are almost always cached. Writes modify pages in place (after logging to the WAL); a full page splits. Reads are fast and predictable; writes cost random I/O and write amplification (a 100-byte change rewrites an 8 KB page, plus WAL, plus full-page images after checkpoints in PostgreSQL). Used by PostgreSQL, InnoDB, SQL Server, Oracle, SQLite.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">RocksDB, Cassandra, ScyllaDB, HBase, LevelDB, Pebble</span><h4>LSM-tree: log-structured merge</h4>
+      <p><strong>LSM-tree (log-structured merge).</strong> Writes go to an in-memory sorted structure (the <strong>memtable</strong>) and a sequential WAL for durability. When the memtable fills, it is flushed to disk as an immutable sorted file (an <strong>SSTable</strong>). Over time many SSTables accumulate; background <strong>compaction</strong> merges them, discarding overwritten and deleted (tombstoned) entries. Reads check the memtable, then SSTables from newest to oldest; <strong>Bloom filters</strong> per SSTable skip files that definitely do not contain the key, and sparse indexes/fence pointers locate the block within a file. Writes are sequential and fast; reads may touch several files; compaction consumes I/O and CPU in the background. Used by RocksDB (and through it MyRocks, CockroachDB's earlier storage, TiKV, Kafka Streams state stores), Cassandra, ScyllaDB, HBase, LevelDB, and Pebble (CockroachDB).</p></div>
+  </div>
   <p>The comparison is usually framed through three <strong>amplification factors</strong>: <em>write amplification</em> (bytes written to storage per byte written by the application), <em>read amplification</em> (I/Os or bytes read per query), and <em>space amplification</em> (bytes on disk per byte of live data). No structure minimises all three (the "RUM conjecture"); compaction strategy chooses the point on the trade-off:</p>
   <ul>
     <li><strong>Size-tiered compaction</strong> (Cassandra STCS default for many years): merge SSTables of similar size into bigger ones. Low write amplification, higher space amplification (temporarily up to 2x during large merges) and read amplification.</li>
@@ -440,6 +509,13 @@ flowchart TD
 
 <section id="math">
   <h2>6. The Math</h2>
+  <div class="infographic">
+    <p class="ig-title">Four results this section derives</p>
+    <div class="ig-item"><b>4 levels</b><span class="ig-unit">B+tree, §6.1</span><p>With a practical fanout of about 300, four levels index eight billion keys, so a point lookup costs about one or two physical reads.</p></div>
+    <div class="ig-item"><b>~40x vs ~4x</b><span class="ig-unit">write amplification, §6.2</span><p>Leveled compaction (up to ~40x) versus tiered (~4x) for 1 TB of data, \(T = 10\), with about 4 levels.</p></div>
+    <div class="ig-item"><b>9.6 bits</b><span class="ig-unit">per key, §6.3</span><p>A Bloom filter for 1% false positives, with 7 hash functions; 0.1% needs about 14.4 bits per key.</p></div>
+    <div class="ig-item"><b>5,000x</b><span class="ig-unit">offset vs keyset, §6.6</span><p>Rows processed to fetch all pages of \(10^6\) rows in pages of 100: \(5\times10^9\) by offset versus \(10^6\) by keyset.</p></div>
+  </div>
 
   <h3>6.1 B+tree height and lookup cost</h3>
   <p>With page size \(P\), key-plus-pointer size \(s\), fanout \(F \approx P/s\) and \(N\) keys, height is about \(\lceil \log_F N \rceil\). For 8 KB pages and 16-byte entries (8-byte key + overhead), \(F \approx 500\) (in practice less after headers and fill factor, say 300). Then \(300^3 = 2.7\times10^7\) and \(300^4 = 8.1\times10^9\): <strong>four levels</strong> index eight billion keys. The root and second level (1 + 300 pages ≈ 2.4 MB) are always cached; the third level (90,000 pages ≈ 700 MB) usually is; so a point lookup costs about one or two physical reads in the worst case.</p>
@@ -855,14 +931,14 @@ func main() {
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Uber: storage-engine internals decide a migration</h3>
-  <p><span class="tag fact">Verified</span> Uber's 2016 post <a href="https://www.uber.com/blog/postgres-to-mysql-migration/"><em>Why Uber Engineering Switched from Postgres to MySQL</em></a> attributes the move to properties of PostgreSQL's on-disk design as of the 9.2 series: because every index points directly at physical tuple locations and updates create new tuple versions, an update to a heavily indexed table rewrites entries in all indexes (write amplification); the physical WAL carried those amplified changes to replicas (replication bandwidth); replica MVCC interactions caused query cancellations; and major-version upgrades were difficult. It contrasts InnoDB's clustered primary key with secondary indexes referencing the primary key. The post itself notes it reflects an older PostgreSQL version, and many of the issues have since been mitigated (HOT updates existed already and are tunable with fillfactor; logical replication arrived in PostgreSQL 10; upgrade tooling improved). The durable lesson is the one this chapter's §4 teaches: the storage engine's representation of rows and indexes determines write amplification and replication cost, and those must be matched to the workload's update pattern.</p>
-
-  <h3>9.2 Discord: matching the store to the access pattern</h3>
-  <p><span class="tag fact">Verified</span> Discord has published two posts on message storage. The 2017 post <a href="https://discord.com/blog/how-discord-stores-billions-of-messages"><em>How Discord Stores Billions of Messages</em></a> explains moving messages from MongoDB to Cassandra, modelling messages as partitions keyed by channel and a time bucket, clustered by a Snowflake-style message ID so that reading the latest messages in a channel is a single-partition, sorted read. The 2023 post <a href="https://discord.com/blog/how-discord-stores-trillions-of-messages"><em>How Discord Stores Trillions of Messages</em></a> describes problems at larger scale (hot partitions from very busy channels, unpredictable latency, and costly maintenance such as compaction and garbage-collection pauses on a cluster of well over a hundred Cassandra nodes) and the migration to ScyllaDB fronted by Rust "data services" that coalesce concurrent requests for the same data, with a substantially smaller cluster and improved tail latency. Lessons: wide-column stores excel when the partition key matches the dominant read; partition sizing must anticipate skew; and the operational characteristics of the engine (GC, compaction) matter as much as its data model.</p>
-
-  <h3>9.3 Meta: LSM-trees for space efficiency (MyRocks)</h3>
-  <p><span class="tag fact">Verified</span> The PVLDB 2020 paper <em>MyRocks: LSM-Tree Database Storage Engine Serving Facebook's Social Graph</em> (Matsunobu, Dong and Lee) describes replacing InnoDB with a RocksDB-based storage engine for MySQL in Facebook's user database tier, motivated primarily by space and write efficiency on flash storage: LSM compression and the absence of B+tree page fragmentation substantially reduced the storage footprint, and lower write amplification extended flash endurance, while keeping MySQL's SQL layer and replication. It is the clearest published example of the amplification trade-offs in §3.7 and §6.2 driving a production engine choice at large scale.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Engine internals</span><h3>9.1 Uber: storage-engine internals decide a migration</h3>
+      <p><span class="tag fact">Verified</span> Uber's 2016 post <a href="https://www.uber.com/blog/postgres-to-mysql-migration/"><em>Why Uber Engineering Switched from Postgres to MySQL</em></a> attributes the move to properties of PostgreSQL's on-disk design as of the 9.2 series: because every index points directly at physical tuple locations and updates create new tuple versions, an update to a heavily indexed table rewrites entries in all indexes (write amplification); the physical WAL carried those amplified changes to replicas (replication bandwidth); replica MVCC interactions caused query cancellations; and major-version upgrades were difficult. It contrasts InnoDB's clustered primary key with secondary indexes referencing the primary key. The post itself notes it reflects an older PostgreSQL version, and many of the issues have since been mitigated (HOT updates existed already and are tunable with fillfactor; logical replication arrived in PostgreSQL 10; upgrade tooling improved). The durable lesson is the one this chapter's §4 teaches: the storage engine's representation of rows and indexes determines write amplification and replication cost, and those must be matched to the workload's update pattern.</p></div>
+    <div class="sb-step"><span class="sb-tag">Access pattern</span><h3>9.2 Discord: matching the store to the access pattern</h3>
+      <p><span class="tag fact">Verified</span> Discord has published two posts on message storage. The 2017 post <a href="https://discord.com/blog/how-discord-stores-billions-of-messages"><em>How Discord Stores Billions of Messages</em></a> explains moving messages from MongoDB to Cassandra, modelling messages as partitions keyed by channel and a time bucket, clustered by a Snowflake-style message ID so that reading the latest messages in a channel is a single-partition, sorted read. The 2023 post <a href="https://discord.com/blog/how-discord-stores-trillions-of-messages"><em>How Discord Stores Trillions of Messages</em></a> describes problems at larger scale (hot partitions from very busy channels, unpredictable latency, and costly maintenance such as compaction and garbage-collection pauses on a cluster of well over a hundred Cassandra nodes) and the migration to ScyllaDB fronted by Rust "data services" that coalesce concurrent requests for the same data, with a substantially smaller cluster and improved tail latency. Lessons: wide-column stores excel when the partition key matches the dominant read; partition sizing must anticipate skew; and the operational characteristics of the engine (GC, compaction) matter as much as its data model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Space efficiency</span><h3>9.3 Meta: LSM-trees for space efficiency (MyRocks)</h3>
+      <p><span class="tag fact">Verified</span> The PVLDB 2020 paper <em>MyRocks: LSM-Tree Database Storage Engine Serving Facebook's Social Graph</em> (Matsunobu, Dong and Lee) describes replacing InnoDB with a RocksDB-based storage engine for MySQL in Facebook's user database tier, motivated primarily by space and write efficiency on flash storage: LSM compression and the absence of B+tree page fragmentation substantially reduced the storage footprint, and lower write amplification extended flash endurance, while keeping MySQL's SQL layer and replication. It is the clearest published example of the amplification trade-offs in §3.7 and §6.2 driving a production engine choice at large scale.</p></div>
+  </div>
 
   <div class="callout note"><p class="callout-title">Where the sharding stories are</p><p>Case studies about partitioning PostgreSQL and MySQL (Instagram, Notion, Figma, GitHub, Shopify) belong to <a href="p2-05-replication-sharding.html">Chapter 5</a>.</p></div>
 </section>

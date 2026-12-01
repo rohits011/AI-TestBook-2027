@@ -19,6 +19,51 @@
     <li><strong>Prerequisites:</strong> Chapters 5.1–5.3 (the ingestgw code is used throughout); JUnit 5, Testcontainers, JMH, JFR or async-profiler; Docker and Kubernetes basics; Prometheus and OpenTelemetry (Chapter 12.5).</li>
     <li><strong>You will be able to:</strong> collect and read CPU, heap, goroutine, block and mutex profiles and execution traces from a live service; write benchmarks that measure what you think they measure and compare them with benchstat; build a test suite with table tests, fuzzing, httptest, in-memory gRPC and container-backed integration tests; apply PGO and judge its effect honestly; ship a static, non-root, distroless image with correct <code>GOMAXPROCS</code>, <code>GOMEMLIMIT</code>, probes and shutdown budget; and make and defend a language choice across throughput, latency, memory, startup, concurrency model, ecosystem, AI/ML and team productivity.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph TEST["go test"]
+    direction TB
+    U["Table tests, race detector ❶"] --> FZ["Fuzzing, httptest, testcontainers"]
+    FZ --> BS{"benchstat gate ❷"}
+  end
+  subgraph BUILD["go build"]
+    direction TB
+    SB["Static binary with default.pgo ❸"] --> IMG["Distroless non-root image"]
+  end
+  subgraph RUN["Kubernetes pod"]
+    direction TB
+    RT["GOMAXPROCS, GOMEMLIMIT set ❹"] --> SD["Graceful shutdown budget"]
+    RT --> OBS["pprof, tracer, OTel ❺"]
+  end
+  DEC(["Language decision: Java, Go or Python ❻"])
+  BS -->|"no significant regression"| SB
+  BS -.->|"significant regression"| U
+  IMG --> RT
+  OBS -->|"production CPU profile"| SB
+  OBS -.->|"measurements inform"| DEC
+  class U,FZ service
+  class BS decision
+  class DEC client
+  class SB,IMG infra
+  class RT,SD service
+  class OBS data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>One toolchain for tests.</b> <code>go test</code> runs table-driven tests, the race detector, fuzzers, in-process HTTP and gRPC tests and container-backed integration tests (§3.7–§3.11).</li>
+    <li><b>Statistics, not single runs.</b> benchstat compares medians of many runs with a Mann-Whitney U test; a gate should fail only on significant regressions (§3.6, §6.1).</li>
+    <li><b>Production feeds the compiler.</b> A CPU profile at <code>default.pgo</code> lets the compiler inline hot paths and devirtualise hot calls; the Go team reports typical gains of 2–14% (§3.12, §4.5).</li>
+    <li><b>Container-aware runtime.</b> Set <code>GOMEMLIMIT</code> to about 80–90% of the memory limit; since Go 1.25 <code>GOMAXPROCS</code> follows the cgroup CPU limit (§3.14).</li>
+    <li><b>Profiles explain the numbers.</b> CPU, heap, block and mutex profiles and the execution tracer show where time and memory go (§3.1–§3.4).</li>
+    <li><b>The language decision.</b> Choose across throughput, latency, memory, startup, concurrency, ecosystem, AI/ML and team productivity, with measurements from your own workload (§10, §11).</li>
+  </ol>
+  <figcaption>The big picture: ingestgw's production lifecycle, from tests and a statistical benchmark gate to a PGO-built static image, a container-aware pod whose profiles feed the next build, and the language decision those measurements inform.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -167,6 +212,13 @@ go test -run='^$' -bench=Allow -cpuprofile=cpu.out -memprofile=mem.out \
   <h3>3.14 GOMAXPROCS, GOGC and GOMEMLIMIT in containers</h3>
   <p><strong><code>GOMAXPROCS</code></strong> is the number of OS threads that execute Go code simultaneously. Before Go 1.25 it defaulted to the host's CPU count, so a pod limited to 2 CPUs on a 64-core node ran 64 Ps, burned its CFS quota in a fraction of each 100 ms period and was throttled, producing latency spikes; the fix was <code>go.uber.org/automaxprocs</code> or setting the variable. Since Go 1.25, on Linux, the runtime reads the cgroup CPU limit, uses the lower of the limit and the CPU count (rounded up), and re-checks periodically, unless <code>GOMAXPROCS</code> is set explicitly. It ignores CPU <em>requests</em>. <span class="tag version">Version-sensitive · checked Nov 2026</span> Our container test with <code>docker run --cpus=1</code> logged <code>gomaxprocs: 2</code> rather than 1: check the release notes for the exact rounding and minimum on your Go version, and set <code>GOMAXPROCS</code> explicitly if you need a specific value.</p>
   <p><strong><code>GOGC</code></strong> (default 100) sets the heap growth target: the next GC starts when the heap reaches live heap × (1 + GOGC/100). <strong><code>GOMEMLIMIT</code></strong> (Go 1.19+) is a soft limit on total Go runtime memory: as the process approaches it, the GC runs more often regardless of <code>GOGC</code>. Set it to about 80–90% of the container memory limit, leaving room for non-heap memory (goroutine stacks, OS buffers, cgo). This is the Go counterpart of <code>-XX:MaxRAMPercentage</code>, with an important difference: it is soft. If the live heap genuinely exceeds the limit, the GC will not kill the process; it will run continuously (with a cap on GC CPU of about 50% to avoid a death spiral) and the kernel OOM killer has the final word.</p>
+  <div class="infographic">
+    <p class="ig-title">Runtime settings for a Go service in a container</p>
+    <div class="ig-item"><b>100</b><span class="ig-unit">GOGC default</span><p>The next GC starts when the heap reaches live heap × (1 + GOGC/100).</p></div>
+    <div class="ig-item"><b>80–90%</b><span class="ig-unit">GOMEMLIMIT of the container limit</span><p>Leaves room for goroutine stacks, OS buffers and cgo; the limit is soft.</p></div>
+    <div class="ig-item"><b>~50%</b><span class="ig-unit">GC CPU cap near the limit</span><p>Prevents a death spiral; the kernel OOM killer has the final word.</p></div>
+    <div class="ig-item"><b>Go 1.25</b><span class="ig-unit">cgroup-aware GOMAXPROCS</span><p>The runtime uses the lower of the CPU limit and the CPU count and ignores CPU requests.</p></div>
+  </div>
 
   <h3>3.15 Graceful shutdown on Kubernetes</h3>
   <p>When Kubernetes deletes a pod, two things happen <em>concurrently</em>: the kubelet sends <code>SIGTERM</code> to the container, and the endpoints controller removes the pod from Service endpoints, which kube-proxy, ingress controllers and service meshes learn about over the following seconds. A process that exits immediately on <code>SIGTERM</code> drops requests that are still being routed to it. The correct sequence, implemented in ingestgw's <code>main.go</code>, is: fail readiness, keep serving for a drain delay, then <code>Shutdown</code> the HTTP server (which closes listeners and waits for in-flight requests), <code>GracefulStop</code> the gRPC server (bounded by a timeout, since streams can be long), drain the worker pool, and flush telemetry, all within <code>terminationGracePeriodSeconds</code>. Spring Boot does the middle part with <code>server.shutdown=graceful</code> and <code>spring.lifecycle.timeout-per-shutdown-phase</code>; the drain delay is usually a <code>preStop</code> sleep there too.</p>
@@ -235,29 +287,29 @@ CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/ingestgw ./cmd/ingestgw
 <section id="architecture">
   <h2>5. Architecture: The Production Lifecycle of ingestgw</h2>
   <h3>5.1 From commit to running pod</h3>
-<figure class="diagram">
+<figure class="diagram annotated">
 <pre class="mermaid">
 flowchart LR
   A["git push"]
   subgraph Verify["Verify (CI)"]
     B["go vet, staticcheck, govulncheck"]
-    C["go test -race ./..."]
+    C["❶ go test -race ./..."]
     D["integration tests with testcontainers"]
     E["fuzz seeds + short fuzz run"]
-    F["benchmarks vs main, benchstat gate"]
+    F["❷ benchmarks vs main, benchstat gate"]
     B --&gt; C --&gt; D --&gt; E --&gt; F
   end
   subgraph Ship["Build and ship"]
-    G["static binary with default.pgo, distroless nonroot"]
+    G["❸ static binary with default.pgo, distroless nonroot"]
     H["sign image, SBOM"]
     G --&gt; H
   end
   subgraph Run["Run"]
-    I["rolling update, readiness gates"]
+    I["❹ rolling update, readiness gates"]
     J["Prometheus, OTel traces, continuous profiling"]
     I --&gt; J
   end
-  K["refresh cmd/ingestgw/default.pgo"]
+  K["❺ refresh cmd/ingestgw/default.pgo"]
   A --&gt; B
   F --&gt; G
   H --&gt; I
@@ -275,6 +327,13 @@ flowchart LR
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
+  <ol class="annotations">
+    <li><b>Race detector in CI.</b> Tests run with <code>-race</code>, which finds only races that actually occur during the run and has no false positives (§3.8).</li>
+    <li><b>Benchmark gate.</b> Compare against main on the same CI machine type and fail only on statistically significant regressions (§3.6, §6.1).</li>
+    <li><b>Static, PGO-built image.</b> <code>CGO_ENABLED=0</code> gives a static binary for a distroless non-root image; <code>default.pgo</code> is picked up automatically (§3.12, §3.13).</li>
+    <li><b>Rolling update.</b> Readiness fails first, a drain delay passes, then servers and workers shut down within the grace period (§3.15, §4.8).</li>
+    <li><b>Close the loop.</b> A weekly production CPU profile becomes the next build's <code>default.pgo</code> (§3.12).</li>
+  </ol>
 <figcaption>Figure 5.4.2 — The build, verification and feedback loop. Production profiles flow back into the next build through PGO.</figcaption>
 </figure>
   <p><strong>Reading the diagram:</strong> every box is a standard Go command or a thin wrapper around one; there is no build plugin ecosystem to maintain. The loop at the bottom is what distinguishes a mature Go deployment: profiles from production are both a diagnostic tool and a build input. The benchmark gate should compare against the main branch on the same CI machine type and fail only on statistically significant regressions in the benchmarks you care about, otherwise it becomes noise that everyone learns to ignore.</p>
@@ -347,6 +406,10 @@ xychart-beta
   y-axis "Time per operation (ns)" 0 --&gt; 800
   bar [771.1, 143.0, 175.10, 97.66]
 </pre>
+  <ul class="chart-notes">
+    <li><b>−81.45%</b> replacing the regexp token check with a byte loop: 771.1 ns to 143.0 ns.</li>
+    <li><b>−44.23%</b> sharding the rate limiter: 175.10 ns to 97.66 ns.</li>
+  </ul>
   <figcaption>Figure 5.4.5 — Before and after medians for the two optimisations above: 771.1 to 143.0 ns (−81.45%) and 175.10 to 97.66 ns (−44.23%). <span class="tag illus">Illustrative</span></figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> both pairs separate by far more than their ±4–6% noise bands, which is why benchstat reports p=0.000 with eight runs per side.</p>
@@ -373,6 +436,10 @@ xychart-beta
   y-axis "Requests per second" 20000 --&gt; 31000
   bar [29715, 28576, 25949, 25209, 25836, 24472, 26437, 24079]
 </pre>
+  <ul class="chart-notes">
+    <li><b>29,715</b> req/s for the first default run, the highest of all because it ran first.</li>
+    <li><b>26,437 vs 24,079</b> in the interleaved second half, each PGO run beats the default run next to it.</li>
+  </ul>
   <figcaption>Figure 5.4.6 — The eight runs from the table, in the order they were executed. The y-axis starts at 20,000 req/s to make the drift visible. <span class="tag illus">Illustrative</span></figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> read the bars left to right and the downward drift is obvious: the first two default runs are the highest of all because they ran first. In the interleaved second half (runs 5 to 8) each PGO bar is higher than the default bar next to it.</p>
@@ -422,6 +489,11 @@ xychart-beta
   y-axis "Seconds" 0 --&gt; 16
   bar [5, 15, 10, 1]
 </pre>
+  <ul class="chart-notes">
+    <li><b>15 s</b> the worst-case in-flight term, set by the write timeout.</li>
+    <li><b>10 s</b> the queue drain when the database slows to about 2,000 events/s.</li>
+    <li><b>31 s</b> in total, hence a 35 s grace period and a 25 s internal shutdown timeout.</li>
+  </ul>
   <figcaption>Figure 5.4.8 — The four worst-case terms of the shutdown budget from the calculation above.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the in-flight term (the 15 s write timeout) and the slow-database queue term dominate. Shrinking either is the way to shorten <code>terminationGracePeriodSeconds</code>; the drain delay and flush are small and fixed.</p>
@@ -1462,6 +1534,21 @@ go version -m bin/ingestgw-pgo | grep pgo
 
   <h3>10.4 Startup and image size</h3>
   <p>ingestgw starts in milliseconds (the log lines at start are within 2 ms of process start), in a 36 MB distroless image. A Spring Boot 4 service on a JVM typically takes one to several seconds to start and ships in an image of 200–400 MB including the JRE; native image brings startup to tens of milliseconds and the image near Go's. Python with FastAPI starts in hundreds of milliseconds to seconds depending on imports (ML libraries dominate), in images of hundreds of MB to several GB with CUDA. Startup matters for autoscaling responsiveness, scale-to-zero, CLIs, Kubernetes operators and batch jobs; it matters little for long-running services with steady load.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">ingestgw, Go 1.26</span><h4>Go service</h4><ul>
+      <li>No JIT warm-up: the first request is as fast as the millionth (§10.2)</li>
+      <li>Concurrent GC with sub-millisecond pauses, but no compaction (§10.2)</li>
+      <li>Idle RSS typically tens of MB; 10.7 MB in-use heap under 26k req/s (§10.3)</li>
+      <li>Starts in milliseconds, in a 36 MB distroless image (§10.4)</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Spring Boot 4 on a JVM</span><h4>Java service</h4><ul>
+      <li>Slower first seconds to minutes until hot paths compile; mitigated by CDS, AOT caches, CRaC or native image (§10.2)</li>
+      <li>ZGC and Shenandoah add concurrent compaction; generational ZGC is usually stronger for very large heaps (§10.2)</li>
+      <li>Baseline usually a few hundred MB (§10.3)</li>
+      <li>One to several seconds to start, in a 200–400 MB image including the JRE (§10.4)</li>
+    </ul></div>
+  </div>
 
   <h3>10.5 Concurrency model</h3>
   <div class="table-wrap"><table>

@@ -19,6 +19,67 @@
     <li><strong>Prerequisites:</strong> Chapter 12.1 (IP, CIDR, NAT, DNS, L4/L7), 12.2 (Kubernetes), 12.3 (Terraform).</li>
     <li><strong>You will be able to:</strong> design a three-AZ VPC for EKS and RDS; trace a packet from the internet to a pod and from a pod to S3; write least-privilege IAM; choose between EC2, ECS, EKS and Lambda, and between RDS, Aurora and DynamoDB; build an SQS-triggered Lambda in Java with SnapStart; and estimate the cost of NAT, data transfer and serverless.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Edge"]
+    U["User"]
+    R53["Route 53 ALIAS"]
+    CF["CloudFront and WAF ❶"]
+  end
+  subgraph VPC["Lumen VPC, one Region"]
+    subgraph PUB["Public subnets"]
+      ALB["ALB across three AZs ❷"]
+      NAT["NAT gateway per AZ"]
+    end
+    subgraph PRIV["Private subnets"]
+      POD["orders Pod on EKS ❸"]
+      GWE["S3 gateway endpoint ❺"]
+    end
+    subgraph DATA["Data subnets"]
+      RDS[("RDS primary ❹")]
+      STBY[("Standby in another AZ")]
+    end
+  end
+  subgraph AWSSVC["Regional services"]
+    S3[("S3 documents")]
+    SQS["SQS queue"]
+    LAM["Lambda consumer ❻"]
+  end
+  EXT["External LLM API"]
+  U --> R53
+  R53 --> CF
+  CF -->|"secret origin header"| ALB
+  ALB -->|"pod IP target"| POD
+  POD -->|"5432 from pod SG only"| RDS
+  RDS -.->|"synchronous replica"| STBY
+  POD -->|"prefix-list route"| GWE
+  GWE --> S3
+  POD -->|"0.0.0.0/0"| NAT
+  NAT --> EXT
+  POD -->|"order events"| SQS
+  SQS -->|"event source mapping"| LAM
+  class U client
+  class R53,CF,ALB,NAT,GWE infra
+  class POD,LAM service
+  class RDS,STBY,S3,SQS data
+  class EXT risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Edge first.</b> CloudFront terminates TLS close to the user, applies AWS WAF rules and forwards to the ALB with a secret header so the ALB cannot be bypassed (§4.1).</li>
+    <li><b>ALB in public subnets.</b> A subnet is public only because its route table sends <code>0.0.0.0/0</code> to the Internet Gateway; the ALB's nodes live in the public subnets of three AZs (§3.7, §4.1).</li>
+    <li><b>Pods in private subnets.</b> With the VPC CNI and IP targets, the ALB routes straight to the pod IP, permitted by a security-group rule that references the ALB's security group (§3.13, §4.1).</li>
+    <li><b>Multi-AZ database.</b> RDS keeps a synchronous standby in another AZ and fails over by updating the endpoint's DNS record (§3.5, §4.5).</li>
+    <li><b>Private paths to AWS.</b> A gateway endpoint's prefix-list route sends S3 traffic privately without touching the NAT gateway; only external APIs leave through NAT (§3.10, §4.2).</li>
+    <li><b>Event-driven serverless.</b> Lambda's pollers long-poll SQS and invoke the function with batches; failed messages return after the visibility timeout and finally go to a dead-letter queue (§3.15, §4.4).</li>
+  </ol>
+  <figcaption>The big picture: a Lumen request from Route 53 and CloudFront through the ALB to a Pod and RDS across subnet tiers, with private and NAT egress paths and an SQS-triggered Lambda.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -135,13 +196,32 @@ timeline
       <tr><td>Typical use</td><td>Primary micro-segmentation: "RDS accepts 5432 only from the EKS node/pod SG"</td><td>Coarse guardrails: block a CIDR, enforce subnet tiers</td></tr>
     </tbody>
   </table></div>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Attached to network interfaces</span><h4>Security group</h4><ul>
+      <li><strong>Stateful</strong>: return traffic automatically allowed</li>
+      <li>Allow rules only</li>
+      <li>Sources: CIDRs, prefix lists, <em>other security groups</em></li>
+      <li>Primary micro-segmentation: "RDS accepts 5432 only from the EKS node/pod SG"</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Attached to subnets</span><h4>Network ACL</h4><ul>
+      <li><strong>Stateless</strong>: must allow return traffic (ephemeral ports) explicitly</li>
+      <li>Allow and deny rules, evaluated in number order</li>
+      <li>Sources: CIDRs only</li>
+      <li>Coarse guardrails: block a CIDR, enforce subnet tiers</li>
+    </ul></div>
+  </div>
   <p>Referencing security groups by ID instead of CIDRs is the key idiom: rules follow workloads as IPs change. When a connection hangs (SYN_SENT, Chapter 1) between two AWS resources, check both sides' security groups, the NACLs, and the route tables, in that order.</p>
 
   <h3>3.10 VPC endpoints and PrivateLink</h3>
   <p>Without endpoints, a pod in a private subnet reaches S3 or ECR through the NAT gateway — paying NAT processing for every byte and depending on internet egress. <strong>Gateway endpoints</strong> (S3 and DynamoDB only, free) add routes in your route tables to the service's prefix list. <strong>Interface endpoints</strong> (AWS PrivateLink) place an ENI with a private IP in your subnets for a service (ECR API and DKR, STS, Secrets Manager, SQS, CloudWatch Logs, Bedrock Runtime, and thousands of partner/SaaS services), with private DNS so the normal hostname resolves to the private IP. They cost per hour per AZ plus per GB, but remove NAT dependency and let you restrict access with endpoint policies and <code>aws:SourceVpce</code> conditions. PrivateLink also lets you expose your own service (behind an NLB) to other VPCs and accounts without peering.</p>
 
   <h3>3.11 Connecting VPCs: peering, Transit Gateway and VPC Lattice</h3>
-  <p><strong>VPC peering</strong> is a non-transitive one-to-one link (no overlapping CIDRs); fine for a few VPCs, unmanageable at dozens. <strong>Transit Gateway</strong> is a regional hub router: VPCs, VPNs and Direct Connect attach to it, with route tables controlling who reaches whom, inter-region peering, and per-attachment and per-GB charges. <strong>VPC Lattice</strong> is an application-layer service network: you register services (EKS, ECS, EC2, Lambda) and Lattice handles service discovery, L7 routing, authentication with IAM policies and cross-VPC/cross-account connectivity, even with overlapping CIDRs — a managed alternative to parts of a service mesh.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">One-to-one</span><h4>VPC peering</h4><p><strong>VPC peering</strong> is a non-transitive one-to-one link (no overlapping CIDRs); fine for a few VPCs, unmanageable at dozens.</p></div>
+    <div class="sb-step"><span class="sb-tag">Regional hub</span><h4>Transit Gateway</h4><p><strong>Transit Gateway</strong> is a regional hub router: VPCs, VPNs and Direct Connect attach to it, with route tables controlling who reaches whom, inter-region peering, and per-attachment and per-GB charges.</p></div>
+    <div class="sb-step"><span class="sb-tag">Application layer</span><h4>VPC Lattice</h4><p><strong>VPC Lattice</strong> is an application-layer service network: you register services (EKS, ECS, EC2, Lambda) and Lattice handles service discovery, L7 routing, authentication with IAM policies and cross-VPC/cross-account connectivity, even with overlapping CIDRs — a managed alternative to parts of a service mesh.</p></div>
+  </div>
 
   <h3>3.12 Route 53</h3>
   <p>Route 53 is AWS's DNS service: public and private hosted zones (private zones resolve only inside associated VPCs), the <strong>ALIAS</strong> record that points apex domains at AWS resources (ALB, CloudFront, S3 website) without a CNAME, routing policies (simple, weighted for canaries, latency-based, geolocation, failover with health checks, multivalue), and Route 53 Resolver for hybrid DNS (inbound/outbound endpoints, forwarding rules) and DNS Firewall. The VPC's built-in resolver lives at the VPC CIDR base + 2.</p>
@@ -165,21 +245,28 @@ timeline
 
   <h3>3.15 Serverless and the Lambda execution model</h3>
   <p>A Lambda function is code plus configuration (runtime, memory 128 MB–10,240 MB, timeout up to 900 s, ephemeral <code>/tmp</code> up to 10 GB, environment variables, VPC attachment, execution role) <span class="tag version">Version-sensitive · checked Nov 2026</span>. CPU is allocated proportionally to memory (about one vCPU at 1,769 MB, up to six vCPUs at the maximum). Lambda runs each function instance in a Firecracker microVM <em>execution environment</em>. Each environment processes <strong>one invocation at a time</strong>; concurrency is achieved by running many environments in parallel. The lifecycle has three phases:</p>
-  <ol>
-    <li><strong>Init</strong> — download code, start the runtime, run static initialisers and the handler class constructor (for Java: JVM start, class loading, Spring context if you use one). This is the <strong>cold start</strong>.</li>
-    <li><strong>Invoke</strong> — run the handler for one event. The environment is then frozen and kept warm for reuse; subsequent invocations skip Init.</li>
-    <li><strong>Shutdown</strong> — environments are reclaimed after an idle period or for maintenance.</li>
-  </ol>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Cold start</span><h4>Init</h4><p><strong>Init</strong> — download code, start the runtime, run static initialisers and the handler class constructor (for Java: JVM start, class loading, Spring context if you use one). This is the <strong>cold start</strong>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Warm reuse</span><h4>Invoke</h4><p><strong>Invoke</strong> — run the handler for one event. The environment is then frozen and kept warm for reuse; subsequent invocations skip Init.</p></div>
+    <div class="sb-step"><span class="sb-tag">Reclaimed</span><h4>Shutdown</h4><p><strong>Shutdown</strong> — environments are reclaimed after an idle period or for maintenance.</p></div>
+  </div>
   <p>Invocation types: <strong>synchronous</strong> (API Gateway, function URLs, SDK <code>RequestResponse</code>; caller waits; payload up to 6 MB), <strong>asynchronous</strong> (S3, SNS, EventBridge; Lambda queues the event and retries twice by default, with destinations or DLQs for failures; payload up to 1 MB since late 2025), and <strong>event source mappings</strong> (Lambda polls SQS, Kinesis, DynamoDB Streams, Kafka and invokes with batches) <span class="tag version">Version-sensitive · checked Nov 2026</span>. Concurrency is governed by an account-level regional limit and per-function reserved concurrency; provisioned concurrency keeps environments pre-initialised.</p>
+  <div class="infographic">
+    <p class="ig-title">Lambda limits that shape a design</p>
+    <div class="ig-item"><b>128–10,240 MB</b><span class="ig-unit">memory</span><p>CPU is allocated proportionally: about one vCPU at 1,769 MB, up to six vCPUs at the maximum.</p></div>
+    <div class="ig-item"><b>900 s</b><span class="ig-unit">maximum timeout</span><p>Long-running work beyond 15 minutes is one reason not to use serverless (§3.18).</p></div>
+    <div class="ig-item"><b>6 MB</b><span class="ig-unit">synchronous payload</span><p>Asynchronous invocations take up to 1 MB since late 2025, and Lambda retries them twice by default.</p></div>
+    <div class="ig-item"><b>1</b><span class="ig-unit">invocation per environment at a time</span><p>Concurrency is achieved by running many environments in parallel.</p></div>
+  </div>
 
   <h3>3.16 Cold starts, SnapStart and native images</h3>
   <p>A plain Java 21 function with a few SDK clients typically cold-starts in roughly 1–3 seconds, and a full Spring Boot application longer, while Go and Python functions usually start in tens to a few hundred milliseconds <span class="tag illus">Illustrative</span>. Remedies for Java:</p>
-  <ul>
-    <li><strong>SnapStart</strong> (Java 11+, also Python 3.12+ and .NET 8+): when you publish a version, Lambda runs Init once, takes a Firecracker snapshot of the initialised memory and disk, caches it, and resumes new environments from the snapshot. Cold starts drop dramatically. Caveats: code that assumes uniqueness after init (random seeds, generated IDs, cached credentials, open network connections) must re-initialise using CRaC runtime hooks (<code>beforeCheckpoint</code>/<code>afterRestore</code>); SnapStart applies to published versions/aliases, and does not combine with provisioned concurrency or EFS.</li>
-    <li><strong>GraalVM native image</strong> (via Spring Boot AOT or Quarkus/Micronaut): compile ahead of time to a native executable on a custom runtime (<code>provided.al2023</code>); starts in tens of milliseconds with lower memory, at the cost of build complexity and reflection configuration.</li>
-    <li><strong>Lean handlers</strong>: avoid a full Spring context; use the SDK's lightweight HTTP client (<code>UrlConnectionHttpClient</code> or AWS CRT), initialise clients once in static fields, and tune <code>-XX:TieredStopAtLevel=1</code> (via <code>JAVA_TOOL_OPTIONS</code>) for short-lived work.</li>
-    <li><strong>Provisioned concurrency</strong>: pay to keep N environments warm; predictable but costs money even when idle.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Snapshot after Init</span><h4>SnapStart</h4><p><strong>SnapStart</strong> (Java 11+, also Python 3.12+ and .NET 8+): when you publish a version, Lambda runs Init once, takes a Firecracker snapshot of the initialised memory and disk, caches it, and resumes new environments from the snapshot. Cold starts drop dramatically. Caveats: code that assumes uniqueness after init (random seeds, generated IDs, cached credentials, open network connections) must re-initialise using CRaC runtime hooks (<code>beforeCheckpoint</code>/<code>afterRestore</code>); SnapStart applies to published versions/aliases, and does not combine with provisioned concurrency or EFS.</p></div>
+    <div class="sb-step"><span class="sb-tag">Compile ahead of time</span><h4>GraalVM native image</h4><p><strong>GraalVM native image</strong> (via Spring Boot AOT or Quarkus/Micronaut): compile ahead of time to a native executable on a custom runtime (<code>provided.al2023</code>); starts in tens of milliseconds with lower memory, at the cost of build complexity and reflection configuration.</p></div>
+    <div class="sb-step"><span class="sb-tag">Initialise less</span><h4>Lean handlers</h4><p><strong>Lean handlers</strong>: avoid a full Spring context; use the SDK's lightweight HTTP client (<code>UrlConnectionHttpClient</code> or AWS CRT), initialise clients once in static fields, and tune <code>-XX:TieredStopAtLevel=1</code> (via <code>JAVA_TOOL_OPTIONS</code>) for short-lived work.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pay to stay warm</span><h4>Provisioned concurrency</h4><p><strong>Provisioned concurrency</strong>: pay to keep N environments warm; predictable but costs money even when idle.</p></div>
+  </div>
 
   <h3>3.17 Step Functions and event-driven serverless design</h3>
   <p><strong>Step Functions</strong> orchestrates workflows as state machines defined in Amazon States Language: tasks (Lambda, ECS, 200+ direct SDK integrations), choices, parallel and map states, retries with backoff, catch blocks, and wait states up to a year (Standard workflows, exactly-once, auditable history) or high-volume short workflows (Express, at-least-once). It is the serverless implementation of the saga pattern (Part 2). Event-driven serverless design composes small functions through queues and events: <em>producers</em> emit facts ("OrderPlaced") to EventBridge or SNS; <em>consumers</em> subscribe via SQS queues (which buffer, retry and dead-letter); functions are idempotent and stateless; state lives in DynamoDB/S3; orchestration that needs visibility uses Step Functions.</p>

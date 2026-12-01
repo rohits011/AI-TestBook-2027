@@ -19,6 +19,51 @@
     <li><strong>Prerequisites:</strong> <a href="p9-02-analytical-sql-storage.html">analytical SQL, columnar storage and table formats</a>, <a href="p9-04-quality-governance-orchestration.html">data quality, governance and orchestration</a>, <a href="p8-02-prompting-structured-tools.html">prompting, structured outputs and tools</a>, <a href="p8-05-llm-reliability-operations.html">LLM reliability and evaluation</a>, <a href="p11-02-identity-oauth-oidc-jwt.html">OIDC and JWT</a>, <a href="p11-05-ai-llm-security.html">LLM security</a>, <a href="p12-02-docker-kubernetes-helm.html">Docker and Kubernetes</a>.</li>
     <li><strong>You will be able to:</strong> design a lakehouse-backed analytics service with Iceberg, Trino and DuckDB; model metrics once in a semantic layer; turn questions into typed metric queries with an LLM; enforce read-only access, an AST allow-list, row and column security and cost limits on every statement; cache answers safely using table snapshot ids; generate charts and explanations that cannot contain invented numbers; and gate releases on an execution-accuracy evaluation.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Java edge"]
+    Q["Question in the browser"] --> API["insight-api: OIDC, entitlements ❶"]
+  end
+  subgraph PIPE["ask-service pipeline"]
+    PL["LLM planner: MetricQuery ❷"] --> CO["Compile via semantic layer ❸"]
+    CO --> GU["Five-layer guard ❹"]
+    GU --> CA{"Snapshot-keyed cache hit? ❺"}
+  end
+  subgraph LAKE["Lakehouse"]
+    TR["Trino executes as user"] -->|"reads"| ICE[("Iceberg tables")]
+  end
+  subgraph OUT["Answer"]
+    FA["Facts computed in code"] --> NA["Checked narrative and chart ❻"]
+    NA --> ANS["Number, chart, SQL"]
+  end
+  API -->|"internal JWT"| PL
+  CA -->|"no"| TR
+  TR -->|"rows, row filters applied"| FA
+  CA -->|"yes"| ANS
+  class Q,API,ANS client
+  class PL risk
+  class CO,GU,FA,NA service
+  class CA decision
+  class TR infra
+  class ICE data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Identity once, at the edge.</b> <code>insight-api</code> validates the JWT and loads entitlements, which travel to <code>ask-service</code> in a signed internal token as data, never as SQL fragments (§4.1).</li>
+    <li><b>Plan with structured outputs.</b> The planner returns a <code>Plan</code> holding a <code>MetricQuery</code> or a clarification, plus assumptions; structured outputs guarantee the shape, not that the names are valid (§4.2).</li>
+    <li><b>Compile, do not generate.</b> Compilation is deterministic: it resolves names to reviewed expressions, appends the entitlement predicates and builds an AST rendered in the target dialect (§4.3).</li>
+    <li><b>Guard every statement.</b> Shape, vocabulary, AST allow-list, cost and engine layers; the allow-list fails closed on any node type it does not know (§4.4, §4.5).</li>
+    <li><b>Cache on snapshots.</b> The key hashes the guarded SQL, the caller's entitlements and the snapshot id of every table read, so you never write invalidation code (§4.8).</li>
+    <li><b>Narrate only computed facts.</b> A checker verifies that every number in the narrative appears in the facts, and charts are chosen by rules, not by the model (§4.7).</li>
+  </ol>
+  <figcaption>The big picture: one question's journey through Atlas, from the authenticated edge through planning, compilation, guarding and the snapshot-keyed cache to Trino over Iceberg and an answer whose numbers were computed in code.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -48,11 +93,13 @@
 
 <section id="history">
   <h2>2. History: From OLAP Cubes to Talking to the Lakehouse</h2>
-  <p><strong>Warehouses and cubes.</strong> Bill Inmon and Ralph Kimball shaped data warehousing in the 1990s. Kimball's <em>The Data Warehouse Toolkit</em> (1996) popularised dimensional modelling: facts (orders, with measures such as amount) surrounded by dimensions (customer, product, date). E. F. Codd's team coined the term OLAP in 1993, and multidimensional "cubes" pre-aggregated facts by dimensions so business users could slice and dice without writing SQL. Cubes were an early semantic layer: the measures and hierarchies were defined once, centrally. They were also rigid and expensive to rebuild.</p>
-  <p><strong>The data lake and SQL-on-files.</strong> Hadoop (2006) made it cheap to store everything, and Hive (developed at Facebook, open-sourced around 2008) put SQL on top of files. Facebook built Presto for interactive queries and open-sourced it in 2013. Its original creators later forked it as PrestoSQL, renamed Trino in December 2020. Lakes were cheap but unreliable: no transactions, no schema evolution and slow file listing on object stores.</p>
-  <p><strong>Table formats and the lakehouse.</strong> Netflix started Apache Iceberg in 2017 to fix those problems. It entered the Apache incubator in 2018 and became a top-level project in 2020. Iceberg tracks a table as a tree of metadata (snapshots, manifest lists, manifests, data files), which provides atomic commits, time travel, hidden partitioning and schema evolution on plain object storage. Delta Lake (2019) and Apache Hudi solve the same problem. The 2021 CIDR paper "Lakehouse" by Armbrust and colleagues named the pattern of warehouse-grade management on open lake storage. The Iceberg v3 specification added deletion vectors, row lineage, default column values and new types <span class="tag version">Version-sensitive · checked Nov 2026</span>; engines adopt v3 features at different speeds. DuckDB (first released in 2019, 1.0 in 2024) brought an in-process analytical engine that reads Parquet and Iceberg directly, which changed local development: the lakehouse now fits on a laptop.</p>
-  <p><strong>Semantic layers.</strong> Looker's LookML (2010s) defined metrics as code next to the BI tool. Airbnb built Minerva so that thousands of metrics had one definition across dashboards and experiments. dbt introduced metrics in 2021 and, after acquiring Transform in 2023, rebuilt its semantic layer on MetricFlow. Cube offers an open-source semantic layer with an API. All of them answer the same question: where does the definition of "revenue" live, and how do all consumers use the same one?</p>
-  <p><strong>Natural language to SQL.</strong> Natural-language database interfaces date back to systems such as LUNAR in the early 1970s, which answered questions about moon rocks. Neural approaches arrived with WikiSQL and Seq2SQL (2017) and the cross-domain Spider benchmark (Yu et al., EMNLP 2018). BIRD (2023) made the task more realistic, with large, messy databases and external knowledge. Large language models changed what was possible from 2022 onwards. Companies then reported that the hard problems in production are schema selection, business definitions, permissions and evaluation, not syntax. Uber's QueryGPT and LinkedIn's SQL Bot (both discussed in Section 9) narrowed the search space with domain workspaces and knowledge graphs. This capstone uses the same idea with a semantic layer.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">1990s</span><p><strong>Warehouses and cubes.</strong> Bill Inmon and Ralph Kimball shaped data warehousing in the 1990s. Kimball's <em>The Data Warehouse Toolkit</em> (1996) popularised dimensional modelling: facts (orders, with measures such as amount) surrounded by dimensions (customer, product, date). E. F. Codd's team coined the term OLAP in 1993, and multidimensional "cubes" pre-aggregated facts by dimensions so business users could slice and dice without writing SQL. Cubes were an early semantic layer: the measures and hierarchies were defined once, centrally. They were also rigid and expensive to rebuild.</p></div>
+    <div class="sb-step"><span class="sb-tag">2006–2020</span><p><strong>The data lake and SQL-on-files.</strong> Hadoop (2006) made it cheap to store everything, and Hive (developed at Facebook, open-sourced around 2008) put SQL on top of files. Facebook built Presto for interactive queries and open-sourced it in 2013. Its original creators later forked it as PrestoSQL, renamed Trino in December 2020. Lakes were cheap but unreliable: no transactions, no schema evolution and slow file listing on object stores.</p></div>
+    <div class="sb-step"><span class="sb-tag">2017–2021</span><p><strong>Table formats and the lakehouse.</strong> Netflix started Apache Iceberg in 2017 to fix those problems. It entered the Apache incubator in 2018 and became a top-level project in 2020. Iceberg tracks a table as a tree of metadata (snapshots, manifest lists, manifests, data files), which provides atomic commits, time travel, hidden partitioning and schema evolution on plain object storage. Delta Lake (2019) and Apache Hudi solve the same problem. The 2021 CIDR paper "Lakehouse" by Armbrust and colleagues named the pattern of warehouse-grade management on open lake storage. The Iceberg v3 specification added deletion vectors, row lineage, default column values and new types <span class="tag version">Version-sensitive · checked Nov 2026</span>; engines adopt v3 features at different speeds. DuckDB (first released in 2019, 1.0 in 2024) brought an in-process analytical engine that reads Parquet and Iceberg directly, which changed local development: the lakehouse now fits on a laptop.</p></div>
+    <div class="sb-step"><span class="sb-tag">2010s–2023</span><p><strong>Semantic layers.</strong> Looker's LookML (2010s) defined metrics as code next to the BI tool. Airbnb built Minerva so that thousands of metrics had one definition across dashboards and experiments. dbt introduced metrics in 2021 and, after acquiring Transform in 2023, rebuilt its semantic layer on MetricFlow. Cube offers an open-source semantic layer with an API. All of them answer the same question: where does the definition of "revenue" live, and how do all consumers use the same one?</p></div>
+    <div class="sb-step"><span class="sb-tag">1970s–today</span><p><strong>Natural language to SQL.</strong> Natural-language database interfaces date back to systems such as LUNAR in the early 1970s, which answered questions about moon rocks. Neural approaches arrived with WikiSQL and Seq2SQL (2017) and the cross-domain Spider benchmark (Yu et al., EMNLP 2018). BIRD (2023) made the task more realistic, with large, messy databases and external knowledge. Large language models changed what was possible from 2022 onwards. Companies then reported that the hard problems in production are schema selection, business definitions, permissions and evaluation, not syntax. Uber's QueryGPT and LinkedIn's SQL Bot (both discussed in Section 9) narrowed the search space with domain workspaces and knowledge graphs. This capstone uses the same idea with a semantic layer.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -420,6 +467,13 @@ stateDiagram-v2
   <p>With <code>claude-sonnet-5-5</code> at $2 input, $10 output and $0.10 cache-read per million tokens <span class="tag version">Version-sensitive · checked Nov 2026</span>, and \( C_s = 3{,}000 \), \( U = 500 \), \( O = 1{,}000 \) <span class="tag illus">Illustrative</span>:</p>
   \[ 3000 \times 0.10 + 500 \times 2 + 1000 \times 10 = 300 + 1000 + 10000 \;\mu\$ \approx \$0.0113 \]
   <p>The narrative call on <code>claude-haiku-5-5</code> ($0.10 / $0.50) with 400 input and 150 output tokens costs about $0.0001. Repairs on <code>claude-opus-5-5</code> ($4 / $20) with 4,000 input and 1,500 output tokens cost about $0.046, but happen on perhaps 5% of questions, adding $0.0023 on average. The total is roughly <strong>$0.014 per question</strong>, inside the $0.02 budget. At 30,000 questions a day that is about $420 a day, or $12,600 a month <span class="tag illus">Illustrative</span>. The biggest lever is output length: capping thinking effort on the planner, or reducing assumptions to short phrases, moves cost far more than trimming the catalog.</p>
+  <div class="infographic">
+    <p class="ig-title">LLM cost per question (illustrative, prices checked Nov 2026)</p>
+    <div class="ig-item"><b>$0.0113</b><span class="ig-unit">planner call</span><p>Cached catalog, uncached question and output tokens on <code>claude-sonnet-5-5</code>.</p></div>
+    <div class="ig-item"><b>$0.0001</b><span class="ig-unit">narrative call</span><p>About 400 input and 150 output tokens on <code>claude-haiku-5-5</code>.</p></div>
+    <div class="ig-item"><b>$0.0023</b><span class="ig-unit">repairs, on average</span><p>About $0.046 per repair on <code>claude-opus-5-5</code>, on perhaps 5% of questions.</p></div>
+    <div class="ig-item"><b>$0.014</b><span class="ig-unit">total per question</span><p>Inside the $0.02 budget; about $420 a day at 30,000 questions.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#0e7c86, #a9690e"}}}}%%
@@ -429,6 +483,10 @@ xychart-beta
   y-axis "Micro-dollars per question" 0 --> 11000
   bar [300, 1000, 10000]
 </pre>
+<ul class="chart-notes">
+  <li><b>10,000</b> micro-dollars for 1,000 output tokens: the largest term by far.</li>
+  <li><b>300</b> micro-dollars for the 3,000-token cached catalog, less than the 1,000 for the 500-token uncached question.</li>
+</ul>
   <figcaption>Figure 13.4.6 — <span class="tag illus">Illustrative</span> The three terms of the planner-cost formula above at the stated Sonnet 5.5 prices: 300 + 1,000 + 10,000 micro-dollars, about $0.0113. Prices are <span class="tag version">Version-sensitive · checked Nov 2026</span>.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> output tokens are about 88% of the planner's cost, while the large cached catalog costs less than the short uncached question. That is why output length, not catalog size, is the first lever.</p>
@@ -440,6 +498,13 @@ xychart-beta
 
   <h3>6.3 Dashboard warming arithmetic</h3>
   <p>Naively, warming means executing every tile for every viewer on every refresh. With 500 dashboards of 8 tiles, 2,000 viewers and refreshes every 15 minutes (96 a day), that is 768 million executions a day: impossible. Three observations reduce it:</p>
+  <div class="infographic">
+    <p class="ig-title">Dashboard warming, before and after the three observations</p>
+    <div class="ig-item"><b>768 M</b><span class="ig-unit">naive executions per day</span><p>500 dashboards of 8 tiles, 2,000 viewers, 96 refreshes a day.</p></div>
+    <div class="ig-item"><b>20</b><span class="ig-unit">distinct fingerprints</span><p>Viewers with identical entitlements share cache entries, so the multiplier is 20, not 2,000.</p></div>
+    <div class="ig-item"><b>24 of 96</b><span class="ig-unit">refreshes that do work</span><p>With hourly commits, the rest are cache hits that cost a Redis read.</p></div>
+    <div class="ig-item"><b>384,000</b><span class="ig-unit">executions per day</span><p>For the 100 most-viewed dashboards: about 4.4 queries per second on average.</p></div>
+  </div>
   <ul>
     <li>Viewers with identical entitlements share cache entries. If there are \( F = 20 \) distinct fingerprints, the multiplier is 20, not 2,000.</li>
     <li>Results only change when a snapshot changes. If tables commit hourly, only 24 of the 96 refreshes do any work. The rest are cache hits that cost a Redis read.</li>
@@ -2328,17 +2393,20 @@ timeline
 
 <section id="case-studies">
   <h2>9. Case Studies and Reference Points</h2>
-  <h3>9.1 Uber QueryGPT <span class="tag fact">Verified</span></h3>
-  <p>Uber's engineering post <a href="https://www.uber.com/blog/query-gpt/">"QueryGPT – Natural Language to SQL Using Generative AI"</a> (September 2024) describes a system that started at an internal hackathon in 2023. Uber reports that early versions which matched questions directly against schemas worked poorly, and that they introduced an intent step that maps a question to a business domain ("workspace"), narrowing the set of candidate tables and example queries. They evaluate against golden question-to-SQL pairs curated from real usage. The lesson for Atlas: constraining the search space (workspaces there, a semantic layer here) is the biggest accuracy lever, and evaluation sets should come from real questions.</p>
-  <h3>9.2 LinkedIn SQL Bot <span class="tag fact">Verified</span></h3>
-  <p>LinkedIn describes its internal text-to-SQL assistant in the paper <a href="https://arxiv.org/abs/2507.14372">"Text-to-SQL for Enterprise Data Analytics"</a> (2025). The system combines a knowledge graph of tables, fields and usage with a text-to-SQL agent and an interactive chat interface embedded in its data science platform. The paper discusses metrics such as table and field recall, hallucination rate, syntax correctness and latency. Two transferable points: metadata quality (descriptions, popular queries, ownership) matters as much as the model, and embedding the assistant where analysts already work drives adoption.</p>
-  <h3>9.3 Airbnb Minerva: one definition per metric <span class="tag fact">Verified</span></h3>
-  <p>Airbnb's post <a href="https://medium.com/airbnb-engineering/how-airbnb-achieved-metric-consistency-at-scale-f23cc53dea70">"How Airbnb Achieved Metric Consistency at Scale"</a> describes Minerva, a metrics platform used as the single source of truth for analytics, reporting and experimentation, with metric definitions managed centrally and served through a data API. It predates LLM assistants, but it is exactly the foundation an assistant needs: if humans cannot agree on what "bookings" means, a model will not either.</p>
-  <h3>9.4 Spider and BIRD: what benchmarks measure <span class="tag fact">Verified</span></h3>
-  <p><a href="https://yale-lily.github.io/spider">Spider</a> (Yu et al., 2018) introduced cross-domain text-to-SQL with exact-match and execution metrics. <a href="https://bird-bench.github.io/">BIRD</a> (2023) added large, realistic databases, dirty values and "external knowledge" evidence, and reports execution accuracy, plus an efficiency score. Public leaderboard numbers are useful for choosing techniques, but they do not predict accuracy on your schema and your business vocabulary. Atlas's golden set plays the role of a private benchmark, built from your own questions.</p>
-  <h3>9.5 The lakehouse pattern <span class="tag fact">Verified</span></h3>
-  <p>The CIDR 2021 paper <a href="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf">"Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics"</a> argues for warehouse features (transactions, schema enforcement, indexing) directly on open formats in object storage. The <a href="https://iceberg.apache.org/spec/">Apache Iceberg table specification</a> documents the snapshot and manifest model this chapter relies on for cache keys and time travel.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Hackathon to product</span><h3>9.1 Uber QueryGPT <span class="tag fact">Verified</span></h3>
+    <p>Uber's engineering post <a href="https://www.uber.com/blog/query-gpt/">"QueryGPT – Natural Language to SQL Using Generative AI"</a> (September 2024) describes a system that started at an internal hackathon in 2023. Uber reports that early versions which matched questions directly against schemas worked poorly, and that they introduced an intent step that maps a question to a business domain ("workspace"), narrowing the set of candidate tables and example queries. They evaluate against golden question-to-SQL pairs curated from real usage. The lesson for Atlas: constraining the search space (workspaces there, a semantic layer here) is the biggest accuracy lever, and evaluation sets should come from real questions.</p></div>
+  <div class="sb-step"><span class="sb-tag">Knowledge graph</span><h3>9.2 LinkedIn SQL Bot <span class="tag fact">Verified</span></h3>
+    <p>LinkedIn describes its internal text-to-SQL assistant in the paper <a href="https://arxiv.org/abs/2507.14372">"Text-to-SQL for Enterprise Data Analytics"</a> (2025). The system combines a knowledge graph of tables, fields and usage with a text-to-SQL agent and an interactive chat interface embedded in its data science platform. The paper discusses metrics such as table and field recall, hallucination rate, syntax correctness and latency. Two transferable points: metadata quality (descriptions, popular queries, ownership) matters as much as the model, and embedding the assistant where analysts already work drives adoption.</p></div>
+  <div class="sb-step"><span class="sb-tag">One metric definition</span><h3>9.3 Airbnb Minerva: one definition per metric <span class="tag fact">Verified</span></h3>
+    <p>Airbnb's post <a href="https://medium.com/airbnb-engineering/how-airbnb-achieved-metric-consistency-at-scale-f23cc53dea70">"How Airbnb Achieved Metric Consistency at Scale"</a> describes Minerva, a metrics platform used as the single source of truth for analytics, reporting and experimentation, with metric definitions managed centrally and served through a data API. It predates LLM assistants, but it is exactly the foundation an assistant needs: if humans cannot agree on what "bookings" means, a model will not either.</p></div>
+  <div class="sb-step"><span class="sb-tag">Benchmarks</span><h3>9.4 Spider and BIRD: what benchmarks measure <span class="tag fact">Verified</span></h3>
+    <p><a href="https://yale-lily.github.io/spider">Spider</a> (Yu et al., 2018) introduced cross-domain text-to-SQL with exact-match and execution metrics. <a href="https://bird-bench.github.io/">BIRD</a> (2023) added large, realistic databases, dirty values and "external knowledge" evidence, and reports execution accuracy, plus an efficiency score. Public leaderboard numbers are useful for choosing techniques, but they do not predict accuracy on your schema and your business vocabulary. Atlas's golden set plays the role of a private benchmark, built from your own questions.</p></div>
+  <div class="sb-step"><span class="sb-tag">Open lake storage</span><h3>9.5 The lakehouse pattern <span class="tag fact">Verified</span></h3>
+    <p>The CIDR 2021 paper <a href="https://www.cidrdb.org/cidr2021/papers/cidr2021_paper17.pdf">"Lakehouse: A New Generation of Open Platforms that Unify Data Warehousing and Advanced Analytics"</a> argues for warehouse features (transactions, schema enforcement, indexing) directly on open formats in object storage. The <a href="https://iceberg.apache.org/spec/">Apache Iceberg table specification</a> documents the snapshot and manifest model this chapter relies on for cache keys and time travel.</p></div>
+  </div>
+
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages and Limitations</h2>
@@ -2372,7 +2440,12 @@ timeline
     </tbody>
   </table></div>
   <h3>11.2 Agent or pipeline?</h3>
-  <p>A tempting design gives the model tools (<code>list_tables</code>, <code>describe_table</code>, <code>run_sql</code>) and lets it explore until it finds an answer. That agent works in demos and is valuable for analysts in a notebook. For a governed product it has three costs: latency and token spend grow with every exploration step, behaviour becomes hard to test because paths vary between runs, and every tool call is another place where injected text can steer it. Atlas is a <em>pipeline</em> with one model call to plan, one optional repair and one call to narrate. The control flow lives in code. Reach for an agent when the questions are genuinely open-ended and the user is an expert who reads the SQL <span class="tag opinion">Opinion</span>. <a href="p8-06-agents-mcp-security.html">Chapter 8.6</a> discusses agent security in depth.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Open-ended, expert user</span><h4>Agent with tools</h4><p>A tempting design gives the model tools (<code>list_tables</code>, <code>describe_table</code>, <code>run_sql</code>) and lets it explore until it finds an answer. That agent works in demos and is valuable for analysts in a notebook. For a governed product it has three costs: latency and token spend grow with every exploration step, behaviour becomes hard to test because paths vary between runs, and every tool call is another place where injected text can steer it.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Governed product</span><h4>Pipeline</h4><p>Atlas is a <em>pipeline</em> with one model call to plan, one optional repair and one call to narrate. The control flow lives in code.</p></div>
+  </div>
+  <p>Reach for an agent when the questions are genuinely open-ended and the user is an expert who reads the SQL <span class="tag opinion">Opinion</span>. <a href="p8-06-agents-mcp-security.html">Chapter 8.6</a> discusses agent security in depth.</p>
   <h3>11.3 Where to put the semantic layer</h3>
   <p>Embedding the semantic model in <code>ask-service</code> keeps the system simple, but dashboards in a separate BI tool would then define metrics again. If the company standardises on dbt, generate Atlas's YAML from MetricFlow definitions in CI, or call a semantic layer API and keep only the guard and planner. The principle is fixed even if the tool changes: one definition, many consumers.</p>
 </section>

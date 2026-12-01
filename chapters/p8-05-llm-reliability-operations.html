@@ -19,6 +19,63 @@
     <li><strong>Prerequisites:</strong> <a href="p8-01-llm-foundations.html">LLM foundations</a> (tokens, sampling, context windows), <a href="p8-02-prompting-structured-tools.html">prompting, structured output and Spring AI's ChatClient</a>, <a href="p8-04-rag-retrieval.html">RAG and retrieval evaluation</a>, and the tracing basics from <a href="p12-05-observability-otel.html">observability with OpenTelemetry</a>.</li>
     <li><strong>You will be able to:</strong> classify a hallucination and pick the mitigation that addresses its cause; build input and output guardrails as Spring AI advisors; redact PII before it leaves your network; design an evaluation set, a calibrated LLM judge and a CI regression gate; instrument every model and tool call with OpenTelemetry GenAI attributes and cost metrics; reduce cost with routing, cascades and caching while keeping a quality floor; and process images, audio and documents with the right pipeline.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  U["User request"]
+  subgraph IN["Before the model"]
+    AD["Admission and token budget ❶"]
+    IR["Input rails: PII, safety, topic ❷"]
+    RT{"Router or semantic cache ❸"}
+    PA["Prompt with cacheable prefix ❹"]
+  end
+  subgraph MOD["Model"]
+    LLM["Model call with tools"]
+  end
+  subgraph OUTR["After the model"]
+    OR["Output rails: schema, citations, groundedness ❺"]
+    RESP["Answer to the user"]
+  end
+  subgraph OPS["Operate"]
+    TEL["Traces, tokens, cost metrics"]
+    EV["Sampled judge scoring, eval set ❻"]
+  end
+  U --> AD
+  AD --> IR
+  IR --> RT
+  RT -->|"cache hit"| RESP
+  RT -->|"chosen model"| PA
+  PA --> LLM
+  LLM --> OR
+  OR -->|"pass"| RESP
+  OR -.->|"fail: regenerate or fallback"| LLM
+  RESP --> TEL
+  TEL --> EV
+  EV -.->|"failures become test cases"| PA
+  class U client
+  class AD,IR,OR risk
+  class RT decision
+  class PA,LLM service
+  class RESP client
+  class TEL infra
+  class EV data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Admission first.</b> Before any model is involved, a budget component checks the user's request rate and the tenant's monthly token consumption (§4.1).</li>
+    <li><b>Input rails in parallel.</b> PII redaction, safety and injection classification and a topical rail run concurrently, because their latencies add up if run serially (§4.2).</li>
+    <li><b>Pick the cheapest adequate path.</b> A router decides which model handles the request; simple FAQs that match the semantic cache above its threshold are answered from cache (§4.3, §4.4).</li>
+    <li><b>Cacheable prefix.</b> The identical system prompt, tool definitions and policy text come first and are marked as a cache breakpoint, so the provider can reuse their KV state (§4.5).</li>
+    <li><b>Output rails.</b> JSON schema, citation validation, a groundedness judge and a PII leakage check; on failure, one regeneration with the judge's critique, then a safe fallback (§4.7).</li>
+    <li><b>Close the loop.</b> Token usage and cost are recorded, a sample of redacted traces is queued for judge scoring, and production failures become test cases that gate releases (§4.8, §5.3).</li>
+  </ol>
+  <figcaption>The big picture: one request through a production LLM pipeline, with validated boundaries before and after the model and the telemetry and evaluation loop that keeps it correct, safe and affordable.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -333,6 +390,13 @@ timeline
     <li><strong>Topical rail</strong> (a small-model call, about 200–400 ms): returns <code>{"topic":"returns","in_scope":true}</code>.</li>
   </ol>
   <p>To avoid adding the slowest check to every request, the topical rail is speculative: the main pipeline starts immediately with the redacted input, and if the rail later says out-of-scope, the main call is cancelled and a canned response returned. On the happy path the rail adds no latency. <span class="tag illus">Illustrative</span> timings.</p>
+  <div class="infographic">
+    <p class="ig-title">The three input rails and the cache threshold, from §4.2–§4.4 (Illustrative)</p>
+    <div class="ig-item"><b>1–5 ms</b><span class="ig-unit">PII redaction</span><p>In-process: the email becomes <code>&lt;EMAIL_1&gt;</code>.</p></div>
+    <div class="ig-item"><b>20–80 ms</b><span class="ig-unit">safety and injection</span><p>An HTTP call to a self-hosted classifier.</p></div>
+    <div class="ig-item"><b>200–400 ms</b><span class="ig-unit">topical rail</span><p>A small-model call, run speculatively so it adds no latency on the happy path.</p></div>
+    <div class="ig-item"><b>0.86 &lt; 0.92</b><span class="ig-unit">semantic cache miss</span><p>The nearest cached query's similarity falls below the threshold tuned for this feature.</p></div>
+  </div>
 
   <h3>4.3 Routing</h3>
   <p>A router decides which model handles the request. Here it is a cheap rule-plus-classifier: requests in the "returns" topic with a single question and no attachments go to Claude Sonnet 5.5; complex multi-issue complaints or those flagged as likely escalation go to Opus 5.5; simple FAQs that match the semantic cache are answered from cache. The decision and its reason are recorded as span attributes so you can later ask "what fraction of Opus traffic could Sonnet have handled?".</p>
@@ -533,6 +597,19 @@ flowchart LR
   <figcaption>Figure 8.5.6 — Routing decides before calling; a cascade decides after seeing the cheap model's answer.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> routing pays the large-model cost only for requests classified hard, and adds only the classifier's latency; its weakness is misrouting, because the classifier never sees an answer. A cascade always pays the small-model cost and adds its latency to escalated requests, but its escalation decision is based on evidence — a failed schema check, a low judge score, an "I'm not sure" — so it rarely ships a bad cheap answer. The cost model in §6.2 tells you which wins for your traffic mix.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Decide before calling</span><h4>Routing</h4><ul>
+      <li>Pays the large-model cost only for requests classified hard</li>
+      <li>Adds only the classifier's latency</li>
+      <li>Weakness: misrouting, because the classifier never sees an answer</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Decide after the cheap answer</span><h4>Cascade</h4><ul>
+      <li>Always pays the small-model cost</li>
+      <li>Adds its latency to escalated requests</li>
+      <li>Escalates on evidence (a failed schema check, a low judge score, an "I'm not sure"), so it rarely ships a bad cheap answer</li>
+    </ul></div>
+  </div>
 
   <h3>5.5 Why outputs vary: the sampling widget</h3>
   <figure class="diagram">
@@ -591,6 +668,10 @@ xychart-beta
   y-axis "USD per request" 0 --&gt; 0.02
   bar [0.0190, 0.00958]
 </pre>
+  <ul class="chart-notes">
+    <li><b>$0.0190</b> per request without prompt caching.</li>
+    <li><b>$0.00958</b> with a 0.9 cache hit rate: about half.</li>
+  </ul>
 <figcaption>Figure 8.5.9 — The §6.1 worked example: $0.0190 versus $0.00958 per request. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the cached bar is about half the uncached one; the remaining cost is mostly the uncached input ($0.003) and output ($0.004) terms, which caching cannot touch.</p>
@@ -609,6 +690,11 @@ xychart-beta
   y-axis "USD per request" 0 --&gt; 0.022
   bar [0.020, 0.00655, 0.0048, 0.0005]
 </pre>
+  <ul class="chart-notes">
+    <li><b>$0.00655</b> for the router sending 70% of traffic to the small model.</li>
+    <li><b>$0.0048</b> for the cascade escalating 20%: the cheapest mixed strategy.</li>
+    <li><b>$0.020 vs $0.0005</b> the large-model and small-model per-call costs that bracket both.</li>
+  </ul>
 <figcaption>Figure 8.5.10 — The §6.2 example: router $0.00655 and cascade $0.0048, bracketed by the large-model ($0.020) and small-model ($0.0005) per-call costs. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> both strategies land far closer to the small-model cost than to the large one; the cascade is lower because it escalates 20% of requests where the router sends 30% to the large model.</p>
@@ -627,6 +713,11 @@ xychart-beta
   y-axis "Probability" 0 --&gt; 1
   bar [0.95, 0.99988, 0.857, 0.66, 0.599]
 </pre>
+  <ul class="chart-notes">
+    <li><b>0.99988</b> pass@3: retry and verify makes a 95% case look near-perfect.</li>
+    <li><b>0.66</b> end-to-end success for an agent that must get eight steps right.</li>
+    <li><b>0.599</b> pass^10: 40% of users who use the feature ten times see at least one failure.</li>
+  </ul>
 <figcaption>Figure 8.5.11 — The §6.3 values for \(p = 0.95\): retry-until-valid helps (pass@3), repeated use and chained steps hurt (pass^k).</figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the same 95% case looks near-perfect when you may retry and verify, and unreliable when a user must succeed every time or an agent must get every step right.</p>
@@ -1780,34 +1871,26 @@ nemoguardrails server --config ./rails --port 8000
 
 <section id="applications">
   <h2>8. Applications: How Engineering Teams Apply These Practices</h2>
-  <h3>8.1 Customer support assistants</h3>
-  <p>The most common production LLM feature, and the one where every layer of this chapter appears. Teams ground answers in policy documents and order data, enforce topical rails (no legal or medical advice, no competitor talk), redact payment data, validate that any promised refund or compensation is backed by policy text, and escalate to a human agent on low confidence. Online metrics are resolution rate (the conversation ends without escalation and without a repeat contact within a few days), escalation rate, and customer satisfaction; offline metrics are groundedness, correct abstention and policy compliance.</p>
-  <h3>8.2 Internal knowledge and coding assistants</h3>
-  <p>Lower external risk, high volume. Guardrails focus on access control (retrieval filtered by the employee's permissions) and secret leakage (API keys pasted into prompts or present in indexed repositories). Evaluation leans on code-based checks: does the generated code compile, do tests pass, does the suggested configuration property exist. Cost control matters because usage grows with adoption; routing simple completions to small models and caching repository context are the main levers.</p>
-  <h3>8.3 Extraction and document processing pipelines</h3>
-  <p>Invoices, contracts, claims, KYC documents, medical forms. These are batch-friendly (use batch APIs at a discount), schema-bound (structured output with validation), and verifiable in code (sums, dates, cross-field consistency). Evaluation is classic: field-level precision and recall against a labelled set. Multimodal handling decides the architecture: high-quality born-digital PDFs go straight to the model; scans go through OCR or are sent as images; human review queues catch low-confidence extractions.</p>
-  <h3>8.4 Content generation with brand and safety constraints</h3>
-  <p>Product descriptions, marketing copy, email drafts. Output rails enforce brand voice, banned claims ("clinically proven" without evidence), competitor mentions and length. Pairwise evaluation with human raters or calibrated judges compares prompt variants; A/B tests measure click-through or conversion. Hallucination here is mostly about product attributes — the description must not invent a waterproof membrane the boot does not have — so grounding in the product catalogue and attribute-level checks are essential.</p>
-  <h3>8.5 Voice agents and contact-centre automation</h3>
-  <p>Speech-to-text, LLM, text-to-speech pipelines (or native speech models) under tight latency budgets. Teams stream everything (partial transcripts, streamed tokens, streamed audio), use small models for turn-taking and intent, and reserve larger models for complex reasoning. Guardrails run on transcripts; observability includes per-stage latency and WER on sampled calls. Hallucination risk is amplified because a spoken answer leaves no visible citation for the user to check.</p>
-  <h3>8.6 Platform teams and LLM gateways</h3>
-  <p>As adoption spreads, platform teams centralise provider access in a gateway: one place for API keys, per-team budgets and chargeback, model routing and fallbacks across providers, caching, rate limiting, PII redaction policy, audit logging and telemetry. Product teams then focus on prompts, retrieval and evaluation. This mirrors the API-gateway pattern Spring Cloud Gateway users already know, and it is where Go and Envoy-based proxies are common.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Every layer at once</span><h3>8.1 Customer support assistants</h3><p>The most common production LLM feature, and the one where every layer of this chapter appears. Teams ground answers in policy documents and order data, enforce topical rails (no legal or medical advice, no competitor talk), redact payment data, validate that any promised refund or compensation is backed by policy text, and escalate to a human agent on low confidence. Online metrics are resolution rate (the conversation ends without escalation and without a repeat contact within a few days), escalation rate, and customer satisfaction; offline metrics are groundedness, correct abstention and policy compliance.</p></div>
+    <div class="sb-step"><span class="sb-tag">Access and secrets</span><h3>8.2 Internal knowledge and coding assistants</h3><p>Lower external risk, high volume. Guardrails focus on access control (retrieval filtered by the employee's permissions) and secret leakage (API keys pasted into prompts or present in indexed repositories). Evaluation leans on code-based checks: does the generated code compile, do tests pass, does the suggested configuration property exist. Cost control matters because usage grows with adoption; routing simple completions to small models and caching repository context are the main levers.</p></div>
+    <div class="sb-step"><span class="sb-tag">Batch and schema</span><h3>8.3 Extraction and document processing pipelines</h3><p>Invoices, contracts, claims, KYC documents, medical forms. These are batch-friendly (use batch APIs at a discount), schema-bound (structured output with validation), and verifiable in code (sums, dates, cross-field consistency). Evaluation is classic: field-level precision and recall against a labelled set. Multimodal handling decides the architecture: high-quality born-digital PDFs go straight to the model; scans go through OCR or are sent as images; human review queues catch low-confidence extractions.</p></div>
+    <div class="sb-step"><span class="sb-tag">Brand rails</span><h3>8.4 Content generation with brand and safety constraints</h3><p>Product descriptions, marketing copy, email drafts. Output rails enforce brand voice, banned claims ("clinically proven" without evidence), competitor mentions and length. Pairwise evaluation with human raters or calibrated judges compares prompt variants; A/B tests measure click-through or conversion. Hallucination here is mostly about product attributes — the description must not invent a waterproof membrane the boot does not have — so grounding in the product catalogue and attribute-level checks are essential.</p></div>
+    <div class="sb-step"><span class="sb-tag">Latency budgets</span><h3>8.5 Voice agents and contact-centre automation</h3><p>Speech-to-text, LLM, text-to-speech pipelines (or native speech models) under tight latency budgets. Teams stream everything (partial transcripts, streamed tokens, streamed audio), use small models for turn-taking and intent, and reserve larger models for complex reasoning. Guardrails run on transcripts; observability includes per-stage latency and WER on sampled calls. Hallucination risk is amplified because a spoken answer leaves no visible citation for the user to check.</p></div>
+    <div class="sb-step"><span class="sb-tag">Central gateway</span><h3>8.6 Platform teams and LLM gateways</h3><p>As adoption spreads, platform teams centralise provider access in a gateway: one place for API keys, per-team budgets and chargeback, model routing and fallbacks across providers, caching, rate limiting, PII redaction policy, audit logging and telemetry. Product teams then focus on prompts, retrieval and evaluation. This mirrors the API-gateway pattern Spring Cloud Gateway users already know, and it is where Go and Envoy-based proxies are common.</p></div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Moffatt v. Air Canada (2024): a hallucination with legal liability</h3>
-  <p>A customer asked Air Canada's website chatbot about bereavement fares; the chatbot stated he could apply for the discount retroactively after travel, contradicting the airline's actual policy published on another page. When the refund was refused, he took the claim to British Columbia's Civil Resolution Tribunal, which in February 2024 found the airline liable for negligent misrepresentation, rejecting the argument that the chatbot was responsible for its own statements. <span class="tag fact">Verified</span> (<a href="https://www.canlii.org/en/bc/bccrt/doc/2024/2024bccrt149/2024bccrt149.html">2024 BCCRT 149</a>). The engineering lessons are direct: an extrinsic hallucination about policy is a liability, not a UX glitch; answers about money and policy must be grounded in the authoritative source and validated; and the system needs an audit trail of what was said and why.</p>
-  <h3>9.2 Mata v. Avianca (2023): fabricated citations</h3>
-  <p>In a US federal case in the Southern District of New York, lawyers submitted a brief citing court decisions that did not exist; they had been generated by ChatGPT, and the lawyers had asked the chatbot to confirm they were real. The court sanctioned the lawyers in June 2023. <span class="tag fact">Verified</span> (widely reported; the sanctions opinion is <em>Mata v. Avianca, Inc.</em>, No. 22-cv-1461 (PKC), S.D.N.Y. June 22, 2023). The technical takeaway is the "existence check" layer: a model asked to verify its own fabricated reference will often confirm it, so verification must query an authoritative source (a case-law database, a package registry, a URL resolver), never the same model.</p>
-  <h3>9.3 DoorDash: guardrails and LLM judges for Dasher support</h3>
-  <p>DoorDash described a RAG-based support chatbot for delivery drivers with an "LLM Guardrail" that checks responses for groundedness and policy compliance before sending, using a cheaper semantic-similarity check first and an LLM-based check only when needed, plus an "LLM Judge" evaluating sampled conversations on dimensions such as retrieval correctness, accuracy, grammar, coherence and relevance, feeding a quality-improvement pipeline. <span class="tag fact">Verified</span> (<a href="https://careersatdoordash.com/blog/large-language-modules-based-dasher-support-automation/">DoorDash Engineering blog, 2024</a>). The two-stage guardrail is a good example of the cost-aware layering in §3.4: cheap check on everything, expensive check on what the cheap one cannot clear.</p>
-  <h3>9.4 Honeycomb Query Assistant: shipping and evaluating a natural-language feature</h3>
-  <p>Honeycomb's write-up of building a natural-language query assistant discusses the practical problems of shipping an LLM feature: context-window limits on large schemas, latency of chained calls, prompt injection, the difficulty of testing non-deterministic output, and the decision to measure success through product usage data rather than offline accuracy alone. <span class="tag fact">Verified</span> (<a href="https://www.honeycomb.io/blog/hard-stuff-nobody-talks-about-llm">Honeycomb blog, "All the Hard Stuff Nobody Talks About when Building Products with LLMs", 2023</a>). It is a useful antidote to demo-driven optimism and an early articulation of "evaluate in production".</p>
-  <h3>9.5 LinkedIn: building a generative AI product</h3>
-  <p>LinkedIn's engineering team described building AI-assisted features for job seekers, including the effort required to get from a quick prototype to consistent quality, the difficulty of building evaluation guidelines that annotators apply consistently, the latency and capacity constraints that led them to use streaming end to end, and the use of structured output in a constrained format for reliability. <span class="tag fact">Verified</span> (<a href="https://www.linkedin.com/blog/engineering/generative-ai/musings-on-building-a-generative-ai-product">LinkedIn Engineering, "Musings on building a Generative AI product", 2024</a>). Their observation that reaching an initial "80%" was fast but further gains were slow is a recurring pattern: the last points of quality are where evaluation discipline pays.</p>
-  <h3>9.6 Provider prompt caching as a cost lever</h3>
-  <p>Anthropic's prompt-caching documentation describes caching prompt prefixes with explicit breakpoints, reduced pricing for cache reads, a surcharge for cache writes and a short default time-to-live refreshed on use; the announcement (August 2024) cited large cost and latency reductions for long prompts. <span class="tag fact">Verified</span> (<a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching">Anthropic prompt caching docs</a>). Specific percentages depend on model and current pricing <span class="tag version">Version-sensitive · checked Nov 2026</span>; the engineering principle — stable prefix first — does not.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Legal liability</span><h3>9.1 Moffatt v. Air Canada (2024): a hallucination with legal liability</h3><p>A customer asked Air Canada's website chatbot about bereavement fares; the chatbot stated he could apply for the discount retroactively after travel, contradicting the airline's actual policy published on another page. When the refund was refused, he took the claim to British Columbia's Civil Resolution Tribunal, which in February 2024 found the airline liable for negligent misrepresentation, rejecting the argument that the chatbot was responsible for its own statements. <span class="tag fact">Verified</span> (<a href="https://www.canlii.org/en/bc/bccrt/doc/2024/2024bccrt149/2024bccrt149.html">2024 BCCRT 149</a>). The engineering lessons are direct: an extrinsic hallucination about policy is a liability, not a UX glitch; answers about money and policy must be grounded in the authoritative source and validated; and the system needs an audit trail of what was said and why.</p></div>
+    <div class="sb-step"><span class="sb-tag">Fabricated citations</span><h3>9.2 Mata v. Avianca (2023): fabricated citations</h3><p>In a US federal case in the Southern District of New York, lawyers submitted a brief citing court decisions that did not exist; they had been generated by ChatGPT, and the lawyers had asked the chatbot to confirm they were real. The court sanctioned the lawyers in June 2023. <span class="tag fact">Verified</span> (widely reported; the sanctions opinion is <em>Mata v. Avianca, Inc.</em>, No. 22-cv-1461 (PKC), S.D.N.Y. June 22, 2023). The technical takeaway is the "existence check" layer: a model asked to verify its own fabricated reference will often confirm it, so verification must query an authoritative source (a case-law database, a package registry, a URL resolver), never the same model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Judges in production</span><h3>9.3 DoorDash: guardrails and LLM judges for Dasher support</h3><p>DoorDash described a RAG-based support chatbot for delivery drivers with an "LLM Guardrail" that checks responses for groundedness and policy compliance before sending, using a cheaper semantic-similarity check first and an LLM-based check only when needed, plus an "LLM Judge" evaluating sampled conversations on dimensions such as retrieval correctness, accuracy, grammar, coherence and relevance, feeding a quality-improvement pipeline. <span class="tag fact">Verified</span> (<a href="https://careersatdoordash.com/blog/large-language-modules-based-dasher-support-automation/">DoorDash Engineering blog, 2024</a>). The two-stage guardrail is a good example of the cost-aware layering in §3.4: cheap check on everything, expensive check on what the cheap one cannot clear.</p></div>
+    <div class="sb-step"><span class="sb-tag">Shipping and evals</span><h3>9.4 Honeycomb Query Assistant: shipping and evaluating a natural-language feature</h3><p>Honeycomb's write-up of building a natural-language query assistant discusses the practical problems of shipping an LLM feature: context-window limits on large schemas, latency of chained calls, prompt injection, the difficulty of testing non-deterministic output, and the decision to measure success through product usage data rather than offline accuracy alone. <span class="tag fact">Verified</span> (<a href="https://www.honeycomb.io/blog/hard-stuff-nobody-talks-about-llm">Honeycomb blog, "All the Hard Stuff Nobody Talks About when Building Products with LLMs", 2023</a>). It is a useful antidote to demo-driven optimism and an early articulation of "evaluate in production".</p></div>
+    <div class="sb-step"><span class="sb-tag">Prototype to product</span><h3>9.5 LinkedIn: building a generative AI product</h3><p>LinkedIn's engineering team described building AI-assisted features for job seekers, including the effort required to get from a quick prototype to consistent quality, the difficulty of building evaluation guidelines that annotators apply consistently, the latency and capacity constraints that led them to use streaming end to end, and the use of structured output in a constrained format for reliability. <span class="tag fact">Verified</span> (<a href="https://www.linkedin.com/blog/engineering/generative-ai/musings-on-building-a-generative-ai-product">LinkedIn Engineering, "Musings on building a Generative AI product", 2024</a>). Their observation that reaching an initial "80%" was fast but further gains were slow is a recurring pattern: the last points of quality are where evaluation discipline pays.</p></div>
+    <div class="sb-step"><span class="sb-tag">Caching economics</span><h3>9.6 Provider prompt caching as a cost lever</h3><p>Anthropic's prompt-caching documentation describes caching prompt prefixes with explicit breakpoints, reduced pricing for cache reads, a surcharge for cache writes and a short default time-to-live refreshed on use; the announcement (August 2024) cited large cost and latency reductions for long prompts. <span class="tag fact">Verified</span> (<a href="https://docs.anthropic.com/en/docs/build-with-claude/prompt-caching">Anthropic prompt caching docs</a>). Specific percentages depend on model and current pricing <span class="tag version">Version-sensitive · checked Nov 2026</span>; the engineering principle — stable prefix first — does not.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

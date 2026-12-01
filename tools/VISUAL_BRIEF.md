@@ -19,6 +19,15 @@ Add a `figure.diagram.hero-figure.annotated` inside `.chapter-head`, after `.cha
 - Caption: `<figcaption>The big picture: …</figcaption>` (not numbered).
 - Everything in it must already be stated in the chapter. No new claims, numbers or product names.
 
+### 1b. The big picture must be readable at a glance
+
+Measure it with `node tools/diagram_scale.js <chapter-id>`. The hero must report **scale ≥ 0.72** (its 14px labels then render at 10px or more). It is the one figure the reader should take in without scrolling or zooming. To get there:
+
+- Prefer `flowchart TB` with 2–4 stacked `subgraph` bands, each `direction LR` with 2–4 nodes. A tall, narrow diagram sits beside its Key column; a wide one gets the full width with the Key underneath.
+- Keep the total to about 8–12 nodes. Merge minor steps, and move detail into the annotations (never drop a ❶–❻ mark that has a note).
+- Keep node labels to 2–5 words; no edge labels longer than 3 words.
+- Avoid long back-edges that run across the whole diagram; a dotted `-.->` loop to an adjacent band is fine.
+
 ### 2. Convert text-heavy passages into visual narratives (at least 3 per chapter)
 
 Find the passages that look most like a conventional document: runs of `h3`/`h4` + paragraphs describing named patterns, stages, eras, generations, options or steps; long "X vs Y" prose; paragraphs full of key numbers; long explanations sitting apart from the diagram that illustrates them. Restructure them with the §4b components:

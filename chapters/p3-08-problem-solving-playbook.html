@@ -19,6 +19,52 @@
     <li><strong>Prerequisites:</strong> Chapters 1–7 of this part: <a href="p3-01-complexity-arrays-hashing.html">complexity and hashing</a>, <a href="p3-02-linked-lists-stacks-queues.html">linked lists, stacks, queues and monotonic structures</a>, <a href="p3-03-two-pointers-window-search.html">two pointers, sliding window, sorting and binary search</a>, <a href="p3-04-trees-heaps-tries.html">trees, heaps and tries</a>, <a href="p3-05-graphs.html">graphs</a>, <a href="p3-06-recursion-backtracking-greedy.html">recursion, backtracking and greedy</a>, <a href="p3-07-dynamic-programming.html">dynamic programming</a>.</li>
     <li><strong>You will be able to:</strong> recognise the technique a problem needs from its signals and constraints; solve interval, bit-manipulation and matrix-traversal problems fluently; implement LRU and LFU caches, rate limiters, lazy iterators and an O(1) randomised set from memory, including thread-safety follow-ups; explain and size Bloom filters, HyperLogLog and count-min sketches; use reservoir sampling, Fisher–Yates and quickselect correctly; run a 45-minute interview with a deliberate structure; and follow a measurable eight-week preparation plan.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph FRAME["Frame the problem"]
+    direction TB
+    P["Problem statement"] --> C["Clarify sizes and edges ❶"]
+    C --> E["Example by hand"]
+    E --> B["Brute force with complexity"]
+  end
+  subgraph CHOOSE["Choose a technique ❷"]
+    direction TB
+    SIG{"Signals and constraints"}
+    SIG --> PM["Part 3 pattern map"]
+    SIG --> DS["Composed O(1) design"]
+    SIG --> PR["Randomised or probabilistic"]
+  end
+  subgraph DELIVER["Deliver"]
+    direction TB
+    AG{"Interviewer agrees? ❸"} -->|"yes"| K["Code top-down"]
+    K --> T["Trace code on tests ❹"]
+    T --> N["Analyse, extend to production ❺"]
+  end
+  B --> SIG
+  PM --> AG
+  DS --> AG
+  PR --> AG
+  AG -.->|"no, revise"| SIG
+  class P,C,E,B client
+  class SIG,AG decision
+  class PM,DS,PR service
+  class K,T service
+  class N infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Clarify first.</b> Restate the problem, ask about sizes, types, edge cases and output format, and write the answers down: they become your test cases (§4.1).</li>
+    <li><b>Signals pick the technique.</b> Problem signals and input bounds map to a technique across the whole part: hashing to DP, intervals, bits, design problems, randomised and probabilistic structures (§3.1, §3.9, §5.1).</li>
+    <li><b>Agree before coding.</b> Propose the approach and its complexity and get explicit agreement; it prevents fifteen minutes spent on an approach the interviewer would have redirected (§4.1, §5.2).</li>
+    <li><b>Test your code, not your idea.</b> Trace the code on the example and on edge cases, and fix bugs calmly; this is the step that most distinguishes seniors (§4.1).</li>
+    <li><b>Production view.</b> State complexity, then volunteer what changes with ten times the data, concurrency or a stream (§4.1, §13).</li>
+  </ol>
+  <figcaption>The big picture: the senior interview method as one pass from an ambiguous statement, through signal-driven technique choice, to tested code and a production follow-up.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -109,13 +155,13 @@ timeline
 
   <h3>3.2 Intervals</h3>
   <p>An interval problem gives ranges [<var>start</var>, <var>end</var>) and asks about their overlaps: merge overlapping ones, insert a new one, count how many overlap at the busiest moment, remove the fewest to eliminate overlaps, intersect two lists, find gaps. Almost every solution begins by <strong>sorting</strong>, and the choice of sort key is the key decision:</p>
-  <ul>
-    <li><strong>Sort by start</strong> to merge or insert: after sorting, an interval overlaps the current merged block if and only if its start is at most the block's end, so one pass suffices.</li>
-    <li><strong>Sort by end</strong> for greedy selection (maximum non-overlapping set, minimum arrows to burst balloons): picking the interval that finishes first leaves the most room for the rest. This is the activity-selection exchange argument from Chapter 6.</li>
-    <li><strong>Split into events</strong> (start at <var>s</var> = +1, end at <var>e</var> = &minus;1) and sweep in time order to find the maximum concurrency (meeting rooms, peak load). With half-open intervals, process an end before a start at the same instant.</li>
-    <li><strong>Ordered map</strong> (<code>TreeMap</code>) when intervals arrive online: <code>floorEntry</code>/<code>ceilingEntry</code> find the neighbours of a new booking in \(O(\log n)\).</li>
-    <li><strong>Difference array</strong> when coordinates are small integers: add +<var>k</var> at start and &minus;<var>k</var> at end, then prefix-sum.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Merge or insert</span><h4>Sort by start</h4><p><strong>Sort by start</strong> to merge or insert: after sorting, an interval overlaps the current merged block if and only if its start is at most the block's end, so one pass suffices.</p></div>
+    <div class="sb-step"><span class="sb-tag">Greedy selection</span><h4>Sort by end</h4><p><strong>Sort by end</strong> for greedy selection (maximum non-overlapping set, minimum arrows to burst balloons): picking the interval that finishes first leaves the most room for the rest. This is the activity-selection exchange argument from Chapter 6.</p></div>
+    <div class="sb-step"><span class="sb-tag">Peak concurrency</span><h4>Split into events</h4><p><strong>Split into events</strong> (start at <var>s</var> = +1, end at <var>e</var> = &minus;1) and sweep in time order to find the maximum concurrency (meeting rooms, peak load). With half-open intervals, process an end before a start at the same instant.</p></div>
+    <div class="sb-step"><span class="sb-tag">Online arrivals</span><h4>Ordered map</h4><p><strong>Ordered map</strong> (<code>TreeMap</code>) when intervals arrive online: <code>floorEntry</code>/<code>ceilingEntry</code> find the neighbours of a new booking in \(O(\log n)\).</p></div>
+    <div class="sb-step"><span class="sb-tag">Small integer coordinates</span><h4>Difference array</h4><p><strong>Difference array</strong> when coordinates are small integers: add +<var>k</var> at start and &minus;<var>k</var> at end, then prefix-sum.</p></div>
+  </div>
   <p>Always settle the boundary semantics first: are intervals closed [<var>s</var>, <var>e</var>] or half-open [<var>s</var>, <var>e</var>)? Does a meeting ending at 10:00 conflict with one starting at 10:00? Real calendar systems use half-open intervals precisely so that back-to-back bookings do not conflict.</p>
 
   <h3>3.3 Bit manipulation</h3>
@@ -154,7 +200,21 @@ timeline
   <p>Interviewers then probe with follow-ups that are really production questions: thread safety, time-to-live, distributed deployment, memory bounds, and what happens on clock changes. Prepare those answers alongside the code.</p>
 
   <h3>3.7 Randomised algorithms</h3>
-  <p>A randomised algorithm makes random choices during execution. <strong>Las Vegas</strong> algorithms are always correct and have random running time (randomised quicksort and quickselect: expected \(O(n \log n)\) and \(O(n)\), with bad cases made improbable rather than impossible, and no adversarial input can force them). <strong>Monte Carlo</strong> algorithms have bounded running time and a small probability of a wrong answer (Freivalds' check, Miller–Rabin primality, Bloom filter membership). The interview staples:</p>
+  <p>A randomised algorithm makes random choices during execution. <strong>Las Vegas</strong> algorithms are always correct and have random running time (randomised quicksort and quickselect: expected \(O(n \log n)\) and \(O(n)\), with bad cases made improbable rather than impossible, and no adversarial input can force them). <strong>Monte Carlo</strong> algorithms have bounded running time and a small probability of a wrong answer (Freivalds' check, Miller–Rabin primality, Bloom filter membership).</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Randomised quicksort, quickselect</span><h4>Las Vegas</h4><ul>
+      <li>Always correct</li>
+      <li>Random running time</li>
+      <li>Bad cases made improbable rather than impossible</li>
+      <li>No adversarial input can force them</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Freivalds, Miller–Rabin, Bloom filters</span><h4>Monte Carlo</h4><ul>
+      <li>Bounded running time</li>
+      <li>A small probability of a wrong answer</li>
+    </ul></div>
+  </div>
+  <p>The interview staples:</p>
   <ul>
     <li><strong>Fisher–Yates shuffle</strong>: for <var>i</var> from <var>n</var>&minus;1 down to 1, swap <var>a</var>[<var>i</var>] with <var>a</var>[<var>j</var>] for a uniform <var>j</var> in [0, <var>i</var>]. Every permutation has probability exactly \(1/n!\). The classic bug, choosing <var>j</var> from the whole array each time, produces \(n^n\) equally likely outcomes, which cannot divide evenly among \(n!\) permutations.</li>
     <li><strong>Reservoir sampling</strong>: keep the first <var>k</var> items; for the <var>i</var>-th item (1-based, <var>i</var> &gt; <var>k</var>) replace a uniformly chosen reservoir slot with probability <var>k</var>/<var>i</var>. Every item ends up in the sample with probability <var>k</var>/<var>n</var> without knowing <var>n</var> in advance.</li>
@@ -380,19 +440,19 @@ flowchart TD
   <p><strong>Reading the diagram:</strong> the order of questions is deliberate. Design questions and approximate-answer questions are checked first because they change the whole shape of the answer (a class with invariants; a sketch with an error budget). Structural signals come next (intervals, sorted input, contiguous windows, nearest-neighbour relations, trees, graphs), because they identify a specific technique with high confidence. "Optimum or count over choices" is checked late because many problems sound like optimisation but are solved by a structural technique (the minimum in a sliding window is a deque, not DP). Many real problems combine two boxes, for example Dijkstra plus DP counting (Chapter 7, G5) or a heap plus a hash map (top-k frequent). Treat the flowchart as a way to generate the first hypothesis, then validate it against your worked example and the constraints.</p>
 
   <h3>5.2 The interview as a flow</h3>
-<figure class="diagram">
+<figure class="diagram annotated">
 <pre class="mermaid">
 flowchart LR
-  C["Clarify: inputs, sizes, edges, output"] --&gt; E["Example by hand"]
+  C["❶ Clarify: inputs, sizes, edges, output"] --&gt; E["Example by hand"]
   E --&gt; B["Brute force with complexity"]
-  B --&gt; O["Optimise: find repeated work, pick a pattern"]
-  O --&gt; A{"Interviewer agrees with approach?"}
+  B --&gt; O["❷ Optimise: find repeated work, pick a pattern"]
+  O --&gt; A{"❸ Interviewer agrees with approach?"}
   A -- "no, revise" --&gt; O
-  A -- yes --&gt; K["Code: main function first, helpers after"]
-  K --&gt; T["Test: trace code on the example and edge cases"]
+  A -- yes --&gt; K["❹ Code: main function first, helpers after"]
+  K --&gt; T["❺ Test: trace code on the example and edge cases"]
   T --&gt; F{"Bug found?"}
   F -- "yes, fix" --&gt; K
-  F -- no --&gt; N["Analyse time and space, discuss scale and production follow-ups"]
+  F -- no --&gt; N["❻ Analyse time and space, discuss scale and production follow-ups"]
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
@@ -402,6 +462,14 @@ flowchart LR
   class A,F decision
   class N infra
 </pre>
+  <ol class="annotations">
+    <li><b>Clarify (3–5 minutes).</b> Restate the problem and ask about sizes, types, edges and output; the answers become your test cases (§4.1).</li>
+    <li><b>Optimise out loud (5–8 minutes).</b> Identify the repeated work in the brute force and ask which pattern removes it, using the constraints to aim (§4.1, §3.9).</li>
+    <li><b>Explicit agreement.</b> Propose the approach and its complexity and get agreement before coding (§4.1).</li>
+    <li><b>Code (12–15 minutes).</b> Main function first with well-named helpers, edge cases at the top, narrating intent rather than syntax (§4.1).</li>
+    <li><b>Test (5 minutes).</b> Trace the code, not the algorithm in your head, on the example and edge cases (§4.1).</li>
+    <li><b>Analyse and extend (3–5 minutes).</b> Complexity with a one-line justification, then the production view (§4.1).</li>
+  </ol>
 <figcaption>Figure 8.4 — The senior interview method as a loop with two checkpoints.</figcaption>
 </figure>
   <p><strong>Reading the diagram:</strong> the two decision points are where senior candidates differ. The first is the explicit agreement before coding: it prevents fifteen minutes spent implementing an approach the interviewer would have redirected. The second is the testing loop: tracing your own code and fixing it is evidence of exactly the verification skill that a senior engineer exercises in code review every day.</p>
@@ -497,6 +565,10 @@ xychart-beta
   y-axis "Bits per item" 0 --&gt; 16
   bar [9.6, 14.4]
 </pre>
+<ul class="chart-notes">
+  <li><b>9.6 bits</b> per item for 1% false positives with k = 7.</li>
+  <li><b>14.4 bits</b> per item for 0.1% with k = 10: each extra 4.8 bits cuts the rate tenfold.</li>
+</ul>
 <figcaption>Figure 8.9 — Bits per stored item at the two rates quoted above: a tenfold lower false-positive rate costs 4.8 more bits per item.</figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> memory grows with the logarithm of 1/p, not with p itself, so each extra decimal place of accuracy costs the same 4.8 bits per item. Neither bar depends on the size of the keys, which is why a Bloom filter over long URLs is as small as one over integers.</p>
@@ -528,6 +600,13 @@ xychart-beta
 
   <h3>6.9 Birthday bound: when random IDs collide</h3>
   <p>A frequent follow-up for randomised designs: with <var>n</var> random IDs drawn from \(N\) possible values, the probability of any collision is about \(1 - e^{-n^2/(2N)}\). Collisions become likely around \(n \approx \sqrt{N}\): with 32-bit IDs, at about 77,000 items the probability is roughly 50%. This is why request IDs and idempotency keys use 122 random bits (UUIDv4) and why the hash functions in sketches use 64-bit outputs.</p>
+  <div class="infographic">
+    <p class="ig-title">Numbers worth memorising from this section</p>
+    <div class="ig-item"><b>~120 MB</b><span class="ig-unit">Bloom filter, 10<sup>8</sup> keys at 1%</span><p>About 9.6 bits per item, versus several gigabytes for a hash set of strings (§6.1).</p></div>
+    <div class="ig-item"><b>0.81%</b><span class="ig-unit">HyperLogLog error in ~12 KB</span><p>16,384 registers of 6 bits each, the configuration Redis uses (§6.2).</p></div>
+    <div class="ig-item"><b>54 KB</b><span class="ig-unit">count-min sketch</span><p>About 13,600 counters for ε = 0.001 and δ = 0.01, for any number of distinct items (§6.3).</p></div>
+    <div class="ig-item"><b>~77,000</b><span class="ig-unit">32-bit IDs for a 50% collision</span><p>Collisions become likely around √N (§6.9).</p></div>
+  </div>
 </section>
 
 <section id="code">

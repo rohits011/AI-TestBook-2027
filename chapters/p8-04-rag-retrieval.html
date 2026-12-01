@@ -19,6 +19,62 @@
     <li><strong>Prerequisites:</strong> <a href="p7-03-attention-transformers-embeddings.html">embeddings and transformers</a>, <a href="p8-02-prompting-structured-tools.html">prompting and Spring AI's ChatClient</a>, PostgreSQL indexing (B-tree, GIN), and comfort with SQL CTEs.</li>
     <li><strong>You will be able to:</strong> design an indexing and query pipeline; pick a chunking strategy for a given corpus; choose and size an ANN index; decide between pgvector and a dedicated vector database; implement BM25 + vector hybrid search with RRF in one SQL statement; add a reranker; and build a golden set that tells you, with numbers, whether a change helped.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph IDXP["Indexing pipeline (asynchronous)"]
+    SRC["Source documents"]
+    PARSE["Parse to Markdown ❶"]
+    CHUNK["Chunk and enrich ❷"]
+    EMB["Embed passages"]
+  end
+  STORE[("Vector and lexical indexes")]
+  subgraph QP["Query pipeline (per request)"]
+    Q["User query"]
+    AUTH["Auth and ACL filter ❸"]
+    REW["Rewrite query"]
+    DENSE["Dense ANN search ❹"]
+    LEX["BM25 lexical search"]
+    FUSE["RRF fuse"]
+    RR["Cross-encoder rerank ❺"]
+    GEN["Generate, cite, validate ❻"]
+  end
+  SRC --> PARSE
+  PARSE --> CHUNK
+  CHUNK --> EMB
+  EMB --> STORE
+  Q --> AUTH
+  AUTH --> REW
+  REW --> DENSE
+  REW --> LEX
+  STORE -.-> DENSE
+  STORE -.-> LEX
+  DENSE --> FUSE
+  LEX --> FUSE
+  FUSE --> RR
+  RR -->|"pack to token budget"| GEN
+  class SRC,Q client
+  class PARSE,CHUNK,EMB service
+  class STORE data
+  class AUTH risk
+  class REW,DENSE,LEX,FUSE,RR service
+  class GEN infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Parse first.</b> Parsing quality caps everything downstream; convert everything to a normalised intermediate form such as Markdown with headings and tables preserved (§3.2).</li>
+    <li><b>Chunk with structure.</b> A chunk is the unit you embed, retrieve and cite; structure-aware, parent-child and contextual chunking trade precision against context (§3.3).</li>
+    <li><b>Filter from the token.</b> Tenant and groups are derived from the token and the IdP, never from the request body, and become a mandatory predicate on every retrieval call (§4.1).</li>
+    <li><b>Hybrid candidates.</b> Dense ANN and BM25 retrieval run in parallel and are merged with Reciprocal Rank Fusion, which rewards agreement between retrievers (§3.9, §4.4, §4.5).</li>
+    <li><b>Rerank for precision.</b> A cross-encoder scores query and passage together, so it reranks a few dozen candidates down to the best few (§3.10, §4.6).</li>
+    <li><b>Answer only from passages.</b> The model cites passage IDs, a post-check verifies every cited ID was provided, and telemetry records what was retrieved (§4.8).</li>
+  </ol>
+  <figcaption>The big picture: RAG as two loosely coupled pipelines sharing a store, an asynchronous indexing pipeline and a per-request query pipeline from ACL filter to cited answer.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -87,6 +143,19 @@ timeline
 
   <h3>3.1 The two pipelines</h3>
   <p>A RAG system is two loosely coupled pipelines sharing a store. The <strong>indexing pipeline</strong> runs asynchronously: source connector → parser → cleaner → chunker → enricher (titles, contextual summaries, metadata) → embedder → writer. It is a batch/stream ETL job with all the usual concerns — idempotency, incremental updates, deletes, back-pressure, reprocessing when you change the chunker. The <strong>query pipeline</strong> runs per request under a latency budget: authenticate → (optionally) rewrite the query → retrieve candidates (lexical and vector, filtered by ACL) → fuse → rerank → select and order context → generate with citations → validate. Keeping them separate lets you rebuild the index with a new chunker or embedding model while the old one keeps serving — the blue/green deployment pattern applied to an index.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Asynchronous ETL</span><h4>Indexing pipeline</h4><ul>
+      <li>Source connector → parser → cleaner → chunker → enricher → embedder → writer</li>
+      <li>A batch/stream ETL job</li>
+      <li>Usual concerns: idempotency, incremental updates, deletes, back-pressure, reprocessing when you change the chunker</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Per request, latency budget</span><h4>Query pipeline</h4><ul>
+      <li>Authenticate → rewrite (optionally) → retrieve candidates filtered by ACL → fuse → rerank → select and order context → generate with citations → validate</li>
+      <li>Runs per request under a latency budget</li>
+      <li>Keeps serving from the old index while a new one is rebuilt (blue/green)</li>
+    </ul></div>
+  </div>
 
   <h3>3.2 Parsing: garbage in, garbage retrieved</h3>
   <p>Real corpora are PDFs, DOCX, HTML, Markdown, Confluence storage format, slide decks and scanned images. Parsing quality caps everything downstream. The hard parts are: <strong>reading order</strong> in multi-column PDFs; <strong>tables</strong>, which naive text extraction flattens into number soup; <strong>headers, footers and page numbers</strong> repeated on every page that pollute chunks; <strong>headings</strong>, whose hierarchy you want to keep as metadata; and <strong>images and scans</strong>, which need OCR or a vision model. Practical options include Apache Tika (Spring AI's <code>TikaDocumentReader</code>), PDFBox, PyMuPDF, Unstructured, Docling, and vision-LLM-based extraction for the ugliest documents. Convert everything to a normalised intermediate form — Markdown with heading levels and tables preserved is a good choice — so the chunker sees structure, not bytes.</p>
@@ -94,15 +163,15 @@ timeline
 
   <h3>3.3 Chunking strategies</h3>
   <p>A chunk is the unit you embed, retrieve and cite. Too large, and the embedding averages several topics into a vector close to none of them, and you waste context tokens. Too small, and a chunk lacks the context to be understood ("It must be submitted within 30 days" — what must?). Strategies, from simplest to most elaborate:</p>
-  <ul>
-    <li><strong>Fixed-size</strong> windows of N tokens with an overlap of 10–20%. Predictable, fast, structure-blind. Overlap reduces the chance that an answer straddles a boundary but duplicates content.</li>
-    <li><strong>Recursive</strong> splitting: try to split on the strongest separator (blank lines between sections), and only if a piece is still too large fall back to weaker ones (paragraphs, sentences, words). This is LangChain's <code>RecursiveCharacterTextSplitter</code> idea and a sensible default for prose.</li>
-    <li><strong>Structure-aware</strong> splitting uses the document's own structure: Markdown/HTML headings, numbered clauses in contracts, functions and classes in code (via a parser such as tree-sitter), rows-with-header for tables. Each chunk carries its heading path ("Billing › Refunds › EU customers") as metadata and often as a prefix in the embedded text.</li>
-    <li><strong>Semantic</strong> chunking embeds each sentence and starts a new chunk where similarity between neighbouring sentences drops below a threshold. It adapts to topic shifts but costs an embedding per sentence at index time and is sensitive to the threshold; its gains over good structure-aware chunking are corpus-dependent <span class="tag opinion">Opinion</span>.</li>
-    <li><strong>Parent-child</strong> (small-to-big): index small child chunks (one or two paragraphs) for precise matching, but return their larger parent (the whole section) to the model. You get the matching precision of small vectors and the context of big ones. A variant is <em>sentence-window</em> retrieval: match a sentence, return it with ±k neighbours.</li>
-    <li><strong>Contextual retrieval</strong>: before embedding, use an LLM to write a one- or two-sentence description situating the chunk in its document ("This chunk is from ACME's 2025 EU refund policy, section on digital goods…") and prepend it to the chunk for both the embedding and the BM25 index. Anthropic reported that contextual embeddings plus contextual BM25 reduced top-20 retrieval failure rates by 49%, and by 67% when combined with reranking, on their evaluation sets <span class="tag fact">Verified</span> (<a href="https://www.anthropic.com/news/contextual-retrieval">source</a>). Prompt caching of the full document makes the per-chunk LLM calls affordable.</li>
-    <li><strong>Late chunking</strong> runs a long-context embedding model over the whole document and pools token embeddings per chunk afterwards, so each chunk vector "saw" the surrounding text. It needs an embedding model that exposes token-level outputs.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Simplest</span><h4>Fixed-size</h4><p><strong>Fixed-size</strong> windows of N tokens with an overlap of 10–20%. Predictable, fast, structure-blind. Overlap reduces the chance that an answer straddles a boundary but duplicates content.</p></div>
+    <div class="sb-step"><span class="sb-tag">Default for prose</span><h4>Recursive</h4><p><strong>Recursive</strong> splitting: try to split on the strongest separator (blank lines between sections), and only if a piece is still too large fall back to weaker ones (paragraphs, sentences, words). This is LangChain's <code>RecursiveCharacterTextSplitter</code> idea and a sensible default for prose.</p></div>
+    <div class="sb-step"><span class="sb-tag">Follows the document</span><h4>Structure-aware</h4><p><strong>Structure-aware</strong> splitting uses the document's own structure: Markdown/HTML headings, numbered clauses in contracts, functions and classes in code (via a parser such as tree-sitter), rows-with-header for tables. Each chunk carries its heading path ("Billing › Refunds › EU customers") as metadata and often as a prefix in the embedded text.</p></div>
+    <div class="sb-step"><span class="sb-tag">Splits on topic shifts</span><h4>Semantic</h4><p><strong>Semantic</strong> chunking embeds each sentence and starts a new chunk where similarity between neighbouring sentences drops below a threshold. It adapts to topic shifts but costs an embedding per sentence at index time and is sensitive to the threshold; its gains over good structure-aware chunking are corpus-dependent <span class="tag opinion">Opinion</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Small to big</span><h4>Parent-child</h4><p><strong>Parent-child</strong> (small-to-big): index small child chunks (one or two paragraphs) for precise matching, but return their larger parent (the whole section) to the model. You get the matching precision of small vectors and the context of big ones. A variant is <em>sentence-window</em> retrieval: match a sentence, return it with ±k neighbours.</p></div>
+    <div class="sb-step"><span class="sb-tag">LLM-written context</span><h4>Contextual retrieval</h4><p><strong>Contextual retrieval</strong>: before embedding, use an LLM to write a one- or two-sentence description situating the chunk in its document ("This chunk is from ACME's 2025 EU refund policy, section on digital goods…") and prepend it to the chunk for both the embedding and the BM25 index. Anthropic reported that contextual embeddings plus contextual BM25 reduced top-20 retrieval failure rates by 49%, and by 67% when combined with reranking, on their evaluation sets <span class="tag fact">Verified</span> (<a href="https://www.anthropic.com/news/contextual-retrieval">source</a>). Prompt caching of the full document makes the per-chunk LLM calls affordable.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pool after embedding</span><h4>Late chunking</h4><p><strong>Late chunking</strong> runs a long-context embedding model over the whole document and pools token embeddings per chunk afterwards, so each chunk vector "saw" the surrounding text. It needs an embedding model that exposes token-level outputs.</p></div>
+  </div>
 
   <h3>3.4 Embeddings and how to choose a model</h3>
   <p>An embedding model maps text to a fixed-length vector such that semantically similar texts are close under cosine similarity or dot product. For retrieval you want a <em>bi-encoder</em> trained contrastively on query–passage pairs (as covered in <a href="p7-03-attention-transformers-embeddings.html">Chapter 7.3</a>). Selection criteria, in the order that usually matters:</p>
@@ -121,12 +190,19 @@ timeline
 
   <h3>3.6 Exact versus approximate nearest neighbour</h3>
   <p>Exact k-NN scans every vector: \(O(N \cdot d)\). For 100K vectors that is a few milliseconds and perfectly fine — no index needed. At 10M+ vectors, you need an <strong>approximate nearest-neighbour (ANN)</strong> index that inspects a small fraction of vectors and returns most of the true neighbours. "Most" is the key word: ANN recall (the fraction of the true top-k returned) is a tunable knob, typically 0.90–0.99, traded against latency and memory. It is separate from, and multiplies with, the <em>relevance</em> recall of your embedding model.</p>
-  <ul>
-    <li><strong>HNSW</strong> (Hierarchical Navigable Small World): a multi-layer proximity graph. Upper layers are sparse "express lanes"; search greedily descends to layer 0 and does a best-first search keeping a candidate list of size <code>ef_search</code>. Parameters: <code>M</code> (links per node), <code>ef_construction</code> (build-time candidate list). Excellent recall/latency, supports incremental inserts, but memory-hungry and slow to build.</li>
-    <li><strong>IVF</strong> (inverted file): k-means the vectors into <code>lists</code> (nlist) clusters; at query time search only the <code>probes</code> (nprobe) nearest clusters. Faster to build and smaller than HNSW, but needs training data representative of the distribution and degrades when data drifts from the centroids.</li>
-    <li><strong>PQ</strong> (product quantisation): split each vector into m sub-vectors, quantise each to one of 256 centroids, store m bytes per vector. Distances are computed from lookup tables. Usually combined as IVF-PQ, with re-ranking of the shortlist using full-precision vectors. Scalar (int8) and binary quantisation are simpler cousins.</li>
-    <li><strong>DiskANN / Vamana</strong>: a graph index designed to live on SSD with compressed vectors in RAM, enabling billion-scale search on a single machine with few disk reads per query. Implementations include Microsoft's DiskANN, Milvus's DiskANN index, and Timescale's pgvectorscale extension for Postgres <span class="tag version">Version-sensitive · checked Nov 2026</span>.</li>
-  </ul>
+  <div class="infographic">
+    <p class="ig-title">Retrieval numbers worth remembering</p>
+    <div class="ig-item"><b>0.90–0.99</b><span class="ig-unit">typical ANN recall</span><p>The fraction of the true top-k an ANN index returns, a tunable knob traded against latency and memory.</p></div>
+    <div class="ig-item"><b>4 KB</b><span class="ig-unit">per 1,024-dim float32 vector</span><p>Matryoshka-trained models let you truncate to 256 or 512 dims with modest quality loss (§3.4).</p></div>
+    <div class="ig-item"><b>49%</b><span class="ig-unit">fewer top-20 retrieval failures</span><p>Anthropic's contextual embeddings plus contextual BM25, and 67% when combined with reranking, on their evaluation sets (§3.3).</p></div>
+    <div class="ig-item"><b>0.0308</b><span class="ig-unit">vs 0.0164 under RRF</span><p>A chunk ranked 3rd lexically and 7th semantically beats one ranked 1st semantically only (§4.5).</p></div>
+  </div>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Graph in memory</span><h4>HNSW</h4><p><strong>HNSW</strong> (Hierarchical Navigable Small World): a multi-layer proximity graph. Upper layers are sparse "express lanes"; search greedily descends to layer 0 and does a best-first search keeping a candidate list of size <code>ef_search</code>. Parameters: <code>M</code> (links per node), <code>ef_construction</code> (build-time candidate list). Excellent recall/latency, supports incremental inserts, but memory-hungry and slow to build.</p></div>
+    <div class="sb-step"><span class="sb-tag">Clusters</span><h4>IVF</h4><p><strong>IVF</strong> (inverted file): k-means the vectors into <code>lists</code> (nlist) clusters; at query time search only the <code>probes</code> (nprobe) nearest clusters. Faster to build and smaller than HNSW, but needs training data representative of the distribution and degrades when data drifts from the centroids.</p></div>
+    <div class="sb-step"><span class="sb-tag">Compressed vectors</span><h4>PQ</h4><p><strong>PQ</strong> (product quantisation): split each vector into m sub-vectors, quantise each to one of 256 centroids, store m bytes per vector. Distances are computed from lookup tables. Usually combined as IVF-PQ, with re-ranking of the shortlist using full-precision vectors. Scalar (int8) and binary quantisation are simpler cousins.</p></div>
+    <div class="sb-step"><span class="sb-tag">Graph on SSD</span><h4>DiskANN / Vamana</h4><p><strong>DiskANN / Vamana</strong>: a graph index designed to live on SSD with compressed vectors in RAM, enabling billion-scale search on a single machine with few disk reads per query. Implementations include Microsoft's DiskANN, Milvus's DiskANN index, and Timescale's pgvectorscale extension for Postgres <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  </div>
 
   <h3>3.7 Filtering: the part tutorials skip</h3>
   <p>Every production query has filters: tenant, ACL groups, language, document type, date. With an ANN index there are three strategies. <strong>Post-filtering</strong> retrieves top-<code>ef</code> candidates then drops those failing the filter — fast, but a selective filter (a user who can see 0.1% of documents) returns few or zero results. <strong>Pre-filtering</strong> computes the allowed set first and searches only within it — exact but can degrade to a brute-force scan. <strong>Filtered/in-graph search</strong> skips disallowed nodes during traversal but keeps going until k allowed results are found; Qdrant's payload-aware HNSW, Weaviate's ACORN-based filtering and pgvector 0.8's iterative index scans are versions of this. For hard multi-tenancy, physical separation (partition per tenant, collection per tenant, or a partial index) beats any filtering cleverness.</p>
@@ -245,6 +321,12 @@ xychart-beta
   y-axis "Milliseconds" 0 --> 320
   bar [2, 300, 20, 25, 60, 2]
 </pre>
+  <ul class="chart-notes">
+    <li><b>300 ms</b> the optional query rewrite, the largest retrieval stage, skipped when there is no history.</li>
+    <li><b>60 ms</b> cross-encoder rerank, the next largest.</li>
+    <li><b>25 ms</b> dense and lexical search together, because they run in parallel.</li>
+    <li><b>2 ms</b> each for auth plus filter derivation and for packing context.</li>
+  </ul>
 <figcaption>Figure 8.4.4 — The illustrative stage latencies from the table above. RRF (&lt;1 ms) is too small to plot; LLM generation (1,200–4,000 ms) is off this scale. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the optional rewrite call dominates retrieval latency, which is why it is skipped when there is no history; the reranker is the next largest and still small next to generation.</p>

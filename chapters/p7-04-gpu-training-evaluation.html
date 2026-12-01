@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> <a href="p7-01-neural-network-fundamentals.html">Neural Network Fundamentals</a> (backpropagation, SGD/Adam), <a href="p7-03-attention-transformers-embeddings.html">Attention, Transformers &amp; Embeddings</a> (the model we train here, and the parameter/FLOP counts of its §6), and <a href="p6-05-evaluation-tuning-interpretability.html">Evaluation &amp; Tuning</a> for classical metrics.</li>
     <li><strong>You will be able to:</strong> explain SIMT execution, Tensor Cores and the GPU memory hierarchy; place a kernel on a roofline and say whether it is compute- or bandwidth-bound; choose between FP32, TF32, FP16, BF16 and FP8 and explain loss scaling; build a data pipeline that keeps a GPU fed; write a training loop with accumulation, clipping, warmup-cosine schedules, early stopping and atomic resumable checkpoints; evaluate models with confidence intervals; make runs reproducible; profile and compile with PyTorch; explain DDP, NCCL all-reduce and FSDP; and estimate memory, time and cost of a training run from first principles.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph IN["Input pipeline"]
+    direction TB
+    DS[("Dataset on disk")]
+    DL["DataLoader workers, ahead of GPU ❶"]
+  end
+  subgraph STEP["One training step on each GPU"]
+    direction TB
+    FW["Forward in BF16 on Tensor Cores ❷"]
+    LO["Loss"]
+    BW["Backward: gradients"]
+    AR["All-reduce gradients via NCCL ❸"]
+    OP["Optimizer step and LR schedule"]
+  end
+  subgraph SAFE["Survive and judge"]
+    direction TB
+    CK[("Atomic checkpoint ❹")]
+    EV{"Held-out evaluation ❺"}
+  end
+  DS --> DL
+  DL --> FW
+  FW --> LO
+  LO --> BW
+  BW --> AR
+  AR --> OP
+  OP -->|"next batch"| FW
+  OP --> CK
+  OP --> EV
+  CK -.->|"resume after failure"| OP
+  class DS data
+  class DL client
+  class FW,LO,BW,OP service
+  class AR infra
+  class CK data
+  class EV decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Keep the GPU fed.</b> If producing a batch takes longer than the forward and backward pass, the GPU idles, so the pipeline must be parallel and ahead of the GPU (§3.8).</li>
+    <li><b>Mixed precision.</b> Each operation uses the cheapest format that is safe for it; on an H100 SXM, Tensor Cores give about 989 TFLOP/s for dense BF16 against about 67 TFLOP/s for FP32 on the regular cores (§3.3, §3.7).</li>
+    <li><b>Average the gradients.</b> With data parallelism every GPU computes its own gradients, and an all-reduce averages them so every replica applies the identical update (§4.7).</li>
+    <li><b>Assume failure.</b> A checkpoint holds everything needed to continue as if training never stopped, written atomically so a crash never corrupts it (§3.11, §6.6).</li>
+    <li><b>Judge on held-out data.</b> Validation loss falls, flattens, then rises as the model overfits; early stopping and a sound evaluation methodology decide what ships (§3.12, §3.13).</li>
+  </ol>
+  <figcaption>The big picture: a training run as a systems pipeline, from a data loader that keeps the GPU busy, through a mixed-precision step and gradient all-reduce, to checkpoints that survive failure and an evaluation that decides what ships.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -91,6 +144,21 @@ timeline
   <h3>3.1 Latency machines and throughput machines</h3>
   <p>A server CPU has tens of powerful cores, each with deep out-of-order pipelines, branch predictors and large caches. It is optimised for <em>latency</em>: finish one thread's instruction stream as fast as possible. A GPU has around a hundred or more <em>streaming multiprocessors</em> (SMs), each running thousands of lightweight threads. Individual threads are slow and simple; the GPU wins by having so many that while some wait for memory, others compute. It is optimised for <em>throughput</em>.</p>
   <p>Analogy: a CPU core is a senior engineer who solves any problem quickly; a GPU is a stadium of junior engineers who must all do the same step at the same time but together process a spreadsheet of a billion cells in seconds. Deep learning is the spreadsheet: a matrix multiplication of two 4,096 × 4,096 matrices is 137 billion floating-point operations, all independent multiply-adds.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Server CPU</span><h4>Latency machine</h4><ul>
+      <li>Tens of powerful cores</li>
+      <li>Deep out-of-order pipelines, branch predictors and large caches</li>
+      <li>Finishes one thread's instruction stream as fast as possible</li>
+      <li>A senior engineer who solves any problem quickly</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">GPU</span><h4>Throughput machine</h4><ul>
+      <li>Around a hundred or more streaming multiprocessors</li>
+      <li>Thousands of slow, simple, lightweight threads per SM</li>
+      <li>While some threads wait for memory, others compute</li>
+      <li>A stadium of junior engineers who all do the same step at the same time</li>
+    </ul></div>
+  </div>
 
   <h3>3.2 SIMT: threads, warps, blocks and SMs</h3>
   <p>CUDA's execution model is <strong>SIMT</strong>, single instruction, multiple threads. You write a <em>kernel</em>, a function executed by every thread, each using its thread index to pick its data element. Threads are grouped into <strong>blocks</strong> (up to 1,024 threads) that run on one SM and can share fast on-chip memory and synchronise. Blocks form a <strong>grid</strong> covering the whole problem. In hardware, an SM executes threads in <strong>warps</strong> of 32: one instruction is issued for all 32 threads at once.</p>
@@ -436,6 +504,13 @@ pie showData
   <p><strong>MFU</strong> (model FLOPs utilisation) is the fraction of peak the run actually achieves, counting only the 6ND "useful" FLOPs. Well-tuned large dense-transformer runs commonly report MFU in the 30–50% range on H100-class hardware; small models, short sequences and poor data pipelines are lower. <span class="tag illus">Illustrative</span></p>
   <p><strong>Small worked example.</strong> A 1B-parameter model trained on 20B tokens (about the compute-optimal 20 tokens per parameter suggested by the Chinchilla paper): C = 6 × 10⁹ × 2 × 10¹⁰ = 1.2 × 10²⁰ FLOPs. On 8 H100s at 40% MFU: 8 × 989 × 10¹² × 0.40 = 3.16 × 10¹⁵ FLOP/s, so t = 1.2 × 10²⁰ / 3.16 × 10¹⁵ ≈ 37,900 s ≈ <strong>10.5 hours</strong>, i.e. 84 GPU-hours. At an illustrative $3 per GPU-hour, about <strong>$250</strong>. <span class="tag illus">Illustrative</span></p>
   <p><strong>Frontier sanity check.</strong> Llama 3 405B was trained on about 15.6 trillion tokens: 6 × 405 × 10⁹ × 15.6 × 10¹² ≈ 3.8 × 10²⁵ FLOPs, matching Meta's reported training compute. On 16,384 H100s at an assumed 40% MFU, that is about 68 days of pure compute, consistent in order of magnitude with a run of a few months including interruptions and other phases. The arithmetic that sizes a $250 experiment also sizes a frontier model.</p>
+  <div class="infographic">
+    <p class="ig-title">The 6ND rule, worked</p>
+    <div class="ig-item"><b>6</b><span class="ig-unit">FLOPs per parameter per token</span><p>About 2 for the forward pass and 4 for the backward pass.</p></div>
+    <div class="ig-item"><b>1.2 × 10²⁰</b><span class="ig-unit">FLOPs</span><p>A 1B-parameter model trained on 20B tokens, about 20 tokens per parameter.</p></div>
+    <div class="ig-item"><b>≈ 10.5 hours</b><span class="ig-unit">84 GPU-hours</span><p>On 8 H100s at 40% MFU; about $250 at an illustrative $3 per GPU-hour <span class="tag illus">Illustrative</span>.</p></div>
+    <div class="ig-item"><b>≈ 3.8 × 10²⁵</b><span class="ig-unit">FLOPs, Llama 3 405B</span><p>About 15.6 trillion tokens, matching Meta's reported training compute.</p></div>
+  </div>
 
   <h3>6.4 Communication cost of data parallelism</h3>
   <p>A ring all-reduce of a buffer of S bytes across N GPUs, each link with bandwidth β per direction, takes about</p>
@@ -976,16 +1051,18 @@ def make_deterministic(seed: int) -&gt; None:
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Llama 3: failures as a design input</h3>
-  <p>Meta's Llama 3 paper describes pre-training the 405B model on up to 16,384 H100 GPUs and reports that, during a 54-day snapshot period, there were 466 job interruptions, 47 planned and 419 unexpected, with GPU failures (including NVLink) and HBM3 memory failures the leading categories; the team nevertheless reports more than 90% effective training time. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/2407.21783">Llama Team, "The Llama 3 Herd of Models", 2024</a>. Lesson: at scale, failure is a rate, not an event; checkpoint frequency, fast restart and automated diagnosis are throughput features.</p>
-  <h3>9.2 OPT-175B: the training logbook</h3>
-  <p>Meta AI published the day-by-day logbook of training OPT-175B on 992 A100 GPUs, documenting numerous restarts after hardware failures and loss divergences, and manual interventions such as lowering the learning rate and restarting from earlier checkpoints. <span class="tag fact">Verified</span> Sources: <a href="https://arxiv.org/abs/2205.01068">Zhang et al., "OPT: Open Pre-trained Transformer Language Models", 2022</a> and the <a href="https://github.com/facebookresearch/metaseq/tree/main/projects/OPT/chronicles">metaseq OPT chronicles</a>. Lesson: loss spikes and divergence are normal operational events in large runs; keep frequent checkpoints, monitor gradient norms, and plan for rollbacks.</p>
-  <h3>9.3 Mixed precision training</h3>
-  <p>Micikevicius et al. showed that FP16 storage and arithmetic with FP32 master weights and loss scaling matched FP32 accuracy across image classification, detection, speech, translation and language modelling, while roughly halving memory. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/1710.03740">"Mixed Precision Training", ICLR 2018</a>. Lesson: precision is an engineering choice with a well-understood recipe, not a gamble.</p>
-  <h3>9.4 ZeRO: memory redundancy as the bottleneck</h3>
-  <p>The ZeRO paper uses the example of a 7.5B-parameter model, which under mixed-precision Adam needs 120 GB of model states (16 bytes per parameter) and therefore cannot be trained with plain data parallelism on 32 GB GPUs, and shows that partitioning those states across data-parallel ranks lets memory per GPU fall with the number of GPUs. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/1910.02054">Rajbhandari et al., 2019</a>. Lesson: before buying bigger GPUs, remove redundant copies.</p>
-  <h3>9.5 Chinchilla: spend compute on data, not just parameters</h3>
-  <p>Hoffmann et al. trained over 400 models and concluded that for compute-optimal training, parameters and tokens should scale in roughly equal proportion; their 70B Chinchilla, trained on 1.4 trillion tokens with the same compute budget as the 280B Gopher, outperformed it. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/2203.15556">"Training Compute-Optimal Large Language Models", 2022</a>. Lesson: the 6ND budget can be split between N and D; the split is a design decision with a quantitative answer. (Production models are now often trained far beyond the compute-optimal token count, because a smaller model trained longer is cheaper to serve. <span class="tag opinion">Opinion</span>)</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Failures at scale</span><h3>9.1 Llama 3: failures as a design input</h3>
+      <p>Meta's Llama 3 paper describes pre-training the 405B model on up to 16,384 H100 GPUs and reports that, during a 54-day snapshot period, there were 466 job interruptions, 47 planned and 419 unexpected, with GPU failures (including NVLink) and HBM3 memory failures the leading categories; the team nevertheless reports more than 90% effective training time. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/2407.21783">Llama Team, "The Llama 3 Herd of Models", 2024</a>. Lesson: at scale, failure is a rate, not an event; checkpoint frequency, fast restart and automated diagnosis are throughput features.</p></div>
+    <div class="sb-step"><span class="sb-tag">A public logbook</span><h3>9.2 OPT-175B: the training logbook</h3>
+      <p>Meta AI published the day-by-day logbook of training OPT-175B on 992 A100 GPUs, documenting numerous restarts after hardware failures and loss divergences, and manual interventions such as lowering the learning rate and restarting from earlier checkpoints. <span class="tag fact">Verified</span> Sources: <a href="https://arxiv.org/abs/2205.01068">Zhang et al., "OPT: Open Pre-trained Transformer Language Models", 2022</a> and the <a href="https://github.com/facebookresearch/metaseq/tree/main/projects/OPT/chronicles">metaseq OPT chronicles</a>. Lesson: loss spikes and divergence are normal operational events in large runs; keep frequent checkpoints, monitor gradient norms, and plan for rollbacks.</p></div>
+    <div class="sb-step"><span class="sb-tag">Precision</span><h3>9.3 Mixed precision training</h3>
+      <p>Micikevicius et al. showed that FP16 storage and arithmetic with FP32 master weights and loss scaling matched FP32 accuracy across image classification, detection, speech, translation and language modelling, while roughly halving memory. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/1710.03740">"Mixed Precision Training", ICLR 2018</a>. Lesson: precision is an engineering choice with a well-understood recipe, not a gamble.</p></div>
+    <div class="sb-step"><span class="sb-tag">Memory redundancy</span><h3>9.4 ZeRO: memory redundancy as the bottleneck</h3>
+      <p>The ZeRO paper uses the example of a 7.5B-parameter model, which under mixed-precision Adam needs 120 GB of model states (16 bytes per parameter) and therefore cannot be trained with plain data parallelism on 32 GB GPUs, and shows that partitioning those states across data-parallel ranks lets memory per GPU fall with the number of GPUs. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/1910.02054">Rajbhandari et al., 2019</a>. Lesson: before buying bigger GPUs, remove redundant copies.</p></div>
+    <div class="sb-step"><span class="sb-tag">Compute-optimal</span><h3>9.5 Chinchilla: spend compute on data, not just parameters</h3>
+      <p>Hoffmann et al. trained over 400 models and concluded that for compute-optimal training, parameters and tokens should scale in roughly equal proportion; their 70B Chinchilla, trained on 1.4 trillion tokens with the same compute budget as the 280B Gopher, outperformed it. <span class="tag fact">Verified</span> Source: <a href="https://arxiv.org/abs/2203.15556">"Training Compute-Optimal Large Language Models", 2022</a>. Lesson: the 6ND budget can be split between N and D; the split is a design decision with a quantitative answer. (Production models are now often trained far beyond the compute-optimal token count, because a smaller model trained longer is cheaper to serve. <span class="tag opinion">Opinion</span>)</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">
@@ -1074,24 +1151,26 @@ flowchart TD
 
 <section id="production">
   <h2>13. Production Concerns</h2>
-  <h3>13.1 Performance</h3>
-  <p>Work through a fixed checklist: BF16 autocast on; TF32 enabled for any FP32 matmuls; fused attention (<code>scaled_dot_product_attention</code>) and fused AdamW; dimensions multiples of 64 (vocabulary padding); enough DataLoader workers with pinned memory; <code>torch.compile</code> tried and measured; batch large enough for high arithmetic intensity; no host syncs in the loop. Measure tokens/s and MFU before and after each change, with the profiler as the arbiter.</p>
-  <h3>13.2 Monitoring a training run</h3>
-  <ul>
-    <li>Training and validation loss, perplexity, and task metrics per checkpoint.</li>
-    <li>Gradient norm (pre-clipping): spikes precede loss divergence; persistent clipping means the learning rate may be too high.</li>
-    <li>Learning rate (to verify the schedule), loss scale (FP16), and fraction of skipped steps.</li>
-    <li>Throughput (tokens/s), MFU, step time distribution, data-loader wait time.</li>
-    <li>GPU memory peak (<code>max_memory_allocated</code>), temperature, ECC errors, NCCL timeouts, Xid errors from the driver.</li>
-  </ul>
-  <h3>13.3 Reliability</h3>
-  <p>Assume failure: atomic checkpoints at the Young interval (§6.6), automatic restart on failure (Kubernetes Job with backoff, Slurm requeue, or TorchElastic via <code>torchrun --max-restarts</code>), health checks that drain bad nodes, and alerting on stalled progress (no step logged in N minutes) rather than only on process death, because NCCL hangs leave processes alive but stuck. Set <code>NCCL</code>/process-group timeouts so hangs become crashes that trigger restarts.</p>
-  <h3>13.4 Cost</h3>
-  <p>Estimate before running (6ND, 16 bytes/param), track GPU-hours per experiment, kill runs early when validation curves are clearly worse than a baseline, use spot/preemptible capacity only with frequent checkpoints, and prefer smaller-scale ablations to choose hyperparameters before the expensive run. Cluster-level cost management is covered in <a href="p10-03-ai-infrastructure-gpus.html">Chapter 10.3</a>.</p>
-  <h3>13.5 Security</h3>
-  <p><code>torch.load</code> on an untrusted file is remote code execution via pickle: use <code>weights_only=True</code> or safetensors for anything downloaded. Treat training data as sensitive (PII, licences); restrict checkpoint buckets, because weights can memorise and leak training data. Pin and scan container images for training jobs as you would any production workload.</p>
-  <h3>13.6 Maintainability</h3>
-  <p>Configuration as code (one YAML or dataclass per run, logged with the run), an experiment tracker (MLflow, Weights &amp; Biases) recording code SHA, data version, environment and metrics, and evaluation suites versioned alongside the model. A training run should be reproducible from its tracked metadata by someone who was not there.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Checklist</span><h3>13.1 Performance</h3>
+      <p>Work through a fixed checklist: BF16 autocast on; TF32 enabled for any FP32 matmuls; fused attention (<code>scaled_dot_product_attention</code>) and fused AdamW; dimensions multiples of 64 (vocabulary padding); enough DataLoader workers with pinned memory; <code>torch.compile</code> tried and measured; batch large enough for high arithmetic intensity; no host syncs in the loop. Measure tokens/s and MFU before and after each change, with the profiler as the arbiter.</p></div>
+    <div class="sb-step"><span class="sb-tag">Signals</span><h3>13.2 Monitoring a training run</h3>
+      <ul>
+      <li>Training and validation loss, perplexity, and task metrics per checkpoint.</li>
+      <li>Gradient norm (pre-clipping): spikes precede loss divergence; persistent clipping means the learning rate may be too high.</li>
+      <li>Learning rate (to verify the schedule), loss scale (FP16), and fraction of skipped steps.</li>
+      <li>Throughput (tokens/s), MFU, step time distribution, data-loader wait time.</li>
+      <li>GPU memory peak (<code>max_memory_allocated</code>), temperature, ECC errors, NCCL timeouts, Xid errors from the driver.</li>
+      </ul></div>
+    <div class="sb-step"><span class="sb-tag">Assume failure</span><h3>13.3 Reliability</h3>
+      <p>Assume failure: atomic checkpoints at the Young interval (§6.6), automatic restart on failure (Kubernetes Job with backoff, Slurm requeue, or TorchElastic via <code>torchrun --max-restarts</code>), health checks that drain bad nodes, and alerting on stalled progress (no step logged in N minutes) rather than only on process death, because NCCL hangs leave processes alive but stuck. Set <code>NCCL</code>/process-group timeouts so hangs become crashes that trigger restarts.</p></div>
+    <div class="sb-step"><span class="sb-tag">Estimate first</span><h3>13.4 Cost</h3>
+      <p>Estimate before running (6ND, 16 bytes/param), track GPU-hours per experiment, kill runs early when validation curves are clearly worse than a baseline, use spot/preemptible capacity only with frequent checkpoints, and prefer smaller-scale ablations to choose hyperparameters before the expensive run. Cluster-level cost management is covered in <a href="p10-03-ai-infrastructure-gpus.html">Chapter 10.3</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Untrusted files</span><h3>13.5 Security</h3>
+      <p><code>torch.load</code> on an untrusted file is remote code execution via pickle: use <code>weights_only=True</code> or safetensors for anything downloaded. Treat training data as sensitive (PII, licences); restrict checkpoint buckets, because weights can memorise and leak training data. Pin and scan container images for training jobs as you would any production workload.</p></div>
+    <div class="sb-step"><span class="sb-tag">Config as code</span><h3>13.6 Maintainability</h3>
+      <p>Configuration as code (one YAML or dataclass per run, logged with the run), an experiment tracker (MLflow, Weights &amp; Biases) recording code SHA, data version, environment and metrics, and evaluation suites versioned alongside the model. A training run should be reproducible from its tracked metadata by someone who was not there.</p></div>
+  </div>
 </section>
 
 <section id="exercises">

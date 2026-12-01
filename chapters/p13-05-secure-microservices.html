@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> <a href="p11-01-security-foundations-owasp.html">security foundations and OWASP</a>, <a href="p11-02-identity-oauth-oidc-jwt.html">OAuth 2.0, OIDC and JWT</a>, <a href="p11-03-appsec-vulnerabilities.html">application vulnerabilities</a>, <a href="p11-04-crypto-cloud-supply-chain.html">cryptography, cloud and supply-chain security</a>, <a href="p12-02-docker-kubernetes-helm.html">Docker, Kubernetes and Helm</a>, <a href="p12-03-cicd-gitops-terraform.html">CI/CD and GitOps</a>, <a href="p2-08-microservices-resilience.html">microservices and resilience</a>.</li>
     <li><strong>You will be able to:</strong> design a zero-trust request path from browser to database; implement RFC 8693 token exchange in Spring Security 7 with Keycloak; verify delegated tokens and workload identity in Go; enforce mTLS and service-to-service allow-lists with Istio; write and test OPA policies; issue and rotate dynamic database credentials with Vault; sign images, attach SBOM and provenance and reject anything unsigned at admission; build a tamper-evident audit log; produce a STRIDE threat model; and wire security tests into CI.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Edge zone"]
+    U["Browser or API client"]
+    GW["Gateway verifies token ❶"]
+  end
+  subgraph MESH["Mesh zone: mTLS STRICT, default deny"]
+    PAY["payments-service"]
+    OPA["OPA decides, fails closed ❷"]
+    LED["ledger-service ❹"]
+  end
+  subgraph PLAT["Platform services"]
+    KC["Keycloak token exchange ❸"]
+    VA["Vault dynamic credentials ❺"]
+    ADM["Admission: signed images only ❻"]
+  end
+  subgraph DATA["Data and audit"]
+    DB[("PostgreSQL")]
+    AUD[("Hash-chained audit log")]
+  end
+  U --> GW
+  GW -->|"user token"| PAY
+  PAY -->|"input document"| OPA
+  PAY -->|"exchange for ledger audience"| KC
+  PAY -->|"delegated token over mTLS"| LED
+  VA -->|"expiring DB user"| LED
+  LED --> DB
+  PAY -->|"decision id"| AUD
+  ADM -.->|"admits pods"| PAY
+  ADM -.->|"admits pods"| LED
+  class U risk
+  class GW client
+  class PAY,OPA,LED service
+  class KC,VA,ADM infra
+  class DB,AUD data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Authenticate at the edge.</b> The gateway verifies tokens, applies rate limits, strips inbound headers that internal services treat as trusted, and makes no business authorisation decision (§4.2).</li>
+    <li><b>Decide by policy.</b> The service posts an input document to the OPA sidecar and fails closed: a timeout, an error or an undefined result is a deny; the decision id goes to the audit trail (§3.7, §4.5).</li>
+    <li><b>Exchange, do not forward.</b> RFC 8693 token exchange returns a new token whose <code>sub</code> is still the user, whose audience is the ledger, whose scope is reduced, and which records the actor (§3.5, §4.3).</li>
+    <li><b>Verify the workload too.</b> Every arrow between services is mTLS with SPIFFE identities, so the ledger can check that the bytes came from the payments workload (§3.4, §3.6, §4.4).</li>
+    <li><b>Secrets expire.</b> Vault creates a database role with a random password and a lease; if a credential leaks it works for at most hours and identifies the pod it was issued to (§3.8, §4.6).</li>
+    <li><b>Only signed images run.</b> The admission policy checks for a signature and an SBOM attestation from the release workflow before a pod starts (§3.9, §4.7).</li>
+  </ol>
+  <figcaption>The big picture: one payment request proves three identities, user, acting client and workload, at every hop, with a policy decision before any side effect, expiring credentials at the database and an admission gate that lets only signed images run.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -51,14 +103,24 @@
 
 <section id="history">
   <h2>2. History: From Perimeters to Zero Trust and Signed Supply Chains</h2>
-  <p><strong>Perimeters and Kerberos.</strong> Enterprise security in the 1990s was a castle: firewalls at the edge, trust inside. Kerberos (MIT, 1980s) already had the right ideas for distributed systems: tickets with lifetimes, mutual authentication and delegation. But most applications relied on the network boundary instead. The perimeter model failed as laptops, cloud services and partners blurred the inside and outside.</p>
-  <p><strong>Zero trust.</strong> John Kindervag at Forrester named "zero trust" around 2010. Google described its internal implementation, BeyondCorp, in a 2014 USENIX <em>;login:</em> article: access decisions based on device and user identity, not network location. NIST published SP 800-207, <em>Zero Trust Architecture</em>, in August 2020, which gave the industry common vocabulary: policy decision points, policy enforcement points and per-request evaluation.</p>
-  <p><strong>Tokens and delegation.</strong> OAuth 2.0 (RFC 6749, 2012) standardised delegated authorisation, JWT (RFC 7519, 2015) a compact signed token format, and OpenID Connect 1.0 (2014) identity on top of OAuth. RFC 8693, OAuth 2.0 Token Exchange (January 2020), defined how a service exchanges one token for another, including the <code>act</code> claim for delegation chains. RFC 9068 (2021) profiled JWT access tokens. Keycloak made standard token exchange officially supported in release 26.2 in 2025 <span class="tag version">Version-sensitive · checked Nov 2026</span>. In Spring, the authorization server project began in 2020 and was merged into Spring Security 7 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
-  <p><strong>Workload identity and meshes.</strong> SPIFFE (Secure Production Identity Framework For Everyone) started in 2017 to give every workload a cryptographic identity of the form <code>spiffe://trust-domain/path</code>, and its reference implementation SPIRE followed. Istio 1.0 (2018) and Linkerd brought automatic mTLS between pods. Istio's ambient mode (sidecar-less) became generally available in 2024.</p>
-  <p><strong>Policy as code.</strong> Open Policy Agent started in 2016 and graduated in the CNCF in 2021. OPA 1.0 (December 2024) made the <code>if</code> and <code>contains</code> keywords mandatory in Rego. AWS open-sourced the Cedar policy language in 2023, designed for fast, analysable authorisation decisions.</p>
-  <p><strong>Secrets.</strong> HashiCorp released Vault in 2015. Its dynamic secrets (credentials created on demand with a lease) changed the question from "how do we protect this password?" to "why does a long-lived password exist at all?".</p>
-  <p><strong>Software supply chain.</strong> The SolarWinds compromise (disclosed December 2020) and the Codecov bash uploader incident (2021) showed attackers targeting build systems instead of production. US Executive Order 14028 (May 2021) pushed SBOMs into procurement. Sigstore launched in 2021 for keyless signing backed by OIDC identities and a transparency log. Google and the OpenSSF published SLSA (Supply-chain Levels for Software Artifacts) in 2021; SLSA 1.0 followed in 2023, and SLSA 1.2 is current <span class="tag version">Version-sensitive · checked Nov 2026</span>. Log4Shell (December 2021) made "which of our services contain this library?" a question that only an SBOM inventory could answer quickly.</p>
-  <p><strong>Threat modelling.</strong> Loren Kohnfelder and Praerit Garg at Microsoft introduced STRIDE in 1999: Spoofing, Tampering, Repudiation, Information disclosure, Denial of service and Elevation of privilege. It remains the most practical checklist for walking a data-flow diagram, and the OWASP Top 10:2025 <span class="tag version">Version-sensitive · checked Nov 2026</span> remains the most practical list of what goes wrong in web applications.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">1980s–1990s</span><h4>Perimeters and Kerberos</h4>
+  <p><strong>Perimeters and Kerberos.</strong> Enterprise security in the 1990s was a castle: firewalls at the edge, trust inside. Kerberos (MIT, 1980s) already had the right ideas for distributed systems: tickets with lifetimes, mutual authentication and delegation. But most applications relied on the network boundary instead. The perimeter model failed as laptops, cloud services and partners blurred the inside and outside.</p></div>
+    <div class="sb-step"><span class="sb-tag">2010–2020</span><h4>Zero trust</h4>
+  <p><strong>Zero trust.</strong> John Kindervag at Forrester named "zero trust" around 2010. Google described its internal implementation, BeyondCorp, in a 2014 USENIX <em>;login:</em> article: access decisions based on device and user identity, not network location. NIST published SP 800-207, <em>Zero Trust Architecture</em>, in August 2020, which gave the industry common vocabulary: policy decision points, policy enforcement points and per-request evaluation.</p></div>
+    <div class="sb-step"><span class="sb-tag">2012–2025</span><h4>Tokens and delegation</h4>
+  <p><strong>Tokens and delegation.</strong> OAuth 2.0 (RFC 6749, 2012) standardised delegated authorisation, JWT (RFC 7519, 2015) a compact signed token format, and OpenID Connect 1.0 (2014) identity on top of OAuth. RFC 8693, OAuth 2.0 Token Exchange (January 2020), defined how a service exchanges one token for another, including the <code>act</code> claim for delegation chains. RFC 9068 (2021) profiled JWT access tokens. Keycloak made standard token exchange officially supported in release 26.2 in 2025 <span class="tag version">Version-sensitive · checked Nov 2026</span>. In Spring, the authorization server project began in 2020 and was merged into Spring Security 7 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">2017–2024</span><h4>Workload identity and meshes</h4>
+  <p><strong>Workload identity and meshes.</strong> SPIFFE (Secure Production Identity Framework For Everyone) started in 2017 to give every workload a cryptographic identity of the form <code>spiffe://trust-domain/path</code>, and its reference implementation SPIRE followed. Istio 1.0 (2018) and Linkerd brought automatic mTLS between pods. Istio's ambient mode (sidecar-less) became generally available in 2024.</p></div>
+    <div class="sb-step"><span class="sb-tag">2016–2024</span><h4>Policy as code</h4>
+  <p><strong>Policy as code.</strong> Open Policy Agent started in 2016 and graduated in the CNCF in 2021. OPA 1.0 (December 2024) made the <code>if</code> and <code>contains</code> keywords mandatory in Rego. AWS open-sourced the Cedar policy language in 2023, designed for fast, analysable authorisation decisions.</p></div>
+    <div class="sb-step"><span class="sb-tag">2015</span><h4>Secrets</h4>
+  <p><strong>Secrets.</strong> HashiCorp released Vault in 2015. Its dynamic secrets (credentials created on demand with a lease) changed the question from "how do we protect this password?" to "why does a long-lived password exist at all?".</p></div>
+    <div class="sb-step"><span class="sb-tag">2020–2023</span><h4>Software supply chain</h4>
+  <p><strong>Software supply chain.</strong> The SolarWinds compromise (disclosed December 2020) and the Codecov bash uploader incident (2021) showed attackers targeting build systems instead of production. US Executive Order 14028 (May 2021) pushed SBOMs into procurement. Sigstore launched in 2021 for keyless signing backed by OIDC identities and a transparency log. Google and the OpenSSF published SLSA (Supply-chain Levels for Software Artifacts) in 2021; SLSA 1.0 followed in 2023, and SLSA 1.2 is current <span class="tag version">Version-sensitive · checked Nov 2026</span>. Log4Shell (December 2021) made "which of our services contain this library?" a question that only an SBOM inventory could answer quickly.</p></div>
+    <div class="sb-step"><span class="sb-tag">1999 onward</span><h4>Threat modelling</h4>
+  <p><strong>Threat modelling.</strong> Loren Kohnfelder and Praerit Garg at Microsoft introduced STRIDE in 1999: Spoofing, Tampering, Repudiation, Information disclosure, Denial of service and Elevation of privilege. It remains the most practical checklist for walking a data-flow diagram, and the OWASP Top 10:2025 <span class="tag version">Version-sensitive · checked Nov 2026</span> remains the most practical list of what goes wrong in web applications.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -133,7 +195,12 @@ timeline
   <p>In a mesh, each pod gets a short-lived X.509 certificate whose URI SAN is its SPIFFE id, derived from its namespace and Kubernetes service account. The sidecar proxies (or ztunnel in ambient mode) perform the TLS handshake in both directions, so the application speaks plain HTTP to localhost while the network carries mTLS. Two Istio resources matter: <code>PeerAuthentication</code> with mode <code>STRICT</code> refuses plaintext, and <code>AuthorizationPolicy</code> allows requests only from listed principals (SPIFFE ids), methods and paths. Certificates rotate automatically, by default every day or so <span class="tag version">Version-sensitive · checked Nov 2026</span>, which removes certificate management from application teams.</p>
 
   <h3>3.7 Policy decision and enforcement points</h3>
-  <p>Zero-trust vocabulary separates the <strong>policy enforcement point</strong> (PEP), which intercepts a request and asks, from the <strong>policy decision point</strong> (PDP), which answers. Here the PEPs are the Spring Security filter chain (coarse: authenticated, right scope), the Istio sidecar (which workload may call) and the service code that calls OPA (fine-grained: this user, this account, this amount). The PDP is an OPA sidecar evaluating Rego policies loaded from a signed bundle. OPA returns a structured decision with reasons, and logs every decision with an id that the audit event references.</p>
+  <p>Zero-trust vocabulary separates the <strong>policy enforcement point</strong> (PEP), which intercepts a request and asks, from the <strong>policy decision point</strong> (PDP), which answers.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Intercepts and asks</span><h4>Enforcement points (PEP)</h4><p>Here the PEPs are the Spring Security filter chain (coarse: authenticated, right scope), the Istio sidecar (which workload may call) and the service code that calls OPA (fine-grained: this user, this account, this amount).</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Answers</span><h4>Decision point (PDP)</h4><p>The PDP is an OPA sidecar evaluating Rego policies loaded from a signed bundle. OPA returns a structured decision with reasons, and logs every decision with an id that the audit event references.</p></div>
+  </div>
 
   <h3>3.8 Dynamic secrets</h3>
   <p>Vault's database secrets engine holds an administrative connection to PostgreSQL. When a pod requests <code>database/creds/payments-rw</code>, Vault creates a new database role with a random password, grants it a predefined set of privileges, and returns it with a lease (for example one hour, renewable to 24 hours). When the lease expires or is revoked, Vault drops the role. The pod authenticates to Vault with its Kubernetes service account token, so there is no bootstrap secret. If a credential leaks, it works for at most hours, and it identifies which pod it was issued to.</p>
@@ -386,6 +453,13 @@ flowchart TB
 
   <h3>6.3 Credential age</h3>
   <p>With leases of default TTL \( t \) renewed up to a maximum \( t_{max} \), a credential's age when observed at a random time is uniform on \( [0, t_{max}] \), so the mean age is \( t_{max}/2 \). With \( t_{max} = 24 \) h, mean age is 12 h, which meets the success metric exactly. Compare a static password rotated quarterly: mean age about 45 days. Vault load is also predictable: \( P \) pods renewing every \( t/2 \) generate \( 2P/t \) renewals per unit time. 300 pods with one-hour leases create 600 renewals an hour, trivial for Vault, but database role creation at pod start bursts during a rolling deployment, so the database's connection and role limits need headroom.</p>
+  <div class="infographic">
+    <p class="ig-title">The worked numbers behind the design (Illustrative)</p>
+    <div class="ig-item"><b>&gt; 30×</b><span class="ig-unit">less token exposure</span><p>One 60-minute token forwarded to 4 services gives 120 service-minutes; a 5-minute user token with 2-minute exchanged tokens per audience gives 3.5 (§6.1).</p></div>
+    <div class="ig-item"><b>~100/s</b><span class="ig-unit">token exchanges at peak</span><p>400 ledger-bound calls per second with \( k = 4 \) calls per exchanged token (§6.2).</p></div>
+    <div class="ig-item"><b>12 h</b><span class="ig-unit">mean credential age</span><p>Leases renewed up to \( t_{max} = 24 \) h, compared with about 45 days for a static password rotated quarterly (§6.3).</p></div>
+    <div class="ig-item"><b>600/h</b><span class="ig-unit">Vault renewals</span><p>300 pods with one-hour leases renewing every \( t/2 \) (§6.3).</p></div>
+  </div>
 
   <h3>6.4 Risk scoring for the threat model</h3>
   <p>The STRIDE table in Section 7 ranks threats with a simple score: likelihood \( L \in \{1,2,3\} \) times impact \( I \in \{1,2,3\} \), giving 1–9. It is deliberately coarse. Its purpose is ordering work, not precise prediction, and teams argue less about a 3-point scale than about probabilities. A threat scoring 6 or more needs a control before launch; 3–4 needs an owner and a date; 1–2 is accepted and documented <span class="tag opinion">Opinion</span>.</p>

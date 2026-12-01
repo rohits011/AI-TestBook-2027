@@ -19,6 +19,57 @@
     <li><strong>Prerequisites:</strong> <a href="p3-01-complexity-arrays-hashing.html">Chapter 1 (complexity)</a>, <a href="p3-04-trees-heaps-tries.html">Chapter 4 (trees, heaps, tries)</a> and <a href="p3-05-graphs.html">Chapter 5 (DFS, cut property)</a>.</li>
     <li><strong>You will be able to:</strong> design recursive functions by stating the subproblem and trusting it; explain JVM stack frames, <code>StackOverflowError</code> and why Java has no tail-call elimination; convert recursion to iteration and to trampolines; solve recurrences with recursion trees and the master theorem; write the choose-explore-unchoose template for subsets, combinations, permutations and constraint problems; prune search trees effectively; prove greedy algorithms with "stays ahead" and exchange arguments; and produce a counterexample when greedy does not work.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  P["Problem as a sequence of decisions"]
+  subgraph REC["Recursion: decide once"]
+    C["Contract, base cases ❶"]
+    T["Trust smaller calls"]
+    S["JVM stack frames, -Xss ❷"]
+  end
+  subgraph BT["Backtracking: decide everything"]
+    CH["Choose"]
+    EX["Explore the subtree"]
+    UN["Un-choose exactly ❸"]
+    PR["Prune dead branches ❹"]
+  end
+  subgraph GR["Greedy: decide once, never revisit"]
+    G["Take locally best choice ❺"]
+    PF["Prove or find counterexample ❻"]
+  end
+  P --> C
+  C --> T
+  T --> S
+  P --> CH
+  CH --> PR
+  PR -->|"can still succeed"| EX
+  EX --> UN
+  UN -->|"next choice"| CH
+  P --> G
+  G --> PF
+  class P decision
+  class C,T service
+  class S infra
+  class CH,EX,UN service
+  class PR risk
+  class G service
+  class PF decision
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>State the contract.</b> Write one sentence saying what the function returns, answer the base cases first, then trust the calls on strictly smaller inputs: the inductive hypothesis (§3.1).</li>
+    <li><b>Recursion costs stack.</b> Each call pushes a frame; on 64-bit Linux HotSpot the default stack is 1 MB, and exceeding it throws <code>StackOverflowError</code> (§3.2, §6.7).</li>
+    <li><b>Choose, explore, un-choose.</b> For each available choice, apply it to the shared state, recurse, then undo it exactly (§3.7, §5.2).</li>
+    <li><b>Prune.</b> If a partial solution can no longer be completed, return immediately: this is where all the performance comes from (§3.7, §3.9).</li>
+    <li><b>Greedy choice.</b> Take the choice that looks best by a simple rule without revisiting it; this is correct when the greedy-choice property and optimal substructure hold (§3.11).</li>
+    <li><b>Prove it or break it.</b> Establish the greedy-choice property with "stays ahead" or an exchange argument, or produce a counterexample where a locally best choice blocks a better global solution (§3.11, §3.12, §6.3).</li>
+  </ol>
+  <figcaption>The big picture: three ways of attacking a problem made of decisions, from trusting smaller copies of itself, to exploring and pruning every sequence, to one provably safe local choice.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -127,6 +178,19 @@ timeline
 
   <h3>3.4 Recursion versus iteration</h3>
   <p>Every recursive algorithm can be written iteratively with an explicit stack, and every loop can be written recursively. The choice is about clarity and safety, not power. Recursion is clearer for tree-shaped work (traversals, divide and conquer, backtracking) because the call stack automatically stores and restores state. Iteration is safer when depth is large, and sometimes faster (no call overhead, though the JIT often inlines shallow recursion). In interviews, write the recursive version first when depth is bounded, state the depth, and offer the iterative version as a follow-up; when depth is input-controlled (a linked list of a million nodes, a grid flood fill), start iterative.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Tree-shaped work</span><h4>Recursion</h4><ul>
+      <li>Clearer for traversals, divide and conquer, backtracking</li>
+      <li>The call stack automatically stores and restores state</li>
+      <li>In interviews, write it first when depth is bounded, and state the depth</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Explicit stack</span><h4>Iteration</h4><ul>
+      <li>Safer when depth is large</li>
+      <li>Sometimes faster: no call overhead, though the JIT often inlines shallow recursion</li>
+      <li>Start here when depth is input-controlled</li>
+    </ul></div>
+  </div>
 
   <h3>3.5 Analysing recursive algorithms: recurrences</h3>
   <p>A recursive algorithm's running time satisfies a <strong>recurrence</strong>: the cost on input size \(n\) equals the cost of the recursive calls plus the non-recursive work. Three tools solve them:</p>
@@ -462,6 +526,10 @@ xychart-beta
   y-axis "Fuel in tank" 0 --> 7
   line [3, 6, 4, 2, 0]
 </pre>
+    <ul class="chart-notes">
+      <li><b>6</b> the peak tank after stations 3 and 4 build their surplus.</li>
+      <li><b>0</b> the tank on returning to station 3: it never drops below zero, so 3 is a valid start.</li>
+    </ul>
     <figcaption>Figure 6.5 — The tank levels listed in the trace for the winning start: the surplus built at stations 3 and 4 is spent on the three deficit stations and reaches exactly 0.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the line never drops below zero, which is what makes 3 a valid start. Because the net total is 0, the tank ends exactly empty on returning to station 3. Starting anywhere earlier would hit a negative tank at the first deficit station, which is what the one-pass algorithm detected when it moved the candidate start forward three times.</p>
@@ -601,6 +669,13 @@ flowchart LR
 
   <h3>6.7 Stack-depth arithmetic</h3>
   <p>With a 1 MB stack and frames of roughly 50–100 bytes for a small compiled method, you get on the order of \(10^4\) frames, consistent with the ~20,000 measured in §7. Consequences: recursion over a balanced tree of a billion nodes (depth 30) is fine; recursion over a linked list of 100,000 nodes or a 500 × 500 grid flood fill (up to 250,000 deep) is not. Divide and conquer that splits in half has depth \(\log_2 n\), safe for any \(n\); quicksort's recursion should recurse on the smaller side and loop on the larger to guarantee \(O(\log n)\) depth even in its worst case.</p>
+  <div class="infographic">
+    <p class="ig-title">How deep can you recurse on a default JVM stack?</p>
+    <div class="ig-item"><b>1 MB</b><span class="ig-unit">default stack</span><p>With frames of roughly 50–100 bytes, on the order of 10⁴ frames.</p></div>
+    <div class="ig-item"><b>~20,000</b><span class="ig-unit">frames measured</span><p>A trivial method, consistent with the arithmetic above.</p></div>
+    <div class="ig-item"><b>30</b><span class="ig-unit">depth: fine</span><p>A balanced tree of a billion nodes.</p></div>
+    <div class="ig-item"><b>250,000</b><span class="ig-unit">depth: not fine</span><p>A 500 × 500 grid flood fill, at worst.</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1222,45 +1297,27 @@ def fib(n: int) -&gt; int:
 <section id="applications">
   <h2>8. Applications in Backend Engineering</h2>
 
-  <h3>8.1 Recursion in parsers, serialisers and tree walks</h3>
-  <p>Recursive-descent parsing is recursion in its most practical form: one method per grammar rule, calling each other as the input nests (<code>parseValue</code> calls <code>parseObject</code> calls <code>parseValue</code>). JSON libraries, expression evaluators for rule engines and feature flags, SQL parsers and template engines are built this way, and A3 (decoding nested repeat counts) is a miniature of it. The production lesson is the depth limit: a request body of 100,000 nested <code>[</code> characters can overflow a recursive parser, which is why mature parsers enforce a maximum nesting depth (recent Jackson versions, for example, apply a configurable default nesting limit through <code>StreamReadConstraints</code> <span class="tag version">Version-sensitive · checked Nov 2026</span>). Apply the same discipline to your own recursive walks of configuration trees, ASTs, org charts and category hierarchies: validate depth at input, or iterate.</p>
-
-  <h3>8.2 Backtracking in regex engines</h3>
-  <p>Java's <code>java.util.regex</code>, like the engines of Perl, Python, JavaScript and PCRE, is a backtracking matcher: on a failed match it retries alternative ways of matching quantifiers and alternations. For most patterns this is fast; for patterns with nested or overlapping quantifiers such as <code>(a+)+$</code> or <code>(\w+\s?)*$</code> applied to a long non-matching input, the number of ways to split the input explodes exponentially: <strong>catastrophic backtracking</strong>. When the input is attacker-controlled, it is a denial-of-service vulnerability (ReDoS). Defences: avoid nested quantifiers over overlapping character classes; use possessive quantifiers (<code>a++</code>) or atomic groups (<code>(?&gt;...)</code>), which forbid backtracking into the group; bound input length before matching; and for untrusted patterns or inputs, use a linear-time engine based on automata (Google's RE2 and its Java port RE2/J), which trades some features (backreferences) for guaranteed linear time.</p>
-
-  <h3>8.3 Dependency resolution and configuration search</h3>
-  <p>Choosing package versions that satisfy all constraints is NP-complete in general, and real resolvers are backtracking searches with heavy pruning and heuristics: pip's resolver backtracks when it hits a conflict, Cargo's resolver backtracks with conflict caching, and some ecosystems (Dart's pub, uv) use the PubGrub algorithm, which learns from conflicts the way SAT solvers do. Maven avoids search entirely with "nearest wins" mediation, a greedy rule that is fast and predictable but can pick a version that does not satisfy every declared range. The same trade-off, exact search versus a greedy rule, appears in feature-flag targeting, tenant placement and configuration validation.</p>
-
-  <h3>8.4 Scheduling, placement and planning</h3>
-  <p>Most production schedulers are greedy because they must decide in milliseconds: the Kubernetes scheduler filters nodes that can run a pod and then picks the highest-scoring one, one pod at a time, without global re-optimisation; load balancers send each request to the least-loaded or a power-of-two-choices pick; job queues run the earliest-deadline or highest-priority job next. Greedy placement can be far from optimal (bin-packing fragmentation is the classic symptom), which is why systems add periodic rebalancing (descheduler, rebalancers in Kafka and Elasticsearch) or use constraint solvers (Timefold, formerly OptaPlanner; Google OR-Tools) for offline planning such as shift rosters and delivery routes, where backtracking search with branch and bound or local search is affordable.</p>
-
-  <h3>8.5 Compression and encoding</h3>
-  <p>Huffman coding is everywhere in the HTTP stack: DEFLATE (gzip, zlib, PNG) encodes literals, lengths and distances with Huffman codes, and HTTP/2's HPACK uses a fixed Huffman code for header strings. Variants matter in practice: DEFLATE uses <em>canonical</em>, length-limited Huffman codes so that only code lengths need to be transmitted and decoding tables stay small, and modern codecs (Zstandard, Brotli) combine Huffman or finite-state entropy coding with better modelling. Knowing why Huffman is optimal (§6.4) also tells you its limit: it assigns whole bits per symbol, so very skewed distributions are better served by arithmetic or ANS coding.</p>
-
-  <h3>8.6 Caching and resource allocation</h3>
-  <p>Belady's optimal cache eviction policy is greedy: evict the item whose next use is furthest in the future, provably optimal by an exchange argument, but it needs future knowledge, so real caches approximate it (LRU, LFU, ARC, TinyLFU in Caffeine). Rate-limit and quota allocation often use greedy water-filling (max-min fairness: satisfy the smallest demands fully, split the rest equally), which is optimal for its fairness objective. Interval-based greedy algorithms appear in calendar and booking services (minimum rooms = maximum overlap, D4) and in batching windows.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Recursive descent</span><h3>8.1 Recursion in parsers, serialisers and tree walks</h3><p>Recursive-descent parsing is recursion in its most practical form: one method per grammar rule, calling each other as the input nests (<code>parseValue</code> calls <code>parseObject</code> calls <code>parseValue</code>). JSON libraries, expression evaluators for rule engines and feature flags, SQL parsers and template engines are built this way, and A3 (decoding nested repeat counts) is a miniature of it. The production lesson is the depth limit: a request body of 100,000 nested <code>[</code> characters can overflow a recursive parser, which is why mature parsers enforce a maximum nesting depth (recent Jackson versions, for example, apply a configurable default nesting limit through <code>StreamReadConstraints</code> <span class="tag version">Version-sensitive · checked Nov 2026</span>). Apply the same discipline to your own recursive walks of configuration trees, ASTs, org charts and category hierarchies: validate depth at input, or iterate.</p></div>
+    <div class="sb-step"><span class="sb-tag">Backtracking matchers</span><h3>8.2 Backtracking in regex engines</h3><p>Java's <code>java.util.regex</code>, like the engines of Perl, Python, JavaScript and PCRE, is a backtracking matcher: on a failed match it retries alternative ways of matching quantifiers and alternations. For most patterns this is fast; for patterns with nested or overlapping quantifiers such as <code>(a+)+$</code> or <code>(\w+\s?)*$</code> applied to a long non-matching input, the number of ways to split the input explodes exponentially: <strong>catastrophic backtracking</strong>. When the input is attacker-controlled, it is a denial-of-service vulnerability (ReDoS). Defences: avoid nested quantifiers over overlapping character classes; use possessive quantifiers (<code>a++</code>) or atomic groups (<code>(?&gt;...)</code>), which forbid backtracking into the group; bound input length before matching; and for untrusted patterns or inputs, use a linear-time engine based on automata (Google's RE2 and its Java port RE2/J), which trades some features (backreferences) for guaranteed linear time.</p></div>
+    <div class="sb-step"><span class="sb-tag">Version search</span><h3>8.3 Dependency resolution and configuration search</h3><p>Choosing package versions that satisfy all constraints is NP-complete in general, and real resolvers are backtracking searches with heavy pruning and heuristics: pip's resolver backtracks when it hits a conflict, Cargo's resolver backtracks with conflict caching, and some ecosystems (Dart's pub, uv) use the PubGrub algorithm, which learns from conflicts the way SAT solvers do. Maven avoids search entirely with "nearest wins" mediation, a greedy rule that is fast and predictable but can pick a version that does not satisfy every declared range. The same trade-off, exact search versus a greedy rule, appears in feature-flag targeting, tenant placement and configuration validation.</p></div>
+    <div class="sb-step"><span class="sb-tag">Greedy schedulers</span><h3>8.4 Scheduling, placement and planning</h3><p>Most production schedulers are greedy because they must decide in milliseconds: the Kubernetes scheduler filters nodes that can run a pod and then picks the highest-scoring one, one pod at a time, without global re-optimisation; load balancers send each request to the least-loaded or a power-of-two-choices pick; job queues run the earliest-deadline or highest-priority job next. Greedy placement can be far from optimal (bin-packing fragmentation is the classic symptom), which is why systems add periodic rebalancing (descheduler, rebalancers in Kafka and Elasticsearch) or use constraint solvers (Timefold, formerly OptaPlanner; Google OR-Tools) for offline planning such as shift rosters and delivery routes, where backtracking search with branch and bound or local search is affordable.</p></div>
+    <div class="sb-step"><span class="sb-tag">Huffman everywhere</span><h3>8.5 Compression and encoding</h3><p>Huffman coding is everywhere in the HTTP stack: DEFLATE (gzip, zlib, PNG) encodes literals, lengths and distances with Huffman codes, and HTTP/2's HPACK uses a fixed Huffman code for header strings. Variants matter in practice: DEFLATE uses <em>canonical</em>, length-limited Huffman codes so that only code lengths need to be transmitted and decoding tables stay small, and modern codecs (Zstandard, Brotli) combine Huffman or finite-state entropy coding with better modelling. Knowing why Huffman is optimal (§6.4) also tells you its limit: it assigns whole bits per symbol, so very skewed distributions are better served by arithmetic or ANS coding.</p></div>
+    <div class="sb-step"><span class="sb-tag">Greedy eviction</span><h3>8.6 Caching and resource allocation</h3><p>Belady's optimal cache eviction policy is greedy: evict the item whose next use is furthest in the future, provably optimal by an exchange argument, but it needs future knowledge, so real caches approximate it (LRU, LFU, ARC, TinyLFU in Caffeine). Rate-limit and quota allocation often use greedy water-filling (max-min fairness: satisfy the smallest demands fully, split the rest equally), which is optimal for its fairness objective. Interval-based greedy algorithms appear in calendar and booking services (minimum rooms = maximum overlap, D4) and in batching windows.</p></div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Cloudflare's 2019 outage: catastrophic regex backtracking <span class="tag fact">Verified</span></h3>
-  <p>On 2 July 2019 Cloudflare's network served errors globally for about half an hour after a new web application firewall rule was deployed. Cloudflare's post-mortem (<a href="https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/">Details of the Cloudflare outage on July 2, 2019</a>) explains that the rule contained a regular expression whose backtracking behaviour consumed excessive CPU on every core handling HTTP traffic. The post-mortem walks through how the backtracking engine explores alternatives, and the remediations included moving to regex engines with run-time guarantees and adding CPU protections and staged rollouts for rule changes. The lesson for this chapter: backtracking is exponential in the worst case, and when the input is not under your control, either bound the search (time, steps, input size) or use an algorithm with a guaranteed bound.</p>
-
-  <h3>9.2 OWASP on ReDoS <span class="tag fact">Verified</span></h3>
-  <p>The OWASP community page on <a href="https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS">Regular expression Denial of Service</a> describes how backtracking engines evaluate all paths of a non-deterministic automaton on non-matching input and lists "evil" pattern shapes: grouping with repetition where the repeated group itself contains repetition or overlapping alternatives. It recommends reviewing patterns that process user input and testing them against crafted inputs. In Java, the practical controls are pattern review in code review, input length limits, possessive quantifiers, and RE2/J for untrusted patterns.</p>
-
-  <h3>9.3 pip's backtracking resolver <span class="tag fact">Verified</span></h3>
-  <p>pip's documentation on <a href="https://pip.pypa.io/en/stable/topics/dependency-resolution/">dependency resolution</a> explains that since pip 20.3 the resolver backtracks: when it discovers that the versions chosen so far conflict, it goes back and tries other versions of earlier packages. The documentation warns that this can take a long time when many versions must be tried, and recommends constraining versions to reduce the search space. This is backtracking in the field: correctness (a consistent environment) bought with worst-case exponential search, and pruning (constraints, better heuristics) as the main performance lever.</p>
-
-  <h3>9.4 DEFLATE and HPACK: Huffman codes in specifications <span class="tag fact">Verified</span></h3>
-  <p><a href="https://www.rfc-editor.org/rfc/rfc1951">RFC 1951</a> (DEFLATE, 1996) compresses blocks with either fixed or dynamic Huffman codes and specifies them in canonical form: codes are determined by their lengths, so a block header transmits only the code lengths. <a href="https://www.rfc-editor.org/rfc/rfc7541">RFC 7541</a> (HPACK, 2015) defines a static Huffman code, generated from statistics of a large sample of HTTP headers, for compressing header literals in HTTP/2. Both are direct descendants of the 1952 greedy algorithm; the engineering additions are canonical ordering (cheap to transmit and decode) and length limits (bounded decode tables).</p>
-
-  <h3>9.5 Kubernetes: greedy per-pod placement <span class="tag fact">Verified</span></h3>
-  <p>The Kubernetes documentation on the <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/">kube-scheduler</a> describes a two-step operation for each pod: filtering finds the nodes where the pod is feasible, and scoring ranks them; the pod goes to the highest-ranked node. Pods are placed one at a time, and the scheduler does not move already-running pods to make a better global arrangement. That is a greedy algorithm, chosen for speed and simplicity; the gap to optimal packing is addressed separately by tools such as the descheduler and by cluster autoscalers.</p>
-
-  <h3>9.6 Kotlin tailrec: tail-call elimination done by the compiler <span class="tag fact">Verified</span></h3>
-  <p>Kotlin's documentation on <a href="https://kotlinlang.org/docs/functions.html#tail-recursive-functions">tail recursive functions</a> explains that a function marked <code>tailrec</code>, whose recursive call is the last operation, is compiled into a fast and efficient loop, with a warning if the call is not actually in tail position. Because the JVM itself does not eliminate tail calls, this is done at compile time and only for direct self-recursion, exactly the "rewrite as a loop" transformation in §3.3. Java has no equivalent keyword, so in Java you perform the transformation yourself.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Catastrophic regex</span><h3>9.1 Cloudflare's 2019 outage: catastrophic regex backtracking <span class="tag fact">Verified</span></h3><p>On 2 July 2019 Cloudflare's network served errors globally for about half an hour after a new web application firewall rule was deployed. Cloudflare's post-mortem (<a href="https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/">Details of the Cloudflare outage on July 2, 2019</a>) explains that the rule contained a regular expression whose backtracking behaviour consumed excessive CPU on every core handling HTTP traffic. The post-mortem walks through how the backtracking engine explores alternatives, and the remediations included moving to regex engines with run-time guarantees and adding CPU protections and staged rollouts for rule changes. The lesson for this chapter: backtracking is exponential in the worst case, and when the input is not under your control, either bound the search (time, steps, input size) or use an algorithm with a guaranteed bound.</p></div>
+    <div class="sb-step"><span class="sb-tag">ReDoS</span><h3>9.2 OWASP on ReDoS <span class="tag fact">Verified</span></h3><p>The OWASP community page on <a href="https://owasp.org/www-community/attacks/Regular_expression_Denial_of_Service_-_ReDoS">Regular expression Denial of Service</a> describes how backtracking engines evaluate all paths of a non-deterministic automaton on non-matching input and lists "evil" pattern shapes: grouping with repetition where the repeated group itself contains repetition or overlapping alternatives. It recommends reviewing patterns that process user input and testing them against crafted inputs. In Java, the practical controls are pattern review in code review, input length limits, possessive quantifiers, and RE2/J for untrusted patterns.</p></div>
+    <div class="sb-step"><span class="sb-tag">Resolver backtracking</span><h3>9.3 pip's backtracking resolver <span class="tag fact">Verified</span></h3><p>pip's documentation on <a href="https://pip.pypa.io/en/stable/topics/dependency-resolution/">dependency resolution</a> explains that since pip 20.3 the resolver backtracks: when it discovers that the versions chosen so far conflict, it goes back and tries other versions of earlier packages. The documentation warns that this can take a long time when many versions must be tried, and recommends constraining versions to reduce the search space. This is backtracking in the field: correctness (a consistent environment) bought with worst-case exponential search, and pruning (constraints, better heuristics) as the main performance lever.</p></div>
+    <div class="sb-step"><span class="sb-tag">Canonical Huffman</span><h3>9.4 DEFLATE and HPACK: Huffman codes in specifications <span class="tag fact">Verified</span></h3><p><a href="https://www.rfc-editor.org/rfc/rfc1951">RFC 1951</a> (DEFLATE, 1996) compresses blocks with either fixed or dynamic Huffman codes and specifies them in canonical form: codes are determined by their lengths, so a block header transmits only the code lengths. <a href="https://www.rfc-editor.org/rfc/rfc7541">RFC 7541</a> (HPACK, 2015) defines a static Huffman code, generated from statistics of a large sample of HTTP headers, for compressing header literals in HTTP/2. Both are direct descendants of the 1952 greedy algorithm; the engineering additions are canonical ordering (cheap to transmit and decode) and length limits (bounded decode tables).</p></div>
+    <div class="sb-step"><span class="sb-tag">Filter and score</span><h3>9.5 Kubernetes: greedy per-pod placement <span class="tag fact">Verified</span></h3><p>The Kubernetes documentation on the <a href="https://kubernetes.io/docs/concepts/scheduling-eviction/kube-scheduler/">kube-scheduler</a> describes a two-step operation for each pod: filtering finds the nodes where the pod is feasible, and scoring ranks them; the pod goes to the highest-ranked node. Pods are placed one at a time, and the scheduler does not move already-running pods to make a better global arrangement. That is a greedy algorithm, chosen for speed and simplicity; the gap to optimal packing is addressed separately by tools such as the descheduler and by cluster autoscalers.</p></div>
+    <div class="sb-step"><span class="sb-tag">Compiler loops</span><h3>9.6 Kotlin tailrec: tail-call elimination done by the compiler <span class="tag fact">Verified</span></h3><p>Kotlin's documentation on <a href="https://kotlinlang.org/docs/functions.html#tail-recursive-functions">tail recursive functions</a> explains that a function marked <code>tailrec</code>, whose recursive call is the last operation, is compiled into a fast and efficient loop, with a warning if the call is not actually in tail position. Because the JVM itself does not eliminate tail calls, this is done at compile time and only for direct self-recursion, exactly the "rewrite as a loop" transformation in §3.3. Java has no equivalent keyword, so in Java you perform the transformation yourself.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

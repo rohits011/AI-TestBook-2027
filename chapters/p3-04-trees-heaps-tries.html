@@ -19,6 +19,51 @@
     <li><strong>Prerequisites:</strong> <a href="p3-01-complexity-arrays-hashing.html">Chapter 1 (complexity, hashing)</a>, <a href="p3-02-linked-lists-stacks-queues.html">Chapter 2 (stacks, queues, deques)</a>, <a href="p3-03-two-pointers-window-search.html">Chapter 3 (binary search)</a>; comfort with recursion and Java collections.</li>
     <li><strong>You will be able to:</strong> write any traversal recursively and iteratively without hesitation; design "return a value up, pass a constraint down" recursions; implement and reason about BST insert, delete, floor and ceiling; explain why AVL and red-black trees stay \(O(\log n)\) and when TreeMap beats HashMap; implement a binary heap and use PriorityQueue for top-k, k-way merge, scheduling and running medians; build a trie with autocomplete; and recognise which structure a problem is asking for within the first minute.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph BASE["Tree foundations"]
+    RT["Rooted tree of nodes"]
+    TV["Traversals and recursion ❶"]
+  end
+  subgraph ORD["Ordered keys"]
+    BST["BST invariant ❷"]
+    BAL["Rotations: AVL, red-black ❸"]
+    TM["TreeMap, NavigableMap"]
+  end
+  subgraph PRI["Priority"]
+    HP["Array heap invariant ❹"]
+    PQ["PriorityQueue: top-k, merge, median"]
+  end
+  subgraph PRE["Prefixes"]
+    TRI["Trie: path spells prefix ❺"]
+    AC["Ranked autocomplete"]
+  end
+  RT --> TV
+  RT -->|"left smaller, right greater"| BST
+  BST --> BAL
+  BAL --> TM
+  RT -->|"complete shape in array"| HP
+  HP --> PQ
+  RT -->|"character edges"| TRI
+  TRI --> AC
+  HP -.->|"heap of size k"| AC
+  class RT,TV client
+  class BST,BAL,HP,TRI service
+  class TM,PQ,AC infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Traverse and recurse.</b> Depth-first traversals differ only in when the node is visited relative to its subtrees, and every recursive traversal can be made iterative with an explicit stack (§3.3, §4.1).</li>
+    <li><b>Order by invariant.</b> In a BST all keys in the left subtree are less and all keys in the right subtree are greater, so search, insert and floor/ceiling follow a single root-to-leaf path in \(O(h)\) (§3.5).</li>
+    <li><b>Keep height logarithmic.</b> Rotations are local restructurings that preserve in-order sequence; AVL and red-black rules bound the height, and <code>TreeMap</code> is a red-black tree (§3.6, §3.7).</li>
+    <li><b>Only the root is ordered.</b> A binary heap is a complete binary tree stored in an array where each parent is no larger than its children; insert and extract-min are \(O(\log n)\) and peek is \(O(1)\) (§3.8).</li>
+    <li><b>Spell prefixes.</b> Each trie node represents the prefix spelled by the path to it, so insert and search cost \(O(L)\) independent of how many keys are stored; autocomplete can rank with a heap of size k (§3.9).</li>
+  </ol>
+  <figcaption>The big picture: three invariants on one rooted tree, ordered keys (BST and its balanced forms), priority (the array heap) and prefixes (the trie), and the JDK structures and patterns each one powers.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -122,10 +167,15 @@ timeline
 
   <h3>3.4 The two directions of information flow</h3>
   <p>Nearly every tree recursion is one of two shapes, or both combined:</p>
-  <ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Parameters flow to children</span><h4>Top-down</h4><ul>
     <li><strong>Top-down (pass state down)</strong>: the parent gives each child a parameter: the current depth, the running path sum, the allowed (low, high) key range for BST validation. Answers are recorded at the leaves or accumulated in a field.</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Summaries flow to parents</span><h4>Bottom-up</h4><ul>
     <li><strong>Bottom-up (return a summary up)</strong>: each call returns a small summary of its subtree: height, size, whether it is balanced, the best path that ends at this node. The parent combines children's summaries in \(O(1)\). The trick for hard problems (diameter, maximum path sum, house-robber on trees) is to return one thing up while updating a global best with something else, typically "best path through this node" versus "best path ending at this node".</li>
-  </ul>
+    </ul></div>
+  </div>
   <p>When a summary needs several values, return a small record (<code>record Info(int height, boolean balanced)</code>) rather than juggling fields; Java records make this idiomatic and allocation is cheap for escape-analysed short-lived objects.</p>
 
   <h3>3.5 Binary search trees</h3>
@@ -141,9 +191,16 @@ timeline
 
   <h3>3.6 Balanced BSTs: rotations, AVL and red-black</h3>
   <p>Balancing schemes restore a shape invariant after each insert or delete using <strong>rotations</strong>, local restructurings that preserve in-order sequence. A right rotation at node y with left child x makes x the subtree root, y its right child, and x's former right subtree becomes y's left subtree. A left rotation is the mirror image. Each rotation is \(O(1)\) pointer work.</p>
-  <ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Stricter balance, faster lookups</span><h4>AVL tree</h4><ul>
     <li><strong>AVL trees</strong> store each node's height and require the balance factor (left height minus right height) to be in {−1, 0, 1}. After insertion, walk up; at the first unbalanced node apply one of four cases: left-left (single right rotation), right-right (single left rotation), left-right (left rotation on the child, then right rotation), right-left (mirror). Height is at most about \(1.44 \log_2 n\), so lookups are slightly faster than in red-black trees; updates may rotate more, especially on delete (up to \(O(\log n)\) rotations).</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Fewer rotations, the JDK default</span><h4>Red-black tree</h4><ul>
     <li><strong>Red-black trees</strong> colour each node red or black with rules: the root is black; a red node has no red child; every path from a node to its descendant null links has the same number of black nodes (the black-height). These rules imply the longest path is at most twice the shortest, so height ≤ \(2\log_2(n+1)\). Insert recolours and performs at most two rotations; delete at most three. Fewer rotations make updates cheaper and the structure friendlier to persistence and concurrency, which is why red-black trees are the default in <code>java.util.TreeMap</code>, C++ <code>std::map</code> (in common implementations) and the Linux kernel.</li>
+    </ul></div>
+  </div>
+  <ul>
     <li>A red-black tree is an encoding of a <strong>2-3-4 tree</strong> (a B-tree of order 4): a black node with its red children forms one B-tree node. That correspondence is the cleanest way to understand why the rules work, and it ties directly to the B-trees of the database chapter and the widget in §5.</li>
   </ul>
   <p>Other balanced structures worth naming: <strong>treaps</strong> (BST by key, heap by random priority, expected \(O(\log n)\), easy split/merge), <strong>splay trees</strong> (recently accessed keys move to the root), <strong>skip lists</strong> (probabilistic levels of linked lists, easy to make lock-free; <code>ConcurrentSkipListMap</code>), and <strong>B-trees/B+trees</strong> (high fanout for block storage).</p>
@@ -163,16 +220,21 @@ timeline
   </ul>
   <p>Java's <code>PriorityQueue&lt;E&gt;</code> is an unbounded array-backed binary min-heap ordered by natural order or a comparator. Its iterator does <em>not</em> return elements in priority order (it walks the array), so <code>toString()</code> and stream operations over the queue are unsorted, a frequent debugging surprise. It is not thread-safe; <code>PriorityBlockingQueue</code> is the blocking concurrent variant, and <code>DelayQueue</code> and <code>ScheduledThreadPoolExecutor</code>'s internal queue are heaps keyed by time.</p>
   <p>Three heap patterns cover most problems:</p>
-  <ul>
-    <li><strong>Top-k with a bounded heap</strong>: to keep the k <em>largest</em> items from a stream, maintain a <em>min</em>-heap of size k; each new item is compared with the heap's minimum (the smallest of the current top k) and replaces it if larger. \(O(n \log k)\) time, \(O(k)\) memory, works on unbounded streams. The inversion (min-heap for largest) is the classic trip-up.</li>
-    <li><strong>K-way merge</strong>: to merge k sorted sequences, keep a heap of the current head of each, pop the smallest, push its successor from the same sequence. \(O(N \log k)\) for N total elements. This is how external merge sort and LSM-tree compaction merge sorted runs.</li>
-    <li><strong>Two heaps</strong>: a max-heap of the lower half and a min-heap of the upper half, kept within one element in size, give the running median in \(O(\log n)\) per insert and \(O(1)\) per query; the same split works for sliding-window medians with lazy deletion.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Pattern 1 · streams</span><h4>Top-k with a bounded heap</h4><p><strong>Top-k with a bounded heap</strong>: to keep the k <em>largest</em> items from a stream, maintain a <em>min</em>-heap of size k; each new item is compared with the heap's minimum (the smallest of the current top k) and replaces it if larger. \(O(n \log k)\) time, \(O(k)\) memory, works on unbounded streams. The inversion (min-heap for largest) is the classic trip-up.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pattern 2 · sorted runs</span><h4>K-way merge</h4><p><strong>K-way merge</strong>: to merge k sorted sequences, keep a heap of the current head of each, pop the smallest, push its successor from the same sequence. \(O(N \log k)\) for N total elements. This is how external merge sort and LSM-tree compaction merge sorted runs.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pattern 3 · medians</span><h4>Two heaps</h4><p><strong>Two heaps</strong>: a max-heap of the lower half and a min-heap of the upper half, kept within one element in size, give the running median in \(O(\log n)\) per insert and \(O(1)\) per query; the same split works for sliding-window medians with lazy deletion.</p></div>
+  </div>
 
   <h3>3.9 Tries</h3>
-  <p>A <strong>trie</strong> (prefix tree) stores strings by characters: the root represents the empty prefix; each edge is labelled with a character; each node represents the prefix spelled by the path to it and carries an end-of-word marker (and optionally a payload: a count, a value, a list of top suggestions). Insert and search cost \(O(L)\) for a key of length \(L\), independent of how many keys are stored, and <code>startsWith(prefix)</code> is also \(O(L)\). Enumerating all keys under a prefix costs \(O(L + \text{output size})\).</p>
-  <p>Child representation is the main design choice: a fixed array of 26 (fast, simple, wasteful for sparse alphabets and impossible for Unicode), a <code>HashMap&lt;Character, Node&gt;</code> (flexible, roughly ten times the memory per edge), or a sorted array of edges with binary search. <strong>Compressed tries</strong> (radix trees, PATRICIA) merge chains of single-child nodes into one edge labelled by a substring, reducing node count to at most 2× the number of keys; they are used in IP routing (longest-prefix match), HTTP routers, and Redis internals. <strong>Ternary search trees</strong> store one character per node with less/equal/greater children, trading speed for memory. For very large static vocabularies, search engines use <strong>finite-state transducers</strong> (Lucene's FST), which share suffixes as well as prefixes.</p>
-  <p>Autocomplete adds ranking: store a frequency or score at each word end, and either search the subtree under the prefix with a heap of size k at query time, or precompute and cache the top-k suggestions at every node (faster queries, more memory, harder updates). Production systems usually precompute and rebuild offline.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">The structure</span><h4>A prefix per node</h4>
+  <p>A <strong>trie</strong> (prefix tree) stores strings by characters: the root represents the empty prefix; each edge is labelled with a character; each node represents the prefix spelled by the path to it and carries an end-of-word marker (and optionally a payload: a count, a value, a list of top suggestions). Insert and search cost \(O(L)\) for a key of length \(L\), independent of how many keys are stored, and <code>startsWith(prefix)</code> is also \(O(L)\). Enumerating all keys under a prefix costs \(O(L + \text{output size})\).</p></div>
+    <div class="sb-step"><span class="sb-tag">The design choice</span><h4>Children and compression</h4>
+  <p>Child representation is the main design choice: a fixed array of 26 (fast, simple, wasteful for sparse alphabets and impossible for Unicode), a <code>HashMap&lt;Character, Node&gt;</code> (flexible, roughly ten times the memory per edge), or a sorted array of edges with binary search. <strong>Compressed tries</strong> (radix trees, PATRICIA) merge chains of single-child nodes into one edge labelled by a substring, reducing node count to at most 2× the number of keys; they are used in IP routing (longest-prefix match), HTTP routers, and Redis internals. <strong>Ternary search trees</strong> store one character per node with less/equal/greater children, trading speed for memory. For very large static vocabularies, search engines use <strong>finite-state transducers</strong> (Lucene's FST), which share suffixes as well as prefixes.</p></div>
+    <div class="sb-step"><span class="sb-tag">The application</span><h4>Ranked autocomplete</h4>
+  <p>Autocomplete adds ranking: store a frequency or score at each word end, and either search the subtree under the prefix with a heap of size k at query time, or precompute and cache the top-k suggestions at every node (faster queries, more memory, harder updates). Production systems usually precompute and rebuild offline.</p></div>
+  </div>
 </section>
 
 <section id="internals">
@@ -498,6 +560,12 @@ xychart-beta
   y-axis "Height in levels" 0 --> 70
   bar [19, 28, 40, 60]
 </pre>
+  <ul class="chart-notes">
+    <li><b>~19</b> levels for a perfect tree of one million keys, the floor every tree is measured against.</li>
+    <li><b>~28</b> levels at most for AVL, from \(h &lt; 1.4405 \log_2(n+2) - 0.3277\).</li>
+    <li><b>~40</b> levels at most for red-black, from \(h \le 2 \log_2(n+1)\): only about twice the perfect tree.</li>
+    <li><b>~60</b> levels expected for a random BST, about \(4.311 \ln n\).</li>
+  </ul>
     <figcaption>Figure 4.9 — Heights from the paragraph above for one million keys. The sorted-insert BST (height 999,999) is omitted because it would flatten every other bar.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the worst balanced tree (red-black, at most ~40) is only about twice as tall as a perfect tree, and even a random BST stays within ~60 levels on average. The missing fifth bar, the degenerate sorted-insert tree, is more than 16,000 times taller than the random BST, which is the real argument for balancing.</p>

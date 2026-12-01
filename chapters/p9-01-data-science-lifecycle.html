@@ -19,6 +19,50 @@
     <li><strong>Prerequisites:</strong> Comfortable Python; familiarity with SQL aggregates; you have run or read an A/B test result at least once.</li>
     <li><strong>You will be able to:</strong> run a disciplined EDA on a real dataset (NYC TLC trips), choose and interpret a hypothesis test, spot the classic A/B testing mistakes, explain NumPy strides and pandas Copy-on-Write, decide between pandas, Polars and DuckDB, take a notebook to a scheduled production job, and explain how data engineers, data scientists, analytics engineers and ML engineers divide the work.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  Q["Business question ❶"]
+  subgraph DATA["Data: engineers and analytics engineers"]
+    COL["Collection: where bias gets in ❷"]
+    CLN["Clean with counted rules"]
+  end
+  subgraph DS["Analysis: data scientists"]
+    EDA["EDA: look before testing ❸"]
+    ENG["Vectorized NumPy and pandas ❹"]
+    TEST["Hypothesis test or A/B ❺"]
+    EV{"Meets business criterion?"}
+  end
+  subgraph PRD["Production: ML engineers"]
+    NB["Notebook to scheduled job ❻"]
+    DEC["Decision, report or model"]
+  end
+  Q --> COL --> CLN --> EDA --> TEST --> EV
+  ENG -.->|"powers"| EDA
+  EV -->|"yes"| NB --> DEC
+  EV -->|"no, reframe"| Q
+  class Q client
+  class COL,CLN data
+  class EDA,TEST service
+  class ENG infra
+  class EV decision
+  class NB,DEC client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Start from the business.</b> Translate a fuzzy goal into a measurable objective and success criterion; arrows go back from evaluation to business understanding as often as they go forward to deployment (§3.1).</li>
+    <li><b>Bias enters at collection.</b> Data arrives from operational databases, event streams, third-party data and purpose-built collection; the analytical problem is bias (§3.3).</li>
+    <li><b>Look first.</b> Tukey's attitude, look at the data before you test hypotheses about it, is the ancestor of every <code>df.describe()</code> you will run (§2.1, §3.5).</li>
+    <li><b>Vectorize.</b> A NumPy ufunc does the type dispatch once and runs a tight compiled loop over raw buffers; the speedup is commonly two orders of magnitude (§4.2).</li>
+    <li><b>Test honestly.</b> With α = 0.05 and power 0.8, the handy rule is n ≈ 16σ²/δ² per arm, which is why small effects need very large samples (§6.4, §3.10).</li>
+    <li><b>Ship the notebook.</b> A notebook becomes a scheduled production job, parameterized and executed with papermill (§5.3, §7.8).</li>
+  </ol>
+  <figcaption>The big picture: a data science project as a loop, from a business question through collection, cleaning and EDA to a statistical test, and either back to the question or forward to a scheduled job and a decision, with each stage owned by a different data role.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -44,16 +88,22 @@
 
 <section id="history">
   <h2>2. History: From Exploratory Data Analysis to Lakehouse Notebooks</h2>
-  <h3>2.1 Statistics meets computing (1960s–1990s)</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Look first</span><h3>2.1 Statistics meets computing (1960s–1990s)</h3>
   <p>John Tukey argued in his 1962 paper <em>The Future of Data Analysis</em> that analysing data was a science in its own right, separate from mathematical statistics. His 1977 book <em>Exploratory Data Analysis</em> introduced the box plot and the stem-and-leaf display, and above all an attitude: look at the data before you test hypotheses about it. That attitude is the ancestor of every <code>df.describe()</code> you will run. The S language at Bell Labs (from 1976) and its open-source descendant R (first released publicly in the mid-1990s, version 1.0 in 2000) made that kind of interactive, plot-heavy analysis routine for statisticians.</p>
-  <h3>2.2 Process models: KDD and CRISP-DM (1996–2000)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Shared process</span><h3>2.2 Process models: KDD and CRISP-DM (1996–2000)</h3>
   <p>As companies began mining their transactional databases, practitioners needed a shared process. Fayyad, Piatetsky-Shapiro and Smyth described the <strong>KDD process</strong> (Knowledge Discovery in Databases) in 1996: selection, preprocessing, transformation, data mining, interpretation. In parallel, a consortium including Daimler-Benz, SPSS and NCR developed <strong>CRISP-DM</strong> (Cross-Industry Standard Process for Data Mining), starting in 1996 and publishing version 1.0 in 2000. Its six phases (business understanding, data understanding, data preparation, modelling, evaluation, deployment) are still the most widely cited lifecycle, mainly because they put <em>business understanding</em> first and draw the loops back explicitly.</p>
-  <h3>2.3 The Python scientific stack (2001–2015)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Python stack</span><h3>2.3 The Python scientific stack (2001–2015)</h3>
   <p>Fernando Pérez started IPython in 2001 as a better interactive shell. NumPy unified the earlier Numeric and Numarray array packages in 2006 under Travis Oliphant. Wes McKinney began pandas at AQR Capital in 2008 to bring R-style data frames to Python, and it was open-sourced in 2009. matplotlib (John Hunter, 2003) supplied plotting, scikit-learn (2007 onward) supplied classical ML. In 2014 the language-agnostic parts of IPython's notebook were spun out as <strong>Project Jupyter</strong> (Julia, Python, R). By the mid-2010s, "Python + pandas + Jupyter" had become the default environment for analysis in industry.</p>
-  <h3>2.4 The job title and the role split (2008–2020)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Roles split</span><h3>2.4 The job title and the role split (2008–2020)</h3>
   <p>The title "data scientist" is commonly credited to DJ Patil and Jeff Hammerbacher around 2008 at LinkedIn and Facebook; a 2012 <em>Harvard Business Review</em> article by Thomas Davenport and Patil famously called it "the sexiest job of the 21st century". Within a decade, the generalist role fractured. Companies discovered that most data science time went to plumbing, so <strong>data engineering</strong> became its own discipline; the rise of cloud warehouses and dbt (2016 onward) created <strong>analytics engineering</strong>; and the difficulty of keeping models alive in production created <strong>ML engineering</strong> and MLOps.</p>
-  <h3>2.5 Columnar memory and the dataframe renaissance (2016–2026)</h3>
-  <p>Apache Arrow (2016) defined a language-independent columnar in-memory format so that Python, R, Java, Rust and query engines could share data without serialization. pandas 2.0 (April 2023) made Arrow an optional backend for any column. Polars, a Rust dataframe library started by Ritchie Vink in 2020, built a query optimizer and multithreaded execution on top of Arrow and became the main alternative to pandas. DuckDB (first released 2019) brought an embedded columnar SQL engine into the notebook. pandas 3.0 (released January 2026) made Copy-on-Write the only behaviour and a dedicated string dtype the default, backed by PyArrow when installed <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Columnar era</span><h3>2.5 Columnar memory and the dataframe renaissance (2016–2026)</h3>
+  <p>Apache Arrow (2016) defined a language-independent columnar in-memory format so that Python, R, Java, Rust and query engines could share data without serialization. pandas 2.0 (April 2023) made Arrow an optional backend for any column. Polars, a Rust dataframe library started by Ritchie Vink in 2020, built a query optimizer and multithreaded execution on top of Arrow and became the main alternative to pandas. DuckDB (first released 2019) brought an embedded columnar SQL engine into the notebook. pandas 3.0 (released January 2026) made Copy-on-Write the only behaviour and a dedicated string dtype the default, backed by PyArrow when installed <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  </div>
   <div class="callout note"><p class="callout-title">Why the history matters</p><p>Each step removed a bottleneck: Tukey removed "test before you look", CRISP-DM removed "model before you understand the business", the Python stack removed licensing and language barriers, and Arrow removed serialization between tools. The current bottleneck is reproducibility and hand-offs between roles, which is why so much of this part of the book is about pipelines, contracts and orchestration.</p></div>
 <figure class="diagram">
 <pre class="mermaid">
@@ -244,12 +294,12 @@ flowchart TD
 
   <h3>3.12 The roles: DE, DS, AE and MLE</h3>
   <p>The four data roles map neatly onto backend concepts you know.</p>
-  <ul>
-    <li><strong>Data engineer (DE)</strong> builds and runs the platform and pipelines that move data reliably: ingestion (CDC, Kafka, APIs), storage (lake, warehouse, table formats), batch and stream processing (Spark, Flink), orchestration, and data quality at the raw and integrated layers. Closest analogue: the platform/infrastructure team that runs Kafka and Postgres for everyone.</li>
-    <li><strong>Analytics engineer (AE)</strong> turns integrated data into clean, tested, documented business models in the warehouse, usually with SQL and dbt: dimensions, facts, metrics definitions. Closest analogue: the team that owns the domain model and its migrations, but for analytical tables.</li>
-    <li><strong>Data scientist (DS)</strong> answers questions and builds models: EDA, experiments, statistical inference, prototyping predictive models, and communicating results to decision makers. Closest analogue: a product-minded engineer whose deliverable is evidence rather than features.</li>
-    <li><strong>ML engineer (MLE)</strong> productionizes models: feature pipelines, training pipelines, model registry, serving, monitoring, retraining. Closest analogue: you, building and operating a latency-sensitive service, except the core logic is a learned artifact that degrades as the world changes.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Platform</span><h4>Data engineer</h4><p><strong>Data engineer (DE)</strong> builds and runs the platform and pipelines that move data reliably: ingestion (CDC, Kafka, APIs), storage (lake, warehouse, table formats), batch and stream processing (Spark, Flink), orchestration, and data quality at the raw and integrated layers. Closest analogue: the platform/infrastructure team that runs Kafka and Postgres for everyone.</p></div>
+    <div class="sb-step"><span class="sb-tag">Modelled tables</span><h4>Analytics engineer</h4><p><strong>Analytics engineer (AE)</strong> turns integrated data into clean, tested, documented business models in the warehouse, usually with SQL and dbt: dimensions, facts, metrics definitions. Closest analogue: the team that owns the domain model and its migrations, but for analytical tables.</p></div>
+    <div class="sb-step"><span class="sb-tag">Evidence</span><h4>Data scientist</h4><p><strong>Data scientist (DS)</strong> answers questions and builds models: EDA, experiments, statistical inference, prototyping predictive models, and communicating results to decision makers. Closest analogue: a product-minded engineer whose deliverable is evidence rather than features.</p></div>
+    <div class="sb-step"><span class="sb-tag">Production models</span><h4>ML engineer</h4><p><strong>ML engineer (MLE)</strong> productionizes models: feature pipelines, training pipelines, model registry, serving, monitoring, retraining. Closest analogue: you, building and operating a latency-sensitive service, except the core logic is a learned artifact that degrades as the world changes.</p></div>
+  </div>
   <p>The boundaries move by company size. In a startup, one person does all four. At scale, the hand-off <em>interfaces</em> (raw tables with contracts, modelled tables with tests, feature definitions, registered model versions) matter more than who sits where. Section 5 draws these hand-offs as a diagram, and Chapter 9.4 returns to them once you have seen the tooling.</p>
 </section>
 
@@ -505,6 +555,13 @@ flowchart TB
 
   <h3>6.6 Multiple comparisons and peeking, quantified</h3>
   <p>If you test \( m \) independent true-null metrics at level \( \alpha \), the chance of at least one false positive is \( 1-(1-\alpha)^m \). For \( m = 20 \) that is \( 1 - 0.95^{20} \approx 0.64 \). Bonferroni controls this by testing each at \( \alpha/m \). Peeking is the same problem in time: each look is another test, so checking daily over a month and stopping at the first \( p &lt; 0.05 \) can push the actual false positive rate well above the nominal 5%; simulations in the experimentation literature show inflation to several times the nominal rate depending on the number of looks. Exercise 3 asks you to measure it yourself.</p>
+  <div class="infographic">
+    <p class="ig-title">Experiment arithmetic worth remembering</p>
+    <div class="ig-item"><b>16σ²/δ²</b><span class="ig-unit">users per arm</span><p>The handy sample-size rule at α = 0.05 and power 0.8 (§6.4).</p></div>
+    <div class="ig-item"><b>760,000</b><span class="ig-unit">users per arm</span><p>Illustrative: a 5% conversion rate and a 2% relative lift (absolute δ = 0.001) (§6.4).</p></div>
+    <div class="ig-item"><b>36%</b><span class="ig-unit">CUPED variance cut</span><p>With ρ = 0.6, variance drops 36%, which cuts the required sample by the same fraction (§6.5).</p></div>
+    <div class="ig-item"><b>0.64</b><span class="ig-unit">false-positive chance</span><p>Testing 20 independent true-null metrics at α = 0.05 gives 1 − 0.95<sup>20</sup> ≈ 0.64 (§6.6).</p></div>
+  </div>
 
   <h3>6.7 Correlation coefficients</h3>
   \[ r = \frac{\sum (x_i-\bar{x})(y_i-\bar{y})}{\sqrt{\sum (x_i-\bar{x})^2}\sqrt{\sum (y_i-\bar{y})^2}} \]
@@ -951,16 +1008,22 @@ papermill notebooks/daily_tip_report.ipynb /tmp/ci_run.ipynb -p trips_url tests/
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Netflix: notebooks as a production interface</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Notebooks in production</span><h3>9.1 Netflix: notebooks as a production interface</h3>
   <p><span class="tag fact">Verified</span> Netflix's data platform team described in 2018 how they made notebooks a first-class part of the platform, and created and open-sourced <strong>papermill</strong> to parameterize and execute notebooks, storing the executed output notebooks as immutable records of each run, along with a companion post on scheduling notebooks through their workflow system. The design point worth copying is that the executed notebook is both the log and the report: when a scheduled job fails, the engineer opens the output notebook at the failing cell, with all prior outputs intact. Sources: <a href="https://netflixtechblog.com/notebook-innovation-591ee3221233">Beyond Interactive: Notebook Innovation at Netflix</a> and <a href="https://netflixtechblog.com/scheduling-notebooks-348e6c14cfd6">Part 2: Scheduling Notebooks at Netflix</a>.</p>
-  <h3>9.2 Airbnb Minerva: one definition per metric</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">One metric definition</span><h3>9.2 Airbnb Minerva: one definition per metric</h3>
   <p><span class="tag fact">Verified</span> Airbnb's data team wrote in 2021 that different teams were reporting different numbers for what should have been the same metric, and built <strong>Minerva</strong>, a metric platform that serves as a single source of truth for analytics, reporting and experimentation, managing a metric from definition through computation, serving and retirement. The lesson for this chapter: EDA and A/B analysis are only as trustworthy as the metric definitions they consume, which is the analytics engineering interface in Figure 9.6. Source: <a href="https://medium.com/airbnb-engineering/how-airbnb-achieved-metric-consistency-at-scale-f23cc53dea70">How Airbnb Achieved Metric Consistency at Scale</a>.</p>
-  <h3>9.3 Microsoft ExP: CUPED variance reduction</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Variance reduction</span><h3>9.3 Microsoft ExP: CUPED variance reduction</h3>
   <p><span class="tag fact">Verified</span> Deng, Xu, Kohavi and Walker introduced CUPED (Controlled-experiment Using Pre-Experiment Data) at WSDM 2013, showing that using pre-experiment covariates can substantially reduce metric variance in online experiments at Bing, which translates directly into smaller required sample sizes or shorter experiments. The technique has since been adopted by many experimentation platforms. Source: <a href="https://exp-platform.com/Documents/2013-02-CUPED-ImprovingSensitivityOfControlledExperiments.pdf">Improving the Sensitivity of Online Controlled Experiments by Utilizing Pre-Experiment Data</a>.</p>
-  <h3>9.4 Uber Michelangelo: why data preparation dominates</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Data preparation</span><h3>9.4 Uber Michelangelo: why data preparation dominates</h3>
   <p><span class="tag fact">Verified</span> When Uber introduced its Michelangelo ML platform in 2017, the announcement noted that building and managing data pipelines is typically one of the most costly pieces of a complete ML solution, and the platform invested heavily in a shared feature store and data management layer. This is the CRISP-DM "data preparation" phase showing up as platform architecture. Source: <a href="https://www.uber.com/blog/michelangelo-machine-learning-platform/">Meet Michelangelo: Uber's Machine Learning Platform</a>.</p>
-  <h3>9.5 Twelve metric interpretation pitfalls</h3>
-  <p><span class="tag fact">Verified</span> Dmitriev and colleagues at Microsoft catalogued twelve common pitfalls in interpreting metrics from online controlled experiments (KDD 2017), including sample ratio mismatch, misinterpreting ratio metrics, and telemetry loss biased by treatment. It is the best single checklist to read before your first experiment readout. Source: <a href="https://exp-platform.com/Documents/2017-08%20KDDMetricInterpretationPitfalls.pdf">A Dirty Dozen: Twelve Common Metric Interpretation Pitfalls in Online Controlled Experiments</a>.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Readout checklist</span><h3>9.5 Twelve metric interpretation pitfalls</h3>
+  <p><span class="tag fact">Verified</span> Dmitriev and colleagues at Microsoft catalogued twelve common pitfalls in interpreting metrics from online controlled experiments (KDD 2017), including sample ratio mismatch, misinterpreting ratio metrics, and telemetry loss biased by treatment. It is the best single checklist to read before your first experiment readout. Source: <a href="https://exp-platform.com/Documents/2017-08%20KDDMetricInterpretationPitfalls.pdf">A Dirty Dozen: Twelve Common Metric Interpretation Pitfalls in Online Controlled Experiments</a>.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

@@ -19,6 +19,62 @@
     <li><strong>Prerequisites:</strong> Chapter 12.2 (Kubernetes: Pods, Services, DaemonSets, probes), 12.4 (Lumen on EKS). Comfort with Spring Boot Actuator and Logback.</li>
     <li><strong>You will be able to:</strong> explain the difference between monitoring and observability and between the four signals; estimate and control metric cardinality; describe the Prometheus TSDB (head block, WAL, chunks, compaction) and the alert path through Alertmanager; write PromQL for rates, ratios, quantiles and SLOs; instrument Spring Boot with Micrometer and OpenTelemetry, Python and Go with the OTel SDKs; configure an OpenTelemetry Collector with tail sampling; propagate W3C trace context; and design a cost-aware structured logging pipeline on Loki or Elasticsearch.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph APP["Lumen request path"]
+    GW["edge-gateway (Go) ❶"]
+    ORD["orders-service (Java)"]
+    AS["assist-service (Python)"]
+  end
+  subgraph COL["Collection"]
+    AG["otel-agent DaemonSet ❸"]
+    TS["otel-gateway tail sampling"]
+    PR["Prometheus scrape and rules ❷"]
+  end
+  subgraph STORE["Backends"]
+    MI["Mimir metrics"]
+    TE["Tempo traces"]
+    LO["Loki logs ❹"]
+  end
+  AM["Alertmanager routes the page ❺"]
+  GR["Grafana: alert to line of code ❻"]
+  GW -->|"traceparent"| ORD
+  ORD -->|"traceparent"| AS
+  GW -->|"OTLP spans"| AG
+  ORD -->|"OTLP spans, JSON logs"| AG
+  AS -->|"OTLP spans"| AG
+  PR -->|"scrape"| ORD
+  AG -->|"keyed by trace ID"| TS
+  TS --> TE
+  AG --> LO
+  PR -->|"remote write"| MI
+  PR -->|"alerts"| AM
+  AM --> GR
+  MI --> GR
+  TE --> GR
+  LO --> GR
+  class GW,ORD,AS service
+  class AG,TS,PR infra
+  class MI,TE,LO data
+  class AM risk
+  class GR client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>One trace, three languages.</b> W3C trace context is carried through Go, Java and Python; each hop's CLIENT span ID becomes the next service's parent ID (§4.9, §5.2).</li>
+    <li><b>Metrics are pulled.</b> Prometheus scrapes each target's metrics endpoint, evaluates alert rules locally, then remote-writes to Mimir for long-term, global querying (§4.1, §5.1).</li>
+    <li><b>Traces and logs are pushed.</b> Applications push OTLP to the node-local agent Collector, whose <code>loadbalancing</code> exporter hashes on trace ID so every span of a trace lands on the same tail-sampling instance (§4.8, §5.1).</li>
+    <li><b>Signals are linked.</b> Every log line written while a span is active carries <code>trace_id</code> and <code>span_id</code>, and exemplars link a histogram bucket to a trace (§3.10).</li>
+    <li><b>Who hears about it.</b> Prometheus decides whether something is wrong; Alertmanager decides who hears about it, how, and how often (§4.5).</li>
+    <li><b>The diagnosis loop.</b> From alert to exemplar to trace to logs: each step uses a link between signals, not a new deploy (§8.1).</li>
+  </ol>
+  <figcaption>The big picture: one Lumen request leaves metrics, traces and logs behind; two collection paths carry them to the backends, and linked signals take the on-call engineer from an alert to the cause.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -42,15 +98,15 @@
 
 <section id="history">
   <h2>2. History: From Nagios Checks to OpenTelemetry</h2>
-  <ul>
-    <li><strong>Host-centric monitoring (1999–2010).</strong> NetSaint, renamed <strong>Nagios</strong> in 2002, popularised check-based monitoring: a central server runs scripts every few minutes that return OK/WARNING/CRITICAL for a host or service. It was well suited to static fleets of pet servers and badly suited to anything dynamic. Metrics lived in RRDtool files (MRTG, Cacti, Ganglia), aggregated and down-sampled at write time, so you could not ask new questions of old data.</li>
-    <li><strong>Time series for applications (2008–2012).</strong> <strong>Graphite</strong> (open-sourced by Orbitz in 2008) introduced dotted metric names (<code>prod.web01.http.requests.count</code>) and a function-based query language; Etsy's <strong>StatsD</strong> (2011) let applications push counters and timers over UDP cheaply. "Measure anything, measure everything" became a cultural slogan. Dotted names, however, encode dimensions positionally, so querying "all 5xx across all hosts in eu-west" required wildcard gymnastics.</li>
-    <li><strong>Tracing research (2010–2012).</strong> Google published the <strong>Dapper</strong> paper in 2010, describing always-on, low-overhead, sampled distributed tracing across its RPC system, with trace IDs propagated in request context. Twitter open-sourced <strong>Zipkin</strong>, a Dapper-inspired tracer, in 2012. Uber built <strong>Jaeger</strong> (created 2015, open-sourced 2017, CNCF graduated 2019).</li>
-    <li><strong>Prometheus and dimensional metrics (2012–2017).</strong> Former Google engineers at SoundCloud started <strong>Prometheus</strong> in 2012, inspired by Google's internal Borgmon: a pull-based server that scrapes HTTP endpoints, stores <em>labelled</em> time series, and evaluates a query language (PromQL) for both graphs and alerts. It was announced publicly in January 2015, became the second project accepted into the CNCF (after Kubernetes) in May 2016, reached 1.0 in July 2016 and graduated in 2018. Prometheus 2.0 (November 2017) shipped a completely rewritten storage engine — the TSDB this chapter dissects — which cut resource usage dramatically. <strong>Prometheus 3.0</strong> (November 2024) added a new UI, UTF-8 metric and label names, a native OTLP ingestion endpoint and continued the rollout of <strong>native histograms</strong> <span class="tag version">Version-sensitive · checked Nov 2026</span>. Around Prometheus grew a long-term-storage ecosystem: <strong>Cortex</strong> (2016), <strong>Thanos</strong> (Improbable, 2018), <strong>VictoriaMetrics</strong> (2018) and Grafana Labs' <strong>Mimir</strong> (2022, forked from Cortex).</li>
-    <li><strong>Grafana and the LGTM stack (2014–2024).</strong> Torkel Ödegaard released <strong>Grafana</strong> in 2014 as a fork of Kibana 3 aimed at Graphite. Grafana Labs later added <strong>Loki</strong> (announced 2018, "like Prometheus, but for logs"), <strong>Tempo</strong> (2020, trace storage on object storage), <strong>Mimir</strong> (2022), <strong>Pyroscope</strong> (continuous profiling, acquired 2023) and <strong>Alloy</strong> (2024, its OpenTelemetry Collector distribution that replaced Grafana Agent). Logs in the meantime were dominated by the <strong>ELK</strong> stack — Elasticsearch (2010), Logstash and Kibana — and, after Elastic's 2021 licence change, by OpenSearch as an Apache-licensed fork.</li>
-    <li><strong>The standards war and its resolution (2016–2026).</strong> Two competing instrumentation standards appeared: <strong>OpenTracing</strong> (2016, CNCF, API only) and Google's <strong>OpenCensus</strong> (2018, API plus implementation, metrics and traces). In 2019 they merged into <strong>OpenTelemetry</strong> (OTel), now the second most active CNCF project after Kubernetes. The tracing specification reached 1.0 in 2021, metrics in 2022 and logs in 2023; the W3C <strong>Trace Context</strong> recommendation (the <code>traceparent</code> header) was published in 2020. A fourth signal, <strong>profiles</strong>, entered OpenTelemetry as a public alpha in 2026 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</li>
-    <li><strong>The Spring side.</strong> <strong>Micrometer</strong> appeared in 2017 as "SLF4J for metrics" and became Spring Boot 2.0's (2018) metrics facade. Spring Cloud Sleuth provided tracing for Boot 2; Spring Boot 3.0 (November 2022) replaced it with <strong>Micrometer Tracing</strong> and introduced the <strong>Observation API</strong>, a single instrumentation point that produces both metrics and spans. Spring Boot 3.4 (November 2024) added built-in structured logging (ECS, Logstash and GELF JSON formats). <strong>Spring Boot 4</strong> (November 2025) ships <code>spring-boot-starter-opentelemetry</code>, which bundles the OTel SDK, the Micrometer-to-OTel tracing bridge and OTLP exporters for traces, metrics and logs <span class="tag version">Version-sensitive · checked Nov 2026</span>.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Check scripts</span><h4>Host-centric monitoring (1999–2010).</h4><p>NetSaint, renamed <strong>Nagios</strong> in 2002, popularised check-based monitoring: a central server runs scripts every few minutes that return OK/WARNING/CRITICAL for a host or service. It was well suited to static fleets of pet servers and badly suited to anything dynamic. Metrics lived in RRDtool files (MRTG, Cacti, Ganglia), aggregated and down-sampled at write time, so you could not ask new questions of old data.</p></div>
+    <div class="sb-step"><span class="sb-tag">Graphite and StatsD</span><h4>Time series for applications (2008–2012).</h4><p><strong>Graphite</strong> (open-sourced by Orbitz in 2008) introduced dotted metric names (<code>prod.web01.http.requests.count</code>) and a function-based query language; Etsy's <strong>StatsD</strong> (2011) let applications push counters and timers over UDP cheaply. "Measure anything, measure everything" became a cultural slogan. Dotted names, however, encode dimensions positionally, so querying "all 5xx across all hosts in eu-west" required wildcard gymnastics.</p></div>
+    <div class="sb-step"><span class="sb-tag">Dapper and Zipkin</span><h4>Tracing research (2010–2012).</h4><p>Google published the <strong>Dapper</strong> paper in 2010, describing always-on, low-overhead, sampled distributed tracing across its RPC system, with trace IDs propagated in request context. Twitter open-sourced <strong>Zipkin</strong>, a Dapper-inspired tracer, in 2012. Uber built <strong>Jaeger</strong> (created 2015, open-sourced 2017, CNCF graduated 2019).</p></div>
+    <div class="sb-step"><span class="sb-tag">Labelled series</span><h4>Prometheus and dimensional metrics (2012–2017).</h4><p>Former Google engineers at SoundCloud started <strong>Prometheus</strong> in 2012, inspired by Google's internal Borgmon: a pull-based server that scrapes HTTP endpoints, stores <em>labelled</em> time series, and evaluates a query language (PromQL) for both graphs and alerts. It was announced publicly in January 2015, became the second project accepted into the CNCF (after Kubernetes) in May 2016, reached 1.0 in July 2016 and graduated in 2018. Prometheus 2.0 (November 2017) shipped a completely rewritten storage engine — the TSDB this chapter dissects — which cut resource usage dramatically. <strong>Prometheus 3.0</strong> (November 2024) added a new UI, UTF-8 metric and label names, a native OTLP ingestion endpoint and continued the rollout of <strong>native histograms</strong> <span class="tag version">Version-sensitive · checked Nov 2026</span>. Around Prometheus grew a long-term-storage ecosystem: <strong>Cortex</strong> (2016), <strong>Thanos</strong> (Improbable, 2018), <strong>VictoriaMetrics</strong> (2018) and Grafana Labs' <strong>Mimir</strong> (2022, forked from Cortex).</p></div>
+    <div class="sb-step"><span class="sb-tag">Grafana and LGTM</span><h4>Grafana and the LGTM stack (2014–2024).</h4><p>Torkel Ödegaard released <strong>Grafana</strong> in 2014 as a fork of Kibana 3 aimed at Graphite. Grafana Labs later added <strong>Loki</strong> (announced 2018, "like Prometheus, but for logs"), <strong>Tempo</strong> (2020, trace storage on object storage), <strong>Mimir</strong> (2022), <strong>Pyroscope</strong> (continuous profiling, acquired 2023) and <strong>Alloy</strong> (2024, its OpenTelemetry Collector distribution that replaced Grafana Agent). Logs in the meantime were dominated by the <strong>ELK</strong> stack — Elasticsearch (2010), Logstash and Kibana — and, after Elastic's 2021 licence change, by OpenSearch as an Apache-licensed fork.</p></div>
+    <div class="sb-step"><span class="sb-tag">OpenTelemetry</span><h4>The standards war and its resolution (2016–2026).</h4><p>Two competing instrumentation standards appeared: <strong>OpenTracing</strong> (2016, CNCF, API only) and Google's <strong>OpenCensus</strong> (2018, API plus implementation, metrics and traces). In 2019 they merged into <strong>OpenTelemetry</strong> (OTel), now the second most active CNCF project after Kubernetes. The tracing specification reached 1.0 in 2021, metrics in 2022 and logs in 2023; the W3C <strong>Trace Context</strong> recommendation (the <code>traceparent</code> header) was published in 2020. A fourth signal, <strong>profiles</strong>, entered OpenTelemetry as a public alpha in 2026 <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Micrometer</span><h4>The Spring side.</h4><p><strong>Micrometer</strong> appeared in 2017 as "SLF4J for metrics" and became Spring Boot 2.0's (2018) metrics facade. Spring Cloud Sleuth provided tracing for Boot 2; Spring Boot 3.0 (November 2022) replaced it with <strong>Micrometer Tracing</strong> and introduced the <strong>Observation API</strong>, a single instrumentation point that produces both metrics and spans. Spring Boot 3.4 (November 2024) added built-in structured logging (ECS, Logstash and GELF JSON formats). <strong>Spring Boot 4</strong> (November 2025) ships <code>spring-boot-starter-opentelemetry</code>, which bundles the OTel SDK, the Micrometer-to-OTel tracing bridge and OTLP exporters for traces, metrics and logs <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  </div>
   <p>The word <em>observability</em> itself comes from control theory (Rudolf Kálmán, 1960: a system is observable if its internal state can be inferred from its outputs). It entered software vocabulary around 2016–2018, popularised by Twitter's observability team and by Charity Majors and colleagues at Honeycomb, whose book <em>Observability Engineering</em> (O'Reilly, 2022) argues for high-cardinality, wide-event data as the core of the practice.</p>
   <figure class="diagram">
 <pre class="mermaid">
@@ -188,6 +244,21 @@ timeline
   <h3>3.11 Pull versus push</h3>
   <p>Prometheus <strong>pulls</strong>: it discovers targets (from the Kubernetes API) and scrapes each one's <code>/metrics</code> over HTTP on an interval. Advantages: the monitoring system controls load; a failed scrape is itself a signal (<code>up == 0</code>); you can curl any target to see exactly what it exposes; targets need no knowledge of the backend. Disadvantages: short-lived jobs may finish before a scrape (use the Pushgateway only for service-level batch results, or push via OTLP), targets must be reachable from Prometheus (awkward across NAT and in serverless), and the scrape interval bounds resolution.</p>
   <p>OTLP is <strong>push</strong>: the SDK periodically exports to a Collector or backend. This suits serverless, edge and environments where inbound connections are hard, and unifies transport for all signals. Modern stacks mix both: Prometheus scrapes Kubernetes and infrastructure exporters, applications push OTLP to a Collector, and the Collector forwards metrics via remote write or OTLP to the same storage. The debate matters less than consistency: pick one path per service so you do not double-count.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Prometheus scrape</span><h4>Pull</h4><ul>
+      <li>The monitoring system controls load</li>
+      <li>A failed scrape is itself a signal (<code>up == 0</code>)</li>
+      <li>You can curl any target to see exactly what it exposes</li>
+      <li>Short-lived jobs may finish before a scrape; targets must be reachable; the scrape interval bounds resolution</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">OTLP export</span><h4>Push</h4><ul>
+      <li>The SDK periodically exports to a Collector or backend</li>
+      <li>Suits serverless, edge and environments where inbound connections are hard</li>
+      <li>Unifies transport for all signals</li>
+      <li>Pick one path per service so you do not double-count</li>
+    </ul></div>
+  </div>
 </section>
 
 <section id="internals">
@@ -578,6 +649,11 @@ xychart-beta
   bar [700, 920, 980, 996, 1000]
   line [990, 990, 990, 990, 990]
 </pre>
+  <ul class="chart-notes">
+    <li><b>990</b> the p99 target rank r for 1,000 requests per second.</li>
+    <li><b>980 → 996</b> the le = 0.5 bar falls short of the rank and the le = 1 bar passes it, so p99 lies in (0.5, 1].</li>
+    <li><b>0.8125 s</b> the interpolated p99 inside that half-second bucket.</li>
+  </ul>
   <figcaption>Figure 5.10 — The worked example's cumulative buckets (bars) and the p99 rank r = 990 (line). The first bar to reach the line is le = 1, so p99 is interpolated inside (0.5, 1] to 0.8125 s.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the jump between the 0.5 and 1 bars is only 16 requests per second, yet the estimate has to spread them across half a second of latency. That wide bucket is where the uncertainty comes from, and a boundary at the SLO threshold removes it for the question that matters.</p>
@@ -591,6 +667,14 @@ xychart-beta
   <p>The weakness of head sampling: if errors occur with probability \(e\) independently of the sampling decision, the expected number of error traces kept per second is \(\lambda e p\). At \(e = 0.001\), you keep \(800 \times 0.001 \times 0.05 = 0.04\) error traces per second — about one every 25 seconds, while 0.76 errors per second are thrown away. Tail sampling keeps all of them.</p>
   <p>Tail-sampling buffer memory is approximately traces in flight \(\times\) spans per trace \(\times\) bytes per span, where traces in flight \(\approx \lambda \times \text{decision\_wait}\). With \(\lambda = 800\), a 10 s wait, 25 spans and ~1 KB in memory per span: \(800 \times 10 \times 25 \times 1\,\text{KB} \approx 200\) MB, before overhead. Size the gateway with 2–3× headroom and scale replicas horizontally — load balancing by trace ID makes that safe.</p>
 
+  <div class="infographic">
+    <p class="ig-title">What Lumen's telemetry costs, from §6.2–§6.7</p>
+    <div class="ig-item"><b>≈ 260 GB</b><span class="ig-unit">Prometheus disk</span><p>1 million series, 15 s scrapes, 1.5 bytes per sample, 30 days, before WAL and index overhead.</p></div>
+    <div class="ig-item"><b>≈ 1.7 TB/day</b><span class="ig-unit">traces at p = 1</span><p>800 req/s × 25 spans × 1 KB; ~86 GB/day at <em>p</em> = 0.05.</p></div>
+    <div class="ig-item"><b>≈ 200 MB</b><span class="ig-unit">tail-sampling buffer</span><p>800 req/s × 10 s decision wait × 25 spans × 1 KB, before overhead.</p></div>
+    <div class="ig-item"><b>68%</b><span class="ig-unit">less log volume</span><p>~520 GB/day down to ~166 GB/day with one canonical line per service.</p></div>
+  </div>
+
   <h3>6.7 Log volume and cost</h3>
   <p>Daily log volume \(= \lambda \times \text{lines per request} \times \text{bytes per line} \times 86{,}400\). Lumen: 800 req/s × 3 services × 5 lines × 500 bytes = 6 MB/s = <strong>~520 GB/day</strong> uncompressed. Dropping per-request <code>INFO</code> to one canonical line per service and moving the rest to <code>DEBUG</code>: 800 × 3 × 1 × 800 bytes ≈ 1.9 MB/s ≈ 166 GB/day, a 68% reduction while keeping every request represented. At an illustrative USD 0.50 per ingested GB for a commercial log platform <span class="tag illus">Illustrative</span>, that is the difference between roughly USD 7,800 and USD 2,500 a month.</p>
   <figure class="diagram">
@@ -601,6 +685,10 @@ xychart-beta
   y-axis "GB per day" 0 --> 550
   bar [520, 166]
 </pre>
+  <ul class="chart-notes">
+    <li><b>520 GB/day</b> with five 500-byte INFO lines per request across 3 services.</li>
+    <li><b>166 GB/day</b> with one 800-byte canonical line per service: a 68% reduction.</li>
+  </ul>
   <figcaption>Figure 5.11 — The two volumes computed above for 800 req/s across 3 services: ~520 GB/day versus ~166 GB/day, a 68% reduction.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the canonical line is larger (800 versus 500 bytes) because it carries the fields of the lines it replaces, but there are five times fewer lines — so the total falls by two-thirds while every request is still represented.</p>
@@ -1762,23 +1850,14 @@ quantile_over_time(0.95,
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 SoundCloud: the origin of Prometheus</h3>
-  <p>SoundCloud's 2015 engineering post explains why they built Prometheus: their move to hundreds of microservices on their own container platform made the existing StatsD/Graphite setup unworkable, in particular because hierarchical names could not express the dimensions they needed, and because they wanted a single system for both graphing and alerting. The post describes the dimensional data model, the pull approach with service discovery, and the decision to keep each server autonomous with local storage for reliability <span class="tag fact">Verified</span>. Source: <a href="https://developers.soundcloud.com/blog/prometheus-monitoring-at-soundcloud">Prometheus: Monitoring at SoundCloud</a> (2015). The lesson that endures: <em>the monitoring system must be the most reliable thing you run</em>, which is why Prometheus deliberately avoids clustering dependencies in its core.</p>
-
-  <h3>9.2 Facebook Gorilla: compression that shaped every TSDB</h3>
-  <p>Facebook's Gorilla paper (VLDB 2015) describes an in-memory TSDB designed so that the most recent 26 hours of monitoring data could be queried quickly. Its delta-of-delta timestamp and XOR value compression reduced each 16-byte sample to an average of about 1.37 bytes on Facebook's data, and the paper explains why: most monitoring data arrives at regular intervals and changes slowly <span class="tag fact">Verified</span>. Prometheus 2's TSDB adopted the same encoding. Source: <a href="https://www.vldb.org/pvldb/vol8/p1816-teller.pdf">Pelkonen et al., "Gorilla: A Fast, Scalable, In-Memory Time Series Database", PVLDB 8(12), 2015</a>.</p>
-
-  <h3>9.3 Google Dapper: sampling makes tracing affordable</h3>
-  <p>The Dapper paper reports that Google ran tracing on essentially all production services with low overhead by keeping instrumentation in a few common libraries (RPC, threading, control flow) so application developers did not need to change code, and by sampling — and that even very low sampling rates were sufficient for many high-volume services. It also introduced the trace/span tree model and out-of-band collection (spans written locally and collected asynchronously, off the request path) that every tracer since has followed <span class="tag fact">Verified</span>. Source: <a href="https://research.google/pubs/dapper-a-large-scale-distributed-systems-tracing-infrastructure/">Sigelman et al., "Dapper, a Large-Scale Distributed Systems Tracing Infrastructure", Google Technical Report, 2010</a>.</p>
-
-  <h3>9.4 Uber: from Merckx to Jaeger</h3>
-  <p>Uber's 2017 post on evolving distributed tracing describes moving from a monolith with a first tracing attempt to Zipkin-compatible instrumentation and then to Jaeger, built in-house for the scale of thousands of microservices; it discusses adopting OpenTracing for instrumentation, the challenge of propagating context across many languages and frameworks, and adaptive sampling <span class="tag fact">Verified</span>. Source: <a href="https://www.uber.com/blog/distributed-tracing/">Evolving Distributed Tracing at Uber Engineering</a> (2017). The lesson for Lumen: context propagation across a polyglot stack is the hard part, and standardising it early (now: W3C Trace Context and OpenTelemetry) saves years.</p>
-
-  <h3>9.5 Stripe: canonical log lines</h3>
-  <p>Stripe described emitting one dense, structured "canonical log line" per request at the end of its lifecycle, containing the key characteristics of that request (HTTP verb, path, status, user/account identifiers, durations, rate-limit information and more), and using them for fast aggregate analysis while still keeping detailed logs for drill-down <span class="tag fact">Verified</span>. Source: <a href="https://stripe.com/blog/canonical-log-lines">Fast and flexible observability with canonical log lines</a> (Stripe, 2019). This is the same idea as wide events and as the "one INFO line per business operation" rule in §7.3.</p>
-
-  <h3>9.6 Grafana Labs: scaling a Prometheus-compatible backend</h3>
-  <p>When Grafana Labs announced Mimir in 2022, it published a write-up of load-testing it to one billion active series, discussing the ingester, compactor (split-and-merge compaction to handle very large tenants) and query-sharding changes required <span class="tag fact">Verified</span>. Source: <a href="https://grafana.com/blog/2022/04/08/how-we-scaled-our-new-prometheus-tsdb-grafana-mimir-to-1-billion-active-series/">How we scaled our new Prometheus TSDB Grafana Mimir to 1 billion active series</a>. The takeaway is less the headline number than the architecture: horizontal sharding by series hash plus object-storage blocks is how Prometheus-compatible systems scale past a single node.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Dimensional metrics</span><h3>9.1 SoundCloud: the origin of Prometheus</h3><p>SoundCloud's 2015 engineering post explains why they built Prometheus: their move to hundreds of microservices on their own container platform made the existing StatsD/Graphite setup unworkable, in particular because hierarchical names could not express the dimensions they needed, and because they wanted a single system for both graphing and alerting. The post describes the dimensional data model, the pull approach with service discovery, and the decision to keep each server autonomous with local storage for reliability <span class="tag fact">Verified</span>. Source: <a href="https://developers.soundcloud.com/blog/prometheus-monitoring-at-soundcloud">Prometheus: Monitoring at SoundCloud</a> (2015). The lesson that endures: <em>the monitoring system must be the most reliable thing you run</em>, which is why Prometheus deliberately avoids clustering dependencies in its core.</p></div>
+    <div class="sb-step"><span class="sb-tag">TSDB compression</span><h3>9.2 Facebook Gorilla: compression that shaped every TSDB</h3><p>Facebook's Gorilla paper (VLDB 2015) describes an in-memory TSDB designed so that the most recent 26 hours of monitoring data could be queried quickly. Its delta-of-delta timestamp and XOR value compression reduced each 16-byte sample to an average of about 1.37 bytes on Facebook's data, and the paper explains why: most monitoring data arrives at regular intervals and changes slowly <span class="tag fact">Verified</span>. Prometheus 2's TSDB adopted the same encoding. Source: <a href="https://www.vldb.org/pvldb/vol8/p1816-teller.pdf">Pelkonen et al., "Gorilla: A Fast, Scalable, In-Memory Time Series Database", PVLDB 8(12), 2015</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Sampled tracing</span><h3>9.3 Google Dapper: sampling makes tracing affordable</h3><p>The Dapper paper reports that Google ran tracing on essentially all production services with low overhead by keeping instrumentation in a few common libraries (RPC, threading, control flow) so application developers did not need to change code, and by sampling — and that even very low sampling rates were sufficient for many high-volume services. It also introduced the trace/span tree model and out-of-band collection (spans written locally and collected asynchronously, off the request path) that every tracer since has followed <span class="tag fact">Verified</span>. Source: <a href="https://research.google/pubs/dapper-a-large-scale-distributed-systems-tracing-infrastructure/">Sigelman et al., "Dapper, a Large-Scale Distributed Systems Tracing Infrastructure", Google Technical Report, 2010</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Polyglot context</span><h3>9.4 Uber: from Merckx to Jaeger</h3><p>Uber's 2017 post on evolving distributed tracing describes moving from a monolith with a first tracing attempt to Zipkin-compatible instrumentation and then to Jaeger, built in-house for the scale of thousands of microservices; it discusses adopting OpenTracing for instrumentation, the challenge of propagating context across many languages and frameworks, and adaptive sampling <span class="tag fact">Verified</span>. Source: <a href="https://www.uber.com/blog/distributed-tracing/">Evolving Distributed Tracing at Uber Engineering</a> (2017). The lesson for Lumen: context propagation across a polyglot stack is the hard part, and standardising it early (now: W3C Trace Context and OpenTelemetry) saves years.</p></div>
+    <div class="sb-step"><span class="sb-tag">Wide events</span><h3>9.5 Stripe: canonical log lines</h3><p>Stripe described emitting one dense, structured "canonical log line" per request at the end of its lifecycle, containing the key characteristics of that request (HTTP verb, path, status, user/account identifiers, durations, rate-limit information and more), and using them for fast aggregate analysis while still keeping detailed logs for drill-down <span class="tag fact">Verified</span>. Source: <a href="https://stripe.com/blog/canonical-log-lines">Fast and flexible observability with canonical log lines</a> (Stripe, 2019). This is the same idea as wide events and as the "one INFO line per business operation" rule in §7.3.</p></div>
+    <div class="sb-step"><span class="sb-tag">Horizontal scale</span><h3>9.6 Grafana Labs: scaling a Prometheus-compatible backend</h3><p>When Grafana Labs announced Mimir in 2022, it published a write-up of load-testing it to one billion active series, discussing the ingester, compactor (split-and-merge compaction to handle very large tenants) and query-sharding changes required <span class="tag fact">Verified</span>. Source: <a href="https://grafana.com/blog/2022/04/08/how-we-scaled-our-new-prometheus-tsdb-grafana-mimir-to-1-billion-active-series/">How we scaled our new Prometheus TSDB Grafana Mimir to 1 billion active series</a>. The takeaway is less the headline number than the architecture: horizontal sharding by series hash plus object-storage blocks is how Prometheus-compatible systems scale past a single node.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

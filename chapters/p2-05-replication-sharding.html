@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> <a href="p2-04-databases-indexing.html">Chapter 4 (databases, MVCC, indexes, WAL)</a>; production experience with PostgreSQL or MySQL, read replicas, HikariCP and Spring <code>@Transactional</code>.</li>
     <li><strong>You will be able to:</strong> choose a replication topology and commit mode from RPO/RTO targets; explain and fix read-your-writes, monotonic-read and consistent-prefix violations; design failover that cannot produce split brain; choose between key-range, hash and directory partitioning; reason quantitatively about consistent hashing and virtual nodes; pick local or global secondary indexes; implement shard routing in Spring Boot; and plan a zero-downtime reshard.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  APP["Spring Boot service"]
+  RT{"Shard router ❶"}
+  subgraph SH1["Shard 1: one replication group"]
+    L1["Leader ❷"]
+    FS["Synchronous standby ❸"]
+    FA["Async replica ❹"]
+  end
+  subgraph SH2["Shard 2"]
+    L2["Leader"]
+    F2["Replica"]
+  end
+  subgraph CP["Leadership"]
+    DCS[("Leader key in etcd ❺")]
+  end
+  RS["Online reshard ❻"]
+  APP -->|"shard key"| RT
+  RT -->|"writes"| L1
+  RT -->|"writes"| L2
+  L1 -->|"WAL, wait for ack"| FS
+  L1 -->|"WAL, no wait"| FA
+  L2 -->|"WAL"| F2
+  RT -.->|"reads, may lag"| FA
+  L1 -.->|"renew TTL"| DCS
+  RS -.->|"copy, catch up, cut over"| SH2
+  class APP client
+  class RT decision
+  class L1,L2 service
+  class FS,FA,F2 data
+  class DCS infra
+  class RS risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Route by shard key.</b> A partitioning scheme maps every key to exactly one partition, and something must translate a key into a node address and keep that mapping current as partitions move (§3.8, §3.13).</li>
+    <li><b>One leader per group.</b> The leader accepts writes, appends to its log and streams it to followers, which apply it in the same order, so there are no write conflicts (§3.2).</li>
+    <li><b>Choose the commit mode.</b> The usual production compromise is synchronous to one of several replicas and asynchronous to the rest (§3.3).</li>
+    <li><b>Reads that lag.</b> With asynchronous followers, lag is normally milliseconds but can grow to seconds or minutes, causing read-your-writes, monotonic-read and consistent-prefix anomalies (§3.6).</li>
+    <li><b>Failover without split brain.</b> Patroni's leader holds a key with a TTL in a consensus store; a leader that cannot renew it demotes itself, and fencing makes an old leader harmless (§3.7, §4.4).</li>
+    <li><b>Reshard online.</b> Provision targets, copy a consistent snapshot, catch up from the recorded log position, then cut over (§4.7).</li>
+  </ol>
+  <figcaption>The big picture: a sharded, replicated database behind a Spring Boot service, where a router picks the shard, each shard's leader replicates to synchronous and asynchronous followers, a consensus store guards leadership, and resharding moves data while the system stays online.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -70,16 +120,22 @@ timeline
   <figcaption>Figure 5.1 — Replication and sharding milestones from the subsections below.</figcaption>
   </figure>
   <p><strong>Reading the timeline:</strong> replication shipped in mainstream databases a decade before consensus became practical to implement; web companies then sharded relational databases by hand, and the last decade has turned both sharding and consensus-based failover into features of the database or of a proxy in front of it.</p>
-  <h3>2.1 Primary/backup and log shipping (1980s–2000s)</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Log shipping</span><h3>2.1 Primary/backup and log shipping (1980s–2000s)</h3>
   <p>Commercial databases offered primary/standby replication long before the web: a standby replays the primary's redo log, initially by shipping whole log files. MySQL introduced statement-based replication in version 3.23 (2000), later adding row-based replication (5.1, 2008) because replaying statements such as <code>UPDATE ... LIMIT 10</code> or <code>NOW()</code> on a replica is non-deterministic. PostgreSQL shipped built-in streaming physical replication and hot standby in 9.0 (2010), synchronous replication in 9.1 (2011), and built-in logical replication in 10 (2017). MySQL's semi-synchronous replication arrived as a plugin in 5.5 (2010); the "lossless" <code>AFTER_SYNC</code> wait point became the default in 5.7 (2015). MySQL Group Replication (Paxos-based) became generally available in 5.7.17 (2016).</p>
-  <h3>2.2 Consensus (1989–2014)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Paxos and Raft</span><h3>2.2 Consensus (1989–2014)</h3>
   <p>Leslie Lamport's Paxos (written in 1989, published in 1998) defined how a group of nodes agrees on a sequence of values despite failures. It was notoriously hard to implement; Google's Chubby (2006) and the "Paxos Made Live" paper (2007) documented the gap between theory and practice. Raft (Ongaro and Ousterhout, USENIX ATC 2014) was designed for understandability, and it now underpins etcd, Consul, CockroachDB, TiKV, YugabyteDB and Kafka's KRaft mode. Consensus is what modern failover leans on, directly or through a coordination store.</p>
-  <h3>2.3 Consistent hashing and Dynamo (1997–2010)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Rings and quorums</span><h3>2.3 Consistent hashing and Dynamo (1997–2010)</h3>
   <p>Karger et al. introduced consistent hashing in 1997 to spread web caches across a changing set of machines. Amazon's Dynamo paper (SOSP 2007) combined consistent hashing with virtual nodes, leaderless replication, sloppy quorums, hinted handoff, vector clocks and Merkle-tree anti-entropy. Cassandra (Facebook, open-sourced 2008), Riak (2009) and Voldemort adopted these ideas; DynamoDB (2012), despite the name, uses a different, leader-per-partition design internally. Google's Bigtable (2006) popularised key-range partitioning with automatic tablet splitting, the model followed by HBase and later by Spanner, CockroachDB and TiDB.</p>
-  <h3>2.4 Sharding relational databases at web scale (2005–2020)</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Hand-built shards</span><h3>2.4 Sharding relational databases at web scale (2005–2020)</h3>
   <p>Facebook, Flickr, Tumblr, Pinterest and Instagram sharded MySQL or PostgreSQL in the application, typically with many logical shards on few physical hosts. YouTube built Vitess (from 2010) to put a sharding and connection-pooling proxy in front of MySQL; it was open-sourced and later became a CNCF graduated project (2019). Citus (open-sourced as an extension in 2016, acquired by Microsoft in 2019) distributed PostgreSQL tables across worker nodes. Shopify (pods, 2018 article), GitHub (functional partitioning and Vitess, 2021 article), Notion (2021) and Figma (2024) published detailed accounts that §9 uses.</p>
-  <h3>2.5 NewSQL: sharding as a database feature (2012–present)</h3>
-  <p>Spanner (OSDI 2012) shards by key range, replicates each range with Paxos, and splits and moves ranges automatically. CockroachDB, YugabyteDB and TiDB brought the same architecture to open source with Raft. For new systems that expect to outgrow one primary, using one of these, or a managed sharded service such as Aurora Limitless Database or PlanetScale, is now a serious alternative to hand-built sharding <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Built-in sharding</span><h3>2.5 NewSQL: sharding as a database feature (2012–present)</h3>
+  <p>Spanner (OSDI 2012) shards by key range, replicates each range with Paxos, and splits and moves ranges automatically. CockroachDB, YugabyteDB and TiDB brought the same architecture to open source with Raft. For new systems that expect to outgrow one primary, using one of these, or a managed sharded service such as Aurora Limitless Database or PlanetScale, is now a serious alternative to hand-built sharding <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  </div>
 </section>
 
 <section id="fundamentals">
@@ -100,11 +156,11 @@ timeline
 
   <h3>3.3 Synchronous, asynchronous and semi-synchronous commit</h3>
   <p>The commit mode defines when the leader tells the client "committed":</p>
-  <ul>
-    <li><strong>Asynchronous</strong>: as soon as the leader's own WAL is durable. Lowest latency; the leader never waits for slow replicas. But if the leader dies, commits not yet received by any replica are lost (RPO &gt; 0), and a promoted replica may be missing acknowledged writes.</li>
-    <li><strong>Synchronous</strong>: after one or more replicas confirm. In PostgreSQL, <code>synchronous_standby_names = 'FIRST 1 (s1, s2)'</code> or <code>'ANY 1 (s1, s2, s3)'</code> with <code>synchronous_commit</code> choosing how far the standby must go: <code>remote_write</code> (received and handed to the OS), <code>on</code> (flushed to the standby's disk), or <code>remote_apply</code> (replayed, so visible to reads on that standby). RPO = 0 for single failures, at the cost of a network round trip per commit and of blocking writes if no synchronous standby is available.</li>
-    <li><strong>Semi-synchronous</strong> (MySQL): the leader waits until at least <code>rpl_semi_sync_source_wait_for_replica_count</code> replicas have <em>received</em> the transaction into their relay log (not applied it). With the <code>AFTER_SYNC</code> wait point, the leader waits before committing in its storage engine, so no other client can see a transaction that could be lost. If no replica answers within <code>rpl_semi_sync_source_timeout</code>, MySQL silently degrades to asynchronous, which is a durability hole you must monitor.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">RPO &gt; 0</span><h4>Asynchronous</h4><p><strong>Asynchronous</strong>: as soon as the leader's own WAL is durable. Lowest latency; the leader never waits for slow replicas. But if the leader dies, commits not yet received by any replica are lost (RPO &gt; 0), and a promoted replica may be missing acknowledged writes.</p></div>
+    <div class="sb-step"><span class="sb-tag">RPO = 0</span><h4>Synchronous</h4><p><strong>Synchronous</strong>: after one or more replicas confirm. In PostgreSQL, <code>synchronous_standby_names = 'FIRST 1 (s1, s2)'</code> or <code>'ANY 1 (s1, s2, s3)'</code> with <code>synchronous_commit</code> choosing how far the standby must go: <code>remote_write</code> (received and handed to the OS), <code>on</code> (flushed to the standby's disk), or <code>remote_apply</code> (replayed, so visible to reads on that standby). RPO = 0 for single failures, at the cost of a network round trip per commit and of blocking writes if no synchronous standby is available.</p></div>
+    <div class="sb-step"><span class="sb-tag">Received, not applied</span><h4>Semi-synchronous</h4><p><strong>Semi-synchronous</strong> (MySQL): the leader waits until at least <code>rpl_semi_sync_source_wait_for_replica_count</code> replicas have <em>received</em> the transaction into their relay log (not applied it). With the <code>AFTER_SYNC</code> wait point, the leader waits before committing in its storage engine, so no other client can see a transaction that could be lost. If no replica answers within <code>rpl_semi_sync_source_timeout</code>, MySQL silently degrades to asynchronous, which is a durability hole you must monitor.</p></div>
+  </div>
   <p>The usual production compromise is "synchronous to one of several replicas, asynchronous to the rest": a commit survives the loss of the leader, and one slow replica cannot stall writes because any one of the set suffices (<code>ANY 1</code>). Note that synchronous replication guarantees durability, not read consistency: unless you use <code>remote_apply</code>, a synchronous standby may have the WAL on disk but not yet visible to queries.</p>
 
   <h3>3.4 Multi-leader replication</h3>
@@ -1004,33 +1060,47 @@ public final class ScatterGather {
   <h2>9. Case Studies</h2>
   <p>All five accounts are first-party engineering write-ups. Numbers are as reported by the companies at the time of writing; read the originals for detail.</p>
 
-  <h3>9.1 Notion: sharding PostgreSQL by workspace <span class="tag fact">Verified</span></h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Tenant key</span><h3>9.1 Notion: sharding PostgreSQL by workspace <span class="tag fact">Verified</span></h3>
   <p>Source: <a href="https://www.notion.com/blog/sharding-postgres-at-notion">Herding elephants: lessons learned from sharding Postgres at Notion</a> (2021).</p>
   <p>Notion's data model is a tree of "blocks" that grew to a very large single PostgreSQL table, and the monolithic database showed the classic symptoms: CPU spikes, vacuum stalls, and the looming threat of transaction ID wraparound. The team chose <strong>workspace ID</strong> as the partition key, since nearly every query is scoped to a workspace, and sharded the block table plus everything transitively related to it, so a workspace's data stays together. They chose application-level sharding over a third-party solution to retain control, and set up <strong>480 logical shards</strong> (PostgreSQL schemas) spread over <strong>32 physical databases</strong>, a count chosen because 480 divides evenly in many ways, allowing future rebalancing to different physical counts by moving whole schemas. Migration followed the pattern in §4.7: double-write (via an audit log and catch-up process), backfill historical data, verify with dark reads comparing old and new results, then switch over with a short planned window. Lessons the team draws include sharding earlier, before the pressure is acute, and the importance of the verification phase.</p>
   <p><strong>What to take away:</strong> many logical shards per physical host, a tenant-scoped key, and verification as a first-class phase. Notion later published follow-ups on expanding the shard fleet; the logical-shard design made that a matter of moving schemas, not re-hashing data.</p>
 
-  <h3>9.2 GitHub: functional partitioning of MySQL <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Split by domain</span><h3>9.2 GitHub: functional partitioning of MySQL <span class="tag fact">Verified</span></h3>
   <p>Source: <a href="https://github.blog/engineering/partitioning-githubs-relational-databases-scale/">Partitioning GitHub's relational databases to handle scale</a> (2021).</p>
   <p>GitHub's main MySQL cluster (<code>mysql1</code>) held most of the core data. Rather than horizontally sharding first, the team split it <strong>by domain</strong>: they defined <em>schema domains</em>, groups of tables that are queried and modified together, and enforced the boundaries with linters in CI and at runtime that flag queries joining across domains and transactions spanning domains, which developers then rewrote. Once a domain had no cross-domain queries or transactions, it could be moved to its own cluster. The post describes moving tables with minimal downtime by setting up replication to the new cluster and cutting over, and reports large reductions in load on the primary cluster. For the largest tables, GitHub also adopted Vitess for horizontal sharding.</p>
   <p><strong>What to take away:</strong> functional partitioning is often the highest-value first step; the hard part is not moving data but finding and removing the cross-boundary queries, which tooling (query linters, runtime instrumentation) makes tractable. The same tooling becomes the guardrail that keeps boundaries intact afterwards.</p>
 
-  <h3>9.3 Shopify: pods <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Shard the whole stack</span><h3>9.3 Shopify: pods <span class="tag fact">Verified</span></h3>
   <p>Source: <a href="https://shopify.engineering/a-pods-architecture-to-allow-shopify-to-scale">A Pods Architecture To Allow Shopify To Scale</a> (2018).</p>
   <p>Shopify had already sharded its MySQL database by shop, but other datastores (Redis, Memcached) were shared, so a failure or overload in one shared component could affect every shop. Pods generalise sharding to the whole data tier: a <strong>pod</strong> is a fully isolated set of datastores (MySQL, Redis, Memcached) hosting a subset of shops; stateless application workers are shared and connect to the right pod per request. A routing layer called <strong>Sorting Hat</strong> looks at the request's host and attaches the pod ID, so requests are routed to the correct pod. Shops can be moved between pods to rebalance (Shopify built tooling for this, including its open-source Ghostferry data mover). Each pod can also be failed over between datacenters independently.</p>
   <p><strong>What to take away:</strong> shard the <em>whole stateful stack</em>, not only the relational database, to bound blast radius; route as early as possible (at the edge, by tenant); and make tenant moves a routine operation.</p>
 
-  <h3>9.4 Figma: horizontally sharding PostgreSQL with a proxy <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Logical, then physical</span><h3>9.4 Figma: horizontally sharding PostgreSQL with a proxy <span class="tag fact">Verified</span></h3>
   <p>Source: <a href="https://www.figma.com/blog/how-figmas-databases-team-lived-to-tell-the-scale/">How Figma's databases team lived to tell the scale</a> (2024).</p>
   <p>Figma first scaled with vertical partitioning, moving groups of tables to their own RDS PostgreSQL databases. As some individual tables grew too large for one instance, the team built horizontal sharding in-house, on RDS PostgreSQL, rather than migrating to a different database. Key ideas from the write-up: tables are grouped into <strong>colos</strong> that share a shard key (for example user, file or organisation ID) so related rows co-locate and joins and transactions within a colo stay single-shard; <strong>logical sharding</strong> was rolled out before physical sharding, using per-shard PostgreSQL views so the application could run against the sharded model, and be rolled back, while data still physically lived in one database; a new Go service, <strong>DBProxy</strong>, parses queries, determines the target shard(s), supports a constrained subset of cross-shard queries via scatter/gather, and adds load shedding and observability; and the physical failover to sharded databases was done per table group with brief, planned interruptions. The team deliberately limited supported query shapes to keep the proxy simple.</p>
   <p><strong>What to take away:</strong> separate the logical change (application routes by shard key) from the physical change (data moves), so each is reversible and testable alone; and narrow the SQL surface rather than build a general distributed query planner.</p>
 
-  <h3>9.5 Instagram: IDs that encode the shard <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Shard in the ID</span><h3>9.5 Instagram: IDs that encode the shard <span class="tag fact">Verified</span></h3>
   <p>Source: <a href="https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c">Sharding &amp; IDs at Instagram</a> (2012).</p>
   <p>Instagram sharded PostgreSQL into several thousand logical shards, implemented as PostgreSQL schemas, mapped onto far fewer physical servers, and needed IDs that were unique across shards, roughly time-sortable and 64-bit. After considering ticket servers, Twitter Snowflake-style services and UUIDs, they generated IDs inside PostgreSQL with a PL/pgSQL function: 41 bits of milliseconds since a custom epoch, 13 bits of logical shard ID, and 10 bits from a per-shard sequence modulo 1,024. The design needs no extra service, and the shard can be derived from any ID. §7.4 implements the same layout.</p>
   <p><strong>What to take away:</strong> design ID generation together with sharding; IDs that carry their shard make routing by ID free and survive physical reshuffles because the <em>logical</em> shard never changes.</p>
 
-  <h3>9.6 A cautionary incident: cross-region failover <span class="tag fact">Verified</span></h3>
-  <p>GitHub's public post-incident analysis of its October 21, 2018 outage describes a brief network partition between a US East Coast datacenter and its hub that led its MySQL orchestration tooling (Orchestrator, Raft-based) to promote primaries in the West Coast datacenter. Writes had landed in both locations during the window, the application tier could not tolerate the cross-country latency, and restoring consistency took about 24 hours of degraded service. The lessons generalise: automated failover must be bounded by topology rules (it should not promote across regions without considering latency and data divergence), and an unflushed write set on the old primary is real data that someone must reconcile. The analysis is on the GitHub blog (search "October 21 post-incident analysis").</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Failover gone wrong</span><h3>9.6 A cautionary incident: cross-region failover <span class="tag fact">Verified</span></h3>
+  <p>GitHub's public post-incident analysis of its October 21, 2018 outage describes a brief network partition between a US East Coast datacenter and its hub that led its MySQL orchestration tooling (Orchestrator, Raft-based) to promote primaries in the West Coast datacenter. Writes had landed in both locations during the window, the application tier could not tolerate the cross-country latency, and restoring consistency took about 24 hours of degraded service. The lessons generalise: automated failover must be bounded by topology rules (it should not promote across regions without considering latency and data divergence), and an unflushed write set on the old primary is real data that someone must reconcile. The analysis is on the GitHub blog (search "October 21 post-incident analysis").</p></div>
+  </div>
+  <div class="infographic">
+    <p class="ig-title">Numbers from the case studies</p>
+    <div class="ig-item"><b>480</b><span class="ig-unit">Notion logical shards</span><p>PostgreSQL schemas spread over 32 physical databases, a count chosen because 480 divides evenly in many ways (§9.1).</p></div>
+    <div class="ig-item"><b>32</b><span class="ig-unit">Notion physical databases</span><p>Rebalancing to a different physical count means moving whole schemas, not re-hashing data (§9.1).</p></div>
+    <div class="ig-item"><b>41 + 13 + 10</b><span class="ig-unit">bits in an Instagram ID</span><p>Milliseconds since a custom epoch, logical shard ID, and a per-shard sequence modulo 1,024 (§9.5).</p></div>
+    <div class="ig-item"><b>~24 h</b><span class="ig-unit">GitHub, October 2018</span><p>Restoring consistency after a cross-region promotion took about 24 hours of degraded service (§9.6).</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

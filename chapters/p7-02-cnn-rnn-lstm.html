@@ -19,6 +19,41 @@
     <li><strong>Prerequisites:</strong> <a href="p7-01-neural-network-fundamentals.html">Chapter 7.1</a> (backpropagation, optimisers, initialisation, normalisation) and <a href="p6-01-math-for-ml.html">Chapter 6.1</a> (matrix products, chain rule).</li>
     <li><strong>You will be able to:</strong> compute a convolution, its output size, parameter count, FLOPs and receptive field; explain parameter sharing, pooling and translation equivariance; explain why ResNets train at 150+ layers; write the RNN, LSTM and GRU equations and explain each gate; derive backpropagation through time and the vanishing-gradient product; choose between CNN, RNN and transformer for a task; and train both a CNN and an LSTM in PyTorch with correct data handling, padding and packing.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  ROOT["Inputs with structure, not a bag"]
+  subgraph CNN["Images: share weights across positions"]
+    IMG["Image tensor"] --> CONV["Conv, BatchNorm, ReLU ❶"] --> POOL["Pooling halves H and W ❷"] --> RES["Residual blocks: y = x + F(x) ❸"] --> GAP["Global average pool"] --> CLS["Class scores"]
+  end
+  subgraph RNN["Sequences: share weights across steps"]
+    SEQ["Token sequence"] --> RN["RNN unrolled, BPTT ❹"] --> LSTM["LSTM: gated cell state ❺"] --> ATT["Encoder-decoder with attention ❻"]
+  end
+  TR["Transformer, Chapter 7.3"]
+  ROOT --> IMG
+  ROOT --> SEQ
+  ATT --> TR
+  class ROOT,IMG,SEQ client
+  class CONV,POOL,RES,GAP,RN,LSTM,ATT service
+  class CLS data
+  class TR infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Slide one kernel everywhere.</b> Locality and parameter sharing make the parameter count independent of image size; a standard block is Conv → BatchNorm → ReLU (§3.5, §3.8).</li>
+    <li><b>Pool for tolerance.</b> 2 × 2 max pooling with stride 2 halves each spatial dimension and makes the representation tolerant to small shifts (§3.6).</li>
+    <li><b>Make the identity the default.</b> A residual block adds its input back, so the gradient reaches every lower block directly however deep the network (§3.9, §5.2).</li>
+    <li><b>One cell, unrolled through time.</b> Backpropagation through time multiplies Jacobians step after step, which is why plain RNNs forget (§3.10, §3.11).</li>
+    <li><b>A protected memory.</b> The LSTM cell state is updated mostly by addition, and forget, input and output gates decide what to erase, write and read (§3.12).</li>
+    <li><b>Attention removes the bottleneck.</b> Letting the decoder attend to all encoder states removed the fixed-size state; the transformer kept attention and dropped the recurrence (§3.15, §5.5).</li>
+  </ol>
+  <figcaption>The big picture: the two families that build structure into a network: convolutions share weights across positions on the way from pixels to class scores, recurrent cells share weights across time steps, and attention is the bridge to transformers.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -155,9 +190,17 @@ timeline
   <p>A standard convolutional block is Conv → BatchNorm → ReLU. Batch norm in a CNN normalises each <em>channel</em> over the batch and all spatial positions (so a batch of 128 images with a 28 × 28 map gives 100,352 values per channel statistic). Because BN subtracts the mean, the convolution's bias is redundant, which is why CNN code uses <code>bias=False</code> before BN. Downsampling is done by max pooling or stride-2 convolutions, and the number of channels is typically doubled whenever the spatial size halves, keeping the compute per layer roughly constant.</p>
 
   <h3>3.9 The architecture story: LeNet, AlexNet, VGG, ResNet</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">The pattern</span><h4>LeNet-5</h4>
   <p><strong>LeNet-5 (1998).</strong> Two convolution + subsampling stages and three fully connected layers, about 60,000 parameters, 32 × 32 grayscale digits, tanh-like activations. It established the pattern conv → pool → conv → pool → dense that still appears in tutorials, and was deployed commercially to read cheques.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">The engineering</span><h4>AlexNet</h4>
   <p><strong>AlexNet (2012).</strong> Five convolutional layers and three dense layers, about 60 million parameters, 224 × 224 colour images, trained on two GPUs for about a week. What was new was mostly engineering: ReLU instead of tanh (several times faster training, as the paper shows), dropout in the dense layers, heavy data augmentation (random crops, flips, colour jitter), and a GPU implementation. Its 15.3% top-5 error versus 26.2% for the next entry convinced the field.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Depth matters</span><h4>VGG</h4>
   <p><strong>VGG (2014).</strong> A radical simplification: only 3 × 3 convolutions with stride 1 and padding 1, 2 × 2 max pooling, channels doubling after each pool (64 → 128 → 256 → 512). VGG-16 has 16 weight layers and about 138 million parameters, most of them in the dense layers at the end. It showed that depth itself was the key variable, and its uniform design made it the default feature extractor for years. But going much past ~20 layers made results <em>worse</em>.</p>
+  </div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Architecture</th><th>Year</th><th>Depth</th><th>Parameters</th><th>Key idea</th><th>Result quoted in this chapter</th></tr></thead>
     <tbody>
@@ -217,6 +260,13 @@ xychart-beta
   \[ \frac{\partial \mathbf{c}_t}{\partial \mathbf{c}_{t-1}} = \operatorname{diag}(\mathbf{f}_t) \quad\Rightarrow\quad \frac{\partial \mathbf{c}_t}{\partial \mathbf{c}_k} \approx \prod_{i=k+1}^{t}\operatorname{diag}(\mathbf{f}_i), \]
   <p>ignoring the indirect paths through the gates' dependence on h. There is no weight matrix and no tanh derivative in this product, only forget-gate values that the network controls. If the network wants to remember something for 100 steps, it learns forget gates near 1, and the gradient passes back nearly intact (0.99<sup>100</sup> ≈ 0.37, versus 0.45<sup>100</sup> ≈ 10<sup>−35</sup> for the vanilla RNN). This is the same trick as the residual connection: an additive path whose Jacobian is (close to) the identity. The original 1997 LSTM had no forget gate at all (effectively f = 1, the "constant error carousel"); Gers et al. added it in 2000 so the cell could reset. A practical consequence: initialise the forget-gate bias to about 1, so that f starts near σ(1) ≈ 0.73 and memory is retained by default early in training (Jozefowicz, Zaremba and Sutskever, 2015).</p>
   <p><strong>Parameter count.</strong> Four gate layers, each with input weights (H × D), recurrent weights (H × H) and bias (H): 4H(D + H + 1). With D = 128 and H = 256: 4 × 256 × 385 = 394,240. PyTorch keeps two bias vectors (b<sub>ih</sub> and b<sub>hh</sub>) for cuDNN compatibility, so its count is 4H(D + H + 2) = 395,264. An LSTM has four times the parameters of a vanilla RNN of the same width, and roughly four times the compute per step.</p>
+  <div class="infographic">
+    <p class="ig-title">Why the LSTM remembers, and what it costs</p>
+    <div class="ig-item"><b>0.37</b><span class="ig-unit">0.99<sup>100</sup></span><p>Gradient left after 100 steps when the network learns forget gates near 1.</p></div>
+    <div class="ig-item"><b>10<sup>−35</sup></b><span class="ig-unit">0.45<sup>100</sup></span><p>The same 100 steps for the vanilla RNN.</p></div>
+    <div class="ig-item"><b>394,240</b><span class="ig-unit">parameters, D = 128, H = 256</span><p>4H(D + H + 1); PyTorch's two bias vectors make it 395,264.</p></div>
+    <div class="ig-item"><b>4×</b><span class="ig-unit">versus a vanilla RNN</span><p>Four times the parameters of a vanilla RNN of the same width, and roughly four times the compute per step.</p></div>
+  </div>
 
   <h3>3.13 GRU: a leaner gated unit</h3>
   <p>The <strong>gated recurrent unit</strong> (Cho et al., 2014) merges the cell and hidden state and uses two gates. The <strong>update gate</strong> z<sub>t</sub> interpolates between keeping the old state and adopting a new candidate (combining the LSTM's forget and input gates into one "keep versus replace" knob). The <strong>reset gate</strong> r<sub>t</sub> controls how much of the old state is used when computing that candidate, letting the unit "start fresh". In PyTorch's convention:</p>
@@ -244,6 +294,21 @@ xychart-beta
     <li><strong>The fixed-size state.</strong> In a plain encoder-decoder, the whole source sentence must squeeze into one vector. Bahdanau, Cho and Bengio (2014) let the decoder <em>attend</em> to all encoder states at each step, a weighted average whose weights are computed from the current decoder state. Translation quality on long sentences jumped. The transformer's insight was to keep the attention and drop the recurrence entirely.</li>
   </ol>
   <p>The price is cost per token: self-attention compares every pair of positions, O(T²) in sequence length, whereas an RNN costs O(T) overall and, crucially, O(1) memory per generated token at inference. That trade-off is why RNN ideas keep returning in new forms (linear attention, state-space models such as Mamba, RWKV) for very long or streaming sequences <span class="tag opinion">Opinion</span>. The bridge to the next chapter is therefore: attention began as an add-on that patched the RNN's fixed-size bottleneck, and became the whole architecture.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Vanilla RNN, LSTM, GRU</span><h4>Recurrence</h4><ul>
+      <li>h<sub>t</sub> depends on h<sub>t−1</sub>: T steps computed one after another</li>
+      <li>Token 1 reaches token 500 only through 499 state updates</li>
+      <li>The whole source must squeeze into a fixed-size state</li>
+      <li>O(T) cost overall and O(1) memory per generated token at inference</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Transformer, Chapter 7.3</span><h4>Self-attention</h4><ul>
+      <li>All positions of a sequence processed in parallel during training</li>
+      <li>Every token looks at every other token directly: path length 1</li>
+      <li>Attention over all states instead of one fixed vector</li>
+      <li>Compares every pair of positions: O(T²) in sequence length</li>
+    </ul></div>
+  </div>
 
   <h3>3.16 Transfer learning, data augmentation and 1 × 1 convolutions</h3>
   <p><strong>Why transfer works.</strong> The early layers of a CNN trained on a large, varied dataset learn edge, colour and texture detectors that are useful for almost any image; later layers become increasingly specific to the original classes. Yosinski et al. (2014) measured this directly: features from the first layers transferred well between tasks, while the top layers transferred poorly, especially between dissimilar tasks. So you can reuse a network trained on millions of images and only adapt what is task-specific.</p>

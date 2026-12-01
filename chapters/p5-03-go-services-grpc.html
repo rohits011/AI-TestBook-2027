@@ -19,6 +19,47 @@
     <li><strong>Prerequisites:</strong> Chapters 5.1 (goroutines, channels, <code>context</code>) and 5.2 (interfaces, errors, memory); Spring MVC, servlet filters, Spring Data/JPA or JdbcTemplate, HikariCP, grpc-java or Spring gRPC basics.</li>
     <li><strong>You will be able to:</strong> explain what <code>http.Server</code> does per connection and per request; route with the Go 1.22+ <code>ServeMux</code> or pick chi/gin/echo deliberately; write correct, ordered middleware; decode and validate JSON strictly and return RFC 9457 errors; design a protobuf API with unary and streaming RPCs, interceptors, deadlines and rich status details that a Spring Boot client can consume; size and use <code>database/sql</code> and pgx pools, choose between sqlc and GORM, and run transactions safely; and build a worker pool that sheds load or applies backpressure instead of falling over.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  subgraph IN["Two transports"]
+    R["REST producer"] --> HS["http.Server: goroutine per connection ❶"] --> MW["Middleware chain ❷"]
+    J["Spring Boot gRPC client"] --> GS["grpc-go stream, flow control ❸"]
+  end
+  V["Validate and bind tenant"]
+  Q{"Bounded queue full? ❹"}
+  SHED["503 or RESOURCE_EXHAUSTED"]
+  subgraph OUT["Background side"]
+    W["N workers batch events ❺"] --> PG["pgxpool unnest batch insert ❻"] --> DB[("PostgreSQL events")]
+  end
+  MW --> V
+  GS --> V
+  V --> Q
+  Q -->|"no: enqueue"| W
+  Q -->|"yes, unary: shed"| SHED
+  Q -.->|"yes, stream: Submit blocks"| GS
+  class R,J client
+  class HS,MW,GS,V,W service
+  class Q decision
+  class SHED risk
+  class PG,DB data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>A goroutine per connection.</b> <code>srv.Serve</code> starts <code>go c.serve(ctx)</code> for each accepted connection; unlike Tomcat's pool of 200 threads, Go has no such bound, so you add bounds where they matter (§4.1).</li>
+    <li><b>Middleware wraps handlers.</b> Request ID, logging, metrics, recover, auth and rate limiting run as a chain of functions around the handler, Go's equivalent of the servlet filter chain (§3.4, §5.2).</li>
+    <li><b>Backpressure for free.</b> When <code>pool.Submit</code> blocks, the handler stops calling <code>Recv</code>, grpc-go stops sending window updates, and the client's <code>stream.Send</code> blocks (§4.5).</li>
+    <li><b>The queue is the boundary.</b> It is the only place where work crosses from request goroutines to background goroutines; <code>TrySubmit</code> sheds immediately when it is full (§4.7, §5.1).</li>
+    <li><b>Batch to amortise the round trip.</b> Each worker flushes when the batch is full, when the ticker fires, or on shutdown (§4.7, §6.2).</li>
+    <li><b>One round trip per batch.</b> Five arrays go as parameters; <code>unnest</code> turns them back into rows and <code>ON CONFLICT (tenant, id) DO NOTHING</code> makes retries idempotent (§4.6).</li>
+  </ol>
+  <figcaption>The big picture: ingestgw end to end: REST and gRPC requests converge on one validation step and one bounded queue, which either sheds load, pushes back on the stream, or hands events to a fixed pool of workers that batch them into PostgreSQL.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -341,6 +382,17 @@ func main() {
     <li>When the handler returns, <code>finishRequest</code> flushes the buffered response writer, discards any unread body (up to a limit, so the connection can be reused), and loops for the next keep-alive request, subject to <code>IdleTimeout</code>.</li>
   </ol>
   <p>Compare this with Tomcat: an acceptor thread, a poller using NIO selectors, and a bounded worker thread pool (<code>server.tomcat.threads.max</code>, default 200) that executes the servlet. When the pool is exhausted, requests queue in the accept backlog. Go has no such bound: 10,000 concurrent slow requests are 10,000 goroutines of a few kilobytes each, parked by the runtime's netpoller (epoll on Linux) when they block on I/O. This is why Go servers handle huge numbers of idle or slow connections gracefully, and also why <strong>you</strong> must add the bound where it matters: the database pool, the worker pool, the rate limiter.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Spring Boot on Tomcat</span><h4>Bounded thread pool</h4><ul>
+      <li>An acceptor thread, a poller using NIO selectors, and a worker pool (<code>server.tomcat.threads.max</code>, default 200)</li>
+      <li>When the pool is exhausted, requests queue in the accept backlog</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Go net/http</span><h4>Goroutine per connection</h4><ul>
+      <li>10,000 concurrent slow requests are 10,000 goroutines of a few kilobytes each, parked by the netpoller</li>
+      <li>No built-in bound, so you add it where it matters: the database pool, the worker pool, the rate limiter</li>
+    </ul></div>
+  </div>
   <p>The profile from our load test in Chapter 5.4 shows this path directly: <code>net/http.(*conn).serve</code> accounts for about 80% of cumulative CPU, of which <code>readRequest</code> is about 14% and response flushing through <code>bufio.(*Writer).Flush</code> into the <code>write</code> system call about 16%.</p>
 
   <h3>4.2 Timeouts are socket deadlines</h3>
@@ -368,13 +420,13 @@ func main() {
   <p>HTTP/2 has two levels of flow control: a per-stream window and a per-connection window. The receiver advertises how many bytes the sender may send; it grants more (<code>WINDOW_UPDATE</code>) only as the application consumes data. In grpc-go, data is consumed when your handler calls <code>stream.Recv()</code>. grpc-go starts with 64 KiB windows and, by default, uses bandwidth-delay-product estimation to grow them on fast links.</p>
   <div class="callout insight"><p class="callout-title">Insight</p><p>That gives us backpressure for free.</p></div>
   <p>In <code>IngestStream</code>, when the queue is full:</p>
-  <ol>
-    <li><code>pool.Submit</code> blocks, so the handler stops calling <code>Recv</code>;</li>
-    <li>the stream's receive buffer fills;</li>
-    <li>grpc-go stops sending window updates;</li>
-    <li>the client's transport runs out of send quota;</li>
-    <li>and the client's <code>stream.Send</code> blocks.</li>
-  </ol>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Handler pauses</span><h4>Submit blocks</h4><p><code>pool.Submit</code> blocks, so the handler stops calling <code>Recv</code>;</p></div>
+    <div class="sb-step"><span class="sb-tag">Buffer fills</span><h4>Receive buffer fills</h4><p>the stream's receive buffer fills;</p></div>
+    <div class="sb-step"><span class="sb-tag">Window closes</span><h4>No window updates</h4><p>grpc-go stops sending window updates;</p></div>
+    <div class="sb-step"><span class="sb-tag">Quota runs out</span><h4>Send quota exhausted</h4><p>the client's transport runs out of send quota;</p></div>
+    <div class="sb-step"><span class="sb-tag">Client blocks</span><h4>Client Send blocks</h4><p>and the client's <code>stream.Send</code> blocks.</p></div>
+  </div>
   <p>The Java client experiences this as <code>isReady() == false</code> on an async stub or a blocking <code>onNext</code>. No extra protocol, no polling, and bounded memory on both sides. The contrast with the unary path is deliberate: a unary request has already been fully received, so blocking would only hold memory; shedding with <code>RESOURCE_EXHAUSTED</code> is better.</p>
   <p>Deadlines travel as the <code>grpc-timeout</code> header (for example <code>250m</code> for 250 ms). The server transport creates the stream context with <code>context.WithTimeout</code>, so <code>ctx.Done()</code> fires when the client's budget expires, and outgoing calls made with that context forward the remaining time. Status and details travel in trailers; the <code>grpc-status-details-bin</code> trailer carries the serialized <code>google.rpc.Status</code>, which is how <code>BadRequest</code> field violations reach the client.</p>
 
@@ -549,6 +601,11 @@ xychart-beta
   y-axis "Events or requests per second" 0 --&gt; 65000
   bar [7700, 60000, 26000]
 </pre>
+  <ul class="chart-notes">
+    <li><b>7,700</b> events/s for one worker: 161-event batches at an average write latency of 21 ms.</li>
+    <li><b>60,000</b> events/s for the eight-worker pool, more than twice the delivered load.</li>
+    <li><b>26,000</b> req/s delivered by the HTTP side: the pool was not the bottleneck.</li>
+  </ul>
   <figcaption>Figure 5.3.8 — Throughput figures from the local run described above: per-worker and pool capacity derived from 161-event batches at 21 ms, against the 26,000 req/s the HTTP side delivered. <span class="tag illus">Illustrative</span> One shared 4-vCPU machine.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the pool bar is more than twice the delivered-load bar, which is the visual form of "the pool was not the bottleneck". Adding workers would not raise the delivered rate; freeing CPU would.</p>
@@ -559,6 +616,13 @@ xychart-beta
 
   <h3>6.3 Memory bound</h3>
   <p>Worst-case queue memory is \( Q \times \bar{s} \), where \( \bar{s} \) is the average event footprint (struct of about 100 bytes plus the payload). At \( Q = 20{,}000 \) and 1 KiB payloads, that is about 22 MB; at the 64 KiB payload limit it is 1.3 GB, more than the 1 GiB pod limit. A safe configuration bounds <em>bytes</em> rather than items, or sizes \( Q \) for the worst case: \( Q \le (\text{memory budget}) / \texttt{MaxPayload} \). Exercise 5 converts the pool to a byte-bounded queue with a weighted semaphore.</p>
+  <div class="infographic">
+    <p class="ig-title">Sizing ingestgw: the numbers from §6.1 to §6.3</p>
+    <div class="ig-item"><b>0.33 s</b><span class="ig-unit">worst-case queueing delay</span><p>Q = 20,000 drained at about 60,000 events/s: the maximum staleness when the queue is full.</p></div>
+    <div class="ig-item"><b>48</b><span class="ig-unit">connections, 3 replicas × 16</span><p>Fits PostgreSQL's default <code>max_connections = 100</code>; 10 replicas would need 160 and fail.</p></div>
+    <div class="ig-item"><b>22 MB</b><span class="ig-unit">queue memory, 1 KiB payloads</span><p>At Q = 20,000.</p></div>
+    <div class="ig-item"><b>1.3 GB</b><span class="ig-unit">queue memory, 64 KiB payloads</span><p>More than the 1 GiB pod limit, so bound bytes rather than items.</p></div>
+  </div>
 
   <h3>6.4 Token bucket</h3>
   <p>A bucket with rate \( r \) and capacity \( b \) admits at most \( b + r\,T \) requests in any interval of length \( T \). The wait before the next token, reported as <code>Retry-After</code>, is</p>

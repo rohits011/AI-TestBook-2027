@@ -19,6 +19,47 @@
     <li><strong>Prerequisites:</strong> Solid SQL (joins, GROUP BY, indexes) and Postgres or MySQL operational experience; Chapter 9.1 is helpful but not required.</li>
     <li><strong>You will be able to:</strong> write window-function, grouping-set and approximate queries; read a columnar query plan; explain Parquet's layout, encodings and predicate pushdown; compare Snowflake, BigQuery and Redshift architectures; design a star schema with SCD Type 2 dimensions; explain how Iceberg, Delta Lake and Hudi implement snapshots, time travel and ACID commits on S3; and use DuckDB as a local analytical engine.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph SRC["Operational source"]
+    PG[("Postgres OLTP ❶")] -->|"CDC"| ING["Ingestion writer"]
+  end
+  subgraph TF["Table format on object storage"]
+    CAT["Catalog pointer ❸"]
+    META["Snapshot, manifest list, manifests ❹"]
+    PQ[("Parquet files: column chunks ❷")]
+  end
+  subgraph QRY["Analytical query"]
+    SQL["Analytical SQL ❺"] --> ENG["Columnar engine"]
+    ENG --> RES["Result"]
+  end
+  ING -->|"write data files"| PQ
+  ING -->|"commit: atomic swap"| CAT
+  ENG -->|"read current snapshot"| CAT
+  CAT --> META
+  META -->|"prune files by stats"| PQ
+  PQ -->|"only needed columns"| ENG
+  class PG,PQ data
+  class ING,ENG service
+  class CAT,META infra
+  class SQL,RES client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Two workloads.</b> OLTP serves many small transactions; analytical queries each scan billions of rows, so operational data flows out through CDC into lakehouse tables (§3.1, §5.1).</li>
+    <li><b>Columnar files.</b> Parquet divides a file into row groups, column chunks and pages, with statistics that let readers skip data (§3.7, §4.1).</li>
+    <li><b>Atomic commits on S3.</b> The writer writes data files, manifests, a manifest list and a metadata file, then asks the catalog to atomically swap the pointer (§4.4, §5.3).</li>
+    <li><b>Prune before reading.</b> Catalog, metadata file, current snapshot, manifest list, manifests, then only the surviving data files: no directory listing is ever needed (§4.4).</li>
+    <li><b>Bytes scanned is the cost.</b> With projection pushdown and pruning, a query touching 3 columns of one week reads about 115 MB where a row store reads about 360 GB (§3.8, §6.1).</li>
+  </ol>
+  <figcaption>The big picture: how an analytical table works on object storage: operational data arrives through CDC, commits swap a catalog pointer, and a columnar engine prunes through snapshot metadata to read only the Parquet column chunks a query needs.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -43,17 +84,20 @@
 
 <section id="history">
   <h2>2. History: From Codd to Open Table Formats</h2>
-  <h3>2.1 Relational and the first warehouses (1970–1996)</h3>
-  <p>Edgar Codd's 1970 paper defined the relational model. By the late 1980s companies were copying operational data into separate "decision support" databases so that reports would not slow down transactions. Bill Inmon's <em>Building the Data Warehouse</em> (1992) argued for an enterprise-wide, normalized warehouse feeding departmental marts. Ralph Kimball's <em>The Data Warehouse Toolkit</em> (1996) argued for <strong>dimensional modelling</strong>: business-process-oriented star schemas that analysts can query directly. Both schools still shape how teams organize warehouses. The SQL:1999 standard added <code>GROUPING SETS</code>, <code>ROLLUP</code> and <code>CUBE</code>; SQL:2003 standardized window functions.</p>
-  <h3>2.2 Columnar engines and MPP (2000s)</h3>
-  <p>Research systems such as MonetDB and the C-Store paper (Stonebraker et al., VLDB 2005) showed that storing columns separately, compressing them aggressively, and executing queries over compressed columns was dramatically faster for analytics. C-Store was commercialized as Vertica. MPP (massively parallel processing) appliances such as Teradata, Netezza and Greenplum spread scans across many nodes with shared-nothing architecture.</p>
-  <h3>2.3 Hadoop, Hive and the data lake (2006–2013)</h3>
-  <p>Hadoop (2006) made it cheap to store everything in HDFS and process it with MapReduce. Hive (developed at Facebook, open-sourced 2008) put SQL on top, along with the <strong>Hive Metastore</strong>, which mapped table names to directories and is the ancestor of today's catalogs. The term "data lake" was coined by James Dixon around 2010. Google's Dremel paper (VLDB 2010) described nested columnar storage and tree-structured query execution; it inspired <strong>Apache Parquet</strong>, created by Twitter and Cloudera in 2013. Hortonworks and Facebook introduced <strong>ORC</strong> in Hive the same year. Lakes delivered cheap storage but became "swamps": directories of files with no transactions, no schema enforcement and no reliable way to update or delete a row.</p>
-  <h3>2.4 Cloud warehouses separate storage and compute (2010–2016)</h3>
-  <p>Google announced BigQuery in 2010, exposing Dremel as a service. Amazon Redshift was announced in late 2012 (based on technology licensed from ParAccel) and became generally available in early 2013. Snowflake, founded in 2012 and generally available in 2015, was built from scratch for the cloud with storage on S3 and independent virtual warehouses for compute; its design was published at SIGMOD 2016. Separation of storage and compute is the defining architectural shift of this era: you pay for storage continuously and for compute only while queries run.</p>
-  <h3>2.5 Table formats and the lakehouse (2017–2026)</h3>
-  <p>Three projects independently attacked the lake's lack of transactions. <strong>Apache Hudi</strong> was built at Uber (introduced publicly in 2017) for incremental upserts on HDFS. <strong>Apache Iceberg</strong> was created at Netflix to fix Hive table correctness and performance problems, entered the Apache incubator in 2018, and graduated in 2020. <strong>Delta Lake</strong> was open-sourced by Databricks in 2019. The 2021 CIDR paper "Lakehouse" by Armbrust and colleagues named the architecture: warehouse-grade management (ACID, schema, time travel, governance) over open files in object storage. Since then the formats have converged on features: Iceberg's v3 specification (2025) adds deletion vectors, row lineage and a variant type for semi-structured data, and Delta Lake's 4.x line adds a variant type and catalog-coordinated commits <span class="tag version">Version-sensitive · checked Nov 2026</span>. Warehouses responded by reading and writing Iceberg natively, and DuckDB (2019) brought a fast embedded columnar engine to laptops; its 1.4 LTS release (September 2025) added Iceberg writes and <code>MERGE</code>.</p>
-<figure class="diagram">
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">1970–1996</span><h3>2.1 Relational and the first warehouses (1970–1996)</h3>
+    <p>Edgar Codd's 1970 paper defined the relational model. By the late 1980s companies were copying operational data into separate "decision support" databases so that reports would not slow down transactions. Bill Inmon's <em>Building the Data Warehouse</em> (1992) argued for an enterprise-wide, normalized warehouse feeding departmental marts. Ralph Kimball's <em>The Data Warehouse Toolkit</em> (1996) argued for <strong>dimensional modelling</strong>: business-process-oriented star schemas that analysts can query directly. Both schools still shape how teams organize warehouses. The SQL:1999 standard added <code>GROUPING SETS</code>, <code>ROLLUP</code> and <code>CUBE</code>; SQL:2003 standardized window functions.</p></div>
+  <div class="sb-step"><span class="sb-tag">2000s</span><h3>2.2 Columnar engines and MPP (2000s)</h3>
+    <p>Research systems such as MonetDB and the C-Store paper (Stonebraker et al., VLDB 2005) showed that storing columns separately, compressing them aggressively, and executing queries over compressed columns was dramatically faster for analytics. C-Store was commercialized as Vertica. MPP (massively parallel processing) appliances such as Teradata, Netezza and Greenplum spread scans across many nodes with shared-nothing architecture.</p></div>
+  <div class="sb-step"><span class="sb-tag">2006–2013</span><h3>2.3 Hadoop, Hive and the data lake (2006–2013)</h3>
+    <p>Hadoop (2006) made it cheap to store everything in HDFS and process it with MapReduce. Hive (developed at Facebook, open-sourced 2008) put SQL on top, along with the <strong>Hive Metastore</strong>, which mapped table names to directories and is the ancestor of today's catalogs. The term "data lake" was coined by James Dixon around 2010. Google's Dremel paper (VLDB 2010) described nested columnar storage and tree-structured query execution; it inspired <strong>Apache Parquet</strong>, created by Twitter and Cloudera in 2013. Hortonworks and Facebook introduced <strong>ORC</strong> in Hive the same year. Lakes delivered cheap storage but became "swamps": directories of files with no transactions, no schema enforcement and no reliable way to update or delete a row.</p></div>
+  <div class="sb-step"><span class="sb-tag">2010–2016</span><h3>2.4 Cloud warehouses separate storage and compute (2010–2016)</h3>
+    <p>Google announced BigQuery in 2010, exposing Dremel as a service. Amazon Redshift was announced in late 2012 (based on technology licensed from ParAccel) and became generally available in early 2013. Snowflake, founded in 2012 and generally available in 2015, was built from scratch for the cloud with storage on S3 and independent virtual warehouses for compute; its design was published at SIGMOD 2016. Separation of storage and compute is the defining architectural shift of this era: you pay for storage continuously and for compute only while queries run.</p></div>
+  <div class="sb-step"><span class="sb-tag">2017–2026</span><h3>2.5 Table formats and the lakehouse (2017–2026)</h3>
+    <p>Three projects independently attacked the lake's lack of transactions. <strong>Apache Hudi</strong> was built at Uber (introduced publicly in 2017) for incremental upserts on HDFS. <strong>Apache Iceberg</strong> was created at Netflix to fix Hive table correctness and performance problems, entered the Apache incubator in 2018, and graduated in 2020. <strong>Delta Lake</strong> was open-sourced by Databricks in 2019. The 2021 CIDR paper "Lakehouse" by Armbrust and colleagues named the architecture: warehouse-grade management (ACID, schema, time travel, governance) over open files in object storage. Since then the formats have converged on features: Iceberg's v3 specification (2025) adds deletion vectors, row lineage and a variant type for semi-structured data, and Delta Lake's 4.x line adds a variant type and catalog-coordinated commits <span class="tag version">Version-sensitive · checked Nov 2026</span>. Warehouses responded by reading and writing Iceberg natively, and DuckDB (2019) brought a fast embedded columnar engine to laptops; its 1.4 LTS release (September 2025) added Iceberg writes and <code>MERGE</code>.</p></div>
+  </div>
+
+  <figure class="diagram">
 <pre class="mermaid">
 timeline
   title From Codd to open table formats
@@ -527,6 +571,13 @@ erDiagram
 
   <h3>6.6 Small files: the metadata tax</h3>
   <p>Each data file costs per-file overhead: a footer read, an HTTP request, a manifest entry, and task scheduling. With per-request latency \( L \) and parallelism \( P \), opening \( F \) files costs about \( F \cdot L / P \) before any useful bytes. <span class="tag illus">Illustrative</span> A streaming job committing every minute into 50 partitions produces 72,000 files per day; at \( L = 30 \) ms and \( P = 64 \), just opening them takes about 34 seconds per full-day query. Compaction to ~512 MB files reduces that by orders of magnitude, which is why table maintenance is not optional.</p>
+  <div class="infographic">
+    <p class="ig-title">The numbers behind analytical storage</p>
+    <div class="ig-item"><b>3,000x</b><span class="ig-unit">fewer bytes scanned</span><p>About 115 MB for a pruned columnar query versus about 360 GB for a row store over 3 billion trips (illustrative, §6.1).</p></div>
+    <div class="ig-item"><b>~0.8%</b><span class="ig-unit">HyperLogLog error</span><p>With 16,384 six-bit registers, about 12 KB, whether the true count is a thousand or a billion (§6.4).</p></div>
+    <div class="ig-item"><b>72,000</b><span class="ig-unit">files per day</span><p>From a streaming job committing every minute into 50 partitions (illustrative, §6.6).</p></div>
+    <div class="ig-item"><b>~34 s</b><span class="ig-unit">just to open them</span><p>Per full-day query at 30 ms per request and parallelism 64, before any useful bytes (§6.6).</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -913,31 +964,37 @@ func main() {
 
 <section id="applications">
   <h2>8. Real-World Applications</h2>
-  <h3>8.1 Enterprise BI on a cloud warehouse</h3>
-  <p>The most common setup: Fivetran/Airbyte or CDC loads source data into Snowflake or BigQuery, dbt builds staging and dimensional marts, and BI tools (Looker, Tableau, Power BI, Superset) query the marts. Separate compute for loading, transformation and BI prevents a dashboard storm from slowing the nightly build.</p>
-  <h3>8.2 Open lakehouse for multi-engine access</h3>
-  <p>Companies with large data volumes, ML workloads, or a desire to avoid vendor lock-in store tables as Iceberg or Delta on object storage. Spark or Flink write; Trino, Snowflake, BigQuery, Databricks SQL and DuckDB read. ML training jobs read the same tables as BI, with time travel providing reproducible training snapshots (Chapter 10.1).</p>
-  <h3>8.3 Real-time user-facing analytics</h3>
-  <p>"Your store's sales today" pages and observability backends need sub-second queries under high concurrency. That is the domain of ClickHouse, Druid and Pinot, which ingest from Kafka and pre-aggregate or index aggressively. Warehouses are rarely the right backend for a page that thousands of merchants load at once.</p>
-  <h3>8.4 Regulatory and audit reporting</h3>
-  <p>SCD Type 2 dimensions, time travel, and immutable snapshots answer "what did we report on March 31, and why?" Auditors care that a historical report can be reproduced exactly; table formats make that a query rather than an archaeology project.</p>
-  <h3>8.5 Local development and CI with DuckDB</h3>
-  <p>Teams run their dbt models or SQL transformations against DuckDB with sampled Parquet fixtures in CI, catching SQL errors and test failures in seconds without warehouse cost. Analysts query production-sized Parquet extracts on laptops.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Managed warehouse</span><h3>8.1 Enterprise BI on a cloud warehouse</h3>
+    <p>The most common setup: Fivetran/Airbyte or CDC loads source data into Snowflake or BigQuery, dbt builds staging and dimensional marts, and BI tools (Looker, Tableau, Power BI, Superset) query the marts. Separate compute for loading, transformation and BI prevents a dashboard storm from slowing the nightly build.</p></div>
+  <div class="sb-step"><span class="sb-tag">Multi-engine</span><h3>8.2 Open lakehouse for multi-engine access</h3>
+    <p>Companies with large data volumes, ML workloads, or a desire to avoid vendor lock-in store tables as Iceberg or Delta on object storage. Spark or Flink write; Trino, Snowflake, BigQuery, Databricks SQL and DuckDB read. ML training jobs read the same tables as BI, with time travel providing reproducible training snapshots (Chapter 10.1).</p></div>
+  <div class="sb-step"><span class="sb-tag">Sub-second serving</span><h3>8.3 Real-time user-facing analytics</h3>
+    <p>"Your store's sales today" pages and observability backends need sub-second queries under high concurrency. That is the domain of ClickHouse, Druid and Pinot, which ingest from Kafka and pre-aggregate or index aggressively. Warehouses are rarely the right backend for a page that thousands of merchants load at once.</p></div>
+  <div class="sb-step"><span class="sb-tag">What did we report?</span><h3>8.4 Regulatory and audit reporting</h3>
+    <p>SCD Type 2 dimensions, time travel, and immutable snapshots answer "what did we report on March 31, and why?" Auditors care that a historical report can be reproduced exactly; table formats make that a query rather than an archaeology project.</p></div>
+  <div class="sb-step"><span class="sb-tag">Local and CI</span><h3>8.5 Local development and CI with DuckDB</h3>
+    <p>Teams run their dbt models or SQL transformations against DuckDB with sampled Parquet fixtures in CI, catching SQL errors and test failures in seconds without warehouse cost. Analysts query production-sized Parquet extracts on laptops.</p></div>
+  </div>
+
+  </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Netflix and the origin of Iceberg</h3>
-  <p><span class="tag fact">Verified</span> Iceberg was created at Netflix to address correctness and performance problems with Hive tables at very large scale: Hive tracked partitions in a metastore but files by directory listing, which made atomic changes impossible and listings slow on S3. Iceberg replaced directory listing with tracked file metadata and atomic snapshot commits. The project's own documentation and the Apache incubation record describe this origin. Source: <a href="https://iceberg.apache.org/spec/">Apache Iceberg table specification</a>.</p>
-  <h3>9.2 Uber and Apache Hudi</h3>
-  <p><span class="tag fact">Verified</span> Uber introduced Hudi in 2017 as an incremental processing framework that applies mutations to data in HDFS within minutes and chains incremental processing, splitting storage into a columnar base format and row-based logs. A 2023 follow-up describes Uber's transactional data lake running incremental ETL on Hudi, using incremental reads and upserts instead of recomputing whole partitions, with snapshot reads for backfills. Sources: <a href="https://www.uber.com/blog/hoodie/">Hudi: Uber Engineering's Incremental Processing Framework on Apache Hadoop</a> and <a href="https://www.uber.com/blog/ubers-lakehouse-architecture/">Setting Uber's Transactional Data Lake in Motion with Incremental ETL Using Apache Hudi</a>.</p>
-  <h3>9.3 Snowflake's architecture paper</h3>
-  <p><span class="tag fact">Verified</span> Dageville et al. described Snowflake's multi-cluster, shared-data architecture at SIGMOD 2016: storage in S3, independent elastic virtual warehouses, and a cloud services layer for metadata and transactions, with micro-partition pruning instead of indexes. It is the clearest primary source on why separating storage from compute changed warehouse economics. Source: <a href="https://dl.acm.org/doi/10.1145/2882903.2903741">The Snowflake Elastic Data Warehouse (SIGMOD 2016)</a>.</p>
-  <h3>9.4 Google Dremel</h3>
-  <p><span class="tag fact">Verified</span> The Dremel paper (VLDB 2010) introduced the nested columnar representation with repetition and definition levels that Parquet adopted, and multi-level serving trees for interactive queries over trillions of rows; a 2020 retrospective ("Dremel: A Decade of Interactive SQL Analysis at Web Scale") describes how BigQuery evolved toward disaggregated storage, compute and in-memory shuffle. Sources: <a href="https://research.google/pubs/dremel-interactive-analysis-of-web-scale-datasets-2/">Dremel: Interactive Analysis of Web-Scale Datasets</a> and <a href="https://research.google/pubs/dremel-a-decade-of-interactive-sql-analysis-at-web-scale/">Dremel: A Decade of Interactive SQL Analysis at Web Scale</a>.</p>
-  <h3>9.5 Shopify's dbt-on-BigQuery modelling workflow</h3>
-  <p><span class="tag fact">Verified</span> Shopify's data team described building a production-grade SQL modelling workflow with dbt on BigQuery, with conventions for model layering, testing and CI, an example of dimensional and modular modelling discipline applied at scale. Source: <a href="https://shopify.engineering/build-production-grade-workflow-sql-modelling">Build Production Grade Workflow with SQL Modelling</a>.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Iceberg</span><h3>9.1 Netflix and the origin of Iceberg</h3>
+    <p><span class="tag fact">Verified</span> Iceberg was created at Netflix to address correctness and performance problems with Hive tables at very large scale: Hive tracked partitions in a metastore but files by directory listing, which made atomic changes impossible and listings slow on S3. Iceberg replaced directory listing with tracked file metadata and atomic snapshot commits. The project's own documentation and the Apache incubation record describe this origin. Source: <a href="https://iceberg.apache.org/spec/">Apache Iceberg table specification</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Hudi</span><h3>9.2 Uber and Apache Hudi</h3>
+    <p><span class="tag fact">Verified</span> Uber introduced Hudi in 2017 as an incremental processing framework that applies mutations to data in HDFS within minutes and chains incremental processing, splitting storage into a columnar base format and row-based logs. A 2023 follow-up describes Uber's transactional data lake running incremental ETL on Hudi, using incremental reads and upserts instead of recomputing whole partitions, with snapshot reads for backfills. Sources: <a href="https://www.uber.com/blog/hoodie/">Hudi: Uber Engineering's Incremental Processing Framework on Apache Hadoop</a> and <a href="https://www.uber.com/blog/ubers-lakehouse-architecture/">Setting Uber's Transactional Data Lake in Motion with Incremental ETL Using Apache Hudi</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Snowflake</span><h3>9.3 Snowflake's architecture paper</h3>
+    <p><span class="tag fact">Verified</span> Dageville et al. described Snowflake's multi-cluster, shared-data architecture at SIGMOD 2016: storage in S3, independent elastic virtual warehouses, and a cloud services layer for metadata and transactions, with micro-partition pruning instead of indexes. It is the clearest primary source on why separating storage from compute changed warehouse economics. Source: <a href="https://dl.acm.org/doi/10.1145/2882903.2903741">The Snowflake Elastic Data Warehouse (SIGMOD 2016)</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Dremel</span><h3>9.4 Google Dremel</h3>
+    <p><span class="tag fact">Verified</span> The Dremel paper (VLDB 2010) introduced the nested columnar representation with repetition and definition levels that Parquet adopted, and multi-level serving trees for interactive queries over trillions of rows; a 2020 retrospective ("Dremel: A Decade of Interactive SQL Analysis at Web Scale") describes how BigQuery evolved toward disaggregated storage, compute and in-memory shuffle. Sources: <a href="https://research.google/pubs/dremel-interactive-analysis-of-web-scale-datasets-2/">Dremel: Interactive Analysis of Web-Scale Datasets</a> and <a href="https://research.google/pubs/dremel-a-decade-of-interactive-sql-analysis-at-web-scale/">Dremel: A Decade of Interactive SQL Analysis at Web Scale</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">dbt on BigQuery</span><h3>9.5 Shopify's dbt-on-BigQuery modelling workflow</h3>
+    <p><span class="tag fact">Verified</span> Shopify's data team described building a production-grade SQL modelling workflow with dbt on BigQuery, with conventions for model layering, testing and CI, an example of dimensional and modular modelling discipline applied at scale. Source: <a href="https://shopify.engineering/build-production-grade-workflow-sql-modelling">Build Production Grade Workflow with SQL Modelling</a>.</p></div>
+  </div>
+
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Advantages, Limitations and Costs</h2>
@@ -1000,7 +1057,12 @@ flowchart TD
   <h3>11.1 Star schema versus one big table (OBT)</h3>
   <p>Columnar engines make wide denormalized tables cheap to scan, so some teams skip stars and publish one big table per use case. OBT is simpler for BI tools and fast to query, but duplicates dimension attributes (updating a merchant category means rewriting history), and different OBTs drift apart. A common compromise: model stars as the source of truth and generate OBTs from them as presentation views or tables.</p>
   <h3>11.2 Copy-on-write versus merge-on-read</h3>
-  <p>CoW makes writes expensive and reads cheap: choose it for tables read far more often than updated (most marts). MoR makes writes cheap and reads more expensive until compaction: choose it for CDC targets updated every few minutes. The compaction schedule is the knob that trades freshness cost for read cost.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Read-heavy marts</span><h4>Copy-on-write</h4><p>CoW makes writes expensive and reads cheap: choose it for tables read far more often than updated (most marts).</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Frequently updated CDC targets</span><h4>Merge-on-read</h4><p>MoR makes writes cheap and reads more expensive until compaction: choose it for CDC targets updated every few minutes.</p></div>
+  </div>
+  <p>The compaction schedule is the knob that trades freshness cost for read cost.</p>
   <h3>11.3 Partitioning granularity</h3>
   <p>Partition by the most common filter (usually event date), at a granularity that yields files of hundreds of MB. Over-partitioning (by hour and customer) creates millions of tiny files. Under-partitioning forces large scans. With Iceberg, rely on hidden partitioning plus sort order within files rather than encoding every filter into directory structure.</p>
 </section>

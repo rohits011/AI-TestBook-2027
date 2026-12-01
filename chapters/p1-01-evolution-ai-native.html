@@ -20,6 +20,58 @@
     <li><strong>You will be able to:</strong> place today's changes in historical context; explain precisely how an AI-native system differs from a traditional one; estimate the cost and reliability of an LLM-backed feature; write an evaluation gate; and judge industry claims by their evidence.</li>
     <li><strong>Evidence policy:</strong> <span class="tag fact">Verified</span> marks claims backed by a linked source; <span class="tag opinion">Opinion</span> marks the author's engineering judgement; <span class="tag illus">Illustrative</span> marks numbers invented for teaching. Industry figures move quickly; each carries the date it was published.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph BUILD["Change flow: specify, draft, verify"]
+    direction TB
+    SP["Write the spec ❶"]
+    EV["Eval set as specification ❷"]
+    AG["Agent drafts and iterates"]
+    RV["Human review and CI eval gate ❸"]
+  end
+  subgraph RUN["Runtime: a model-backed request"]
+    direction TB
+    IN["Input handling and redaction"]
+    CX["Context assembly"]
+    GW["LLM gateway"]
+    INF["Inference, priced per token ❹"]
+    VAL["Output validation ❺"]
+    DEC{"Confident and low risk?"}
+    AUTO["Automatic result"]
+    HQ["Human queue"]
+  end
+  subgraph LEARN["Feedback"]
+    TEL["Telemetry feeds the eval set ❻"]
+  end
+  SP --> EV --> AG --> RV
+  IN --> CX --> GW --> INF --> VAL --> DEC
+  DEC -->|"yes"| AUTO
+  DEC -->|"no"| HQ
+  BUILD -->|"merge, canary"| RUN
+  RUN --> LEARN
+  BUILD <-.-|"new failing examples"| LEARN
+  class SP,AG,RV client
+  class EV,TEL data
+  class IN,CX,VAL,AUTO,HQ service
+  class GW,INF infra
+  class DEC decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Specify first.</b> The short spec is now the highest-leverage step, because the agent will build whatever is ambiguous in whichever way is most statistically likely (§4.2).</li>
+    <li><b>The eval set is the spec.</b> For a probabilistic component the most precise specification is a curated set of inputs with expected outputs or grading criteria (§3.3).</li>
+    <li><b>Verification is the bottleneck.</b> Self-verification and human review are now the expensive steps; no prompt, model or retrieval change ships without an eval run (§3.4, §3.8, §4.2).</li>
+    <li><b>Marginal cost per request.</b> A hosted model call costs in proportion to input plus output tokens, and latency grows with output length (§3.7).</li>
+    <li><b>Validate, then decide.</b> Output is parsed against a schema and business rules; high-confidence, low-risk results flow automatically and the rest go to a human queue (§4.3).</li>
+    <li><b>Close the loop.</b> Inputs, outputs, versions, tokens, latency and cost are recorded so that a sample can be reviewed and added to the eval set (§4.3, §4.4).</li>
+  </ol>
+  <figcaption>The big picture: an AI-native feature is two connected loops, a change flow that specifies and verifies behaviour against an eval set, and a runtime path that wraps the model call in ordinary backend engineering and feeds production examples back into evaluation.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -77,26 +129,39 @@ timeline
   <p>Under those conditions, careful up-front design was rational. If the feedback loop is a day long, you think hard before you run anything. That is where phased, document-heavy methods came from. The term "software engineering" was popularised by the 1968 NATO conference in Garmisch, organised in response to what participants called a "software crisis": large projects were late, over budget and unreliable. Fred Brooks's <em>The Mythical Man-Month</em> (1975), drawn from managing OS/360, gave us Brooks's law ("adding manpower to a late software project makes it later") and the observation that communication overhead grows faster than team size. His 1986 essay "No Silver Bullet" argued that no single technology would deliver an order-of-magnitude productivity gain, because most difficulty is <em>essential</em> (understanding the problem) rather than <em>accidental</em> (fighting the tools).</p>
   <div class="callout insight"><p class="callout-title">Why "No Silver Bullet" is suddenly relevant again</p><p><span class="tag opinion">Opinion</span> Brooks's essential/accidental split is the best lens for generative AI. Coding assistants are extremely good at removing accidental complexity: boilerplate, syntax, API lookup, test scaffolding. They help less with essential complexity: deciding what the system should do, how it fails, and what trade-offs the business accepts. Expect large gains where work is mostly accidental, and modest or negative gains where work is mostly essential. Section 9 shows the measured evidence is consistent with that.</p></div>
 
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">The programmer gets a terminal</span>
   <h3>2.2 Minicomputers, Unix and the PC (1970s–1990s): the programmer gets a terminal</h3>
   <p>Unix and the C language came out of Bell Labs in the early 1970s, and with them a philosophy of small composable tools, plain-text interfaces and interactive terminals. Interactive time-sharing shortened the feedback loop from hours to seconds. The IBM PC (1981) and the GUI revolution moved computing to every desk, and with it came shrink-wrapped software, client-server architectures and release cycles measured in years, because shipping meant pressing disks and CDs.</p>
   <p>The scarce resource shifted from machine time to <em>programmer time and distribution</em>. Object-oriented programming (C++ in the 1980s, then Java) promised reuse and modularity for growing codebases. Version control matured from SCCS and RCS to CVS. Testing was largely a separate phase owned by a QA department.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Software becomes a service</span>
   <h3>2.3 The internet era (1990s–2000s): software becomes a service</h3>
   <p>Tim Berners-Lee proposed the World Wide Web at CERN in 1989 and it became publicly available in 1991. Within a decade software went from a product you installed to a service you visited. Sun released Java in 1995, and its "write once, run anywhere" JVM fitted a world of heterogeneous servers. J2EE (1999) standardised enterprise Java with EJBs, which were famously heavy; Rod Johnson's <em>Expert One-on-One J2EE Design and Development</em> (2002) proposed a lighter approach that became the Spring Framework, whose 1.0 release arrived in 2004.</p>
   <p>Shipping now meant deploying to your own servers, so release cycles could shrink from years to weeks. Three-tier architecture (browser, application server, relational database) became the default shape of a backend, and it is still the shape most Spring Boot services take today.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Feedback loop is the product</span>
   <h3>2.4 Agile and DevOps (2001–2010s): the feedback loop becomes the product</h3>
   <p>In February 2001, seventeen practitioners met in Snowbird, Utah, and wrote the <a href="https://agilemanifesto.org/">Manifesto for Agile Software Development</a>, valuing "working software over comprehensive documentation" and "responding to change over following a plan". Extreme Programming (Kent Beck, 1999) had already promoted test-first development, pair programming and continuous integration. The core insight was economic: when change is cheap and feedback is fast, short iterations beat big up-front design.</p>
   <p>The next bottleneck was the wall between developers and operations. Patrick Debois organised the first DevOpsDays in Ghent in 2009, giving the movement its name. Jez Humble and David Farley's <em>Continuous Delivery</em> (2010) described the deployment pipeline, and Nicole Forsgren, Jez Humble and Gene Kim's <em>Accelerate</em> (2018) used survey research from the DORA programme to show that delivery performance, measured by deployment frequency, lead time, change failure rate and time to restore service, correlates with organisational performance. Those "DORA metrics" are still the main way the industry measures delivery, and the DORA programme now studies AI-assisted development directly (Section 9).</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Infrastructure becomes an API</span>
   <h3>2.5 Cloud and microservices (2006–2010s): infrastructure becomes an API</h3>
   <p>Amazon Web Services launched S3 in March 2006 and EC2 later that year. For the first time, a developer could rent a server with an API call and pay by the hour. That converted infrastructure from capital expenditure to operating expenditure and from a procurement process to code. Netflix's multi-year move to AWS, which it described as complete in 2016, became the reference migration and produced much of the resilience tooling (Hystrix, Eureka, Chaos Monkey) that Spring Cloud later packaged.</p>
   <p>Docker (2013) made the container the unit of deployment, Google open-sourced Kubernetes in 2014, and James Lewis and Martin Fowler's March 2014 article "Microservices" named the architectural style. Spring Boot 1.0 also shipped in 2014, with opinionated auto-configuration and an embedded server, a perfect fit for "one service, one container". The scarce resource became <em>coordination</em>: hundreds of services, owned by dozens of teams, each with its own deploy pipeline. Observability, SRE practices and platform engineering grew out of that complexity.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Some logic is learned</span>
   <h3>2.6 The machine-learning era (2012–2020): some logic is learned</h3>
   <p>In 2012, the AlexNet deep convolutional network won the ImageNet image-recognition challenge by a wide margin, kicking off the deep-learning boom. Google released TensorFlow as open source in November 2015 and PyTorch followed in 2016. Companies began shipping recommendation, ranking, fraud and forecasting models in production.</p>
   <p>Two pieces of writing captured how this changed engineering. Sculley and colleagues at Google published "<a href="https://papers.nips.cc/paper/5656-hidden-technical-debt-in-machine-learning-systems">Hidden Technical Debt in Machine Learning Systems</a>" at NeurIPS 2015, arguing that the model code is a small fraction of a real ML system, surrounded by data collection, feature extraction, configuration, serving and monitoring, and that ML systems accrue debt through entanglement, hidden feedback loops and data dependencies that ordinary code analysis cannot see. In 2017, Andrej Karpathy's essay "Software 2.0" described neural networks as programs written by optimisation over data rather than by humans. Uber's 2017 description of its <a href="https://www.uber.com/blog/michelangelo-machine-learning-platform/">Michelangelo</a> ML platform showed what an internal platform for training, deploying and monitoring models looked like at scale. MLOps emerged as a discipline, and feature stores, model registries and experiment tracking became standard infrastructure (covered in Parts 9 and 10).</p>
   <p>In this era, ML was mostly the work of specialised teams. A backend engineer called a model through an internal prediction API and treated it like any other dependency.</p>
+
+  </div>
+  </div>
 
   <h3>2.7 The generative-AI era (2017–today): the model is a general-purpose component</h3>
   <p>The architecture that made modern language models possible, the Transformer, was published by Vaswani and colleagues in June 2017 as "<a href="https://arxiv.org/abs/1706.03762">Attention Is All You Need</a>". Scaling Transformers on large text corpora produced models that could write prose, translate, summarise and, crucially for us, write code. OpenAI's July 2021 paper "<a href="https://arxiv.org/abs/2107.03374">Evaluating Large Language Models Trained on Code</a>" introduced the Codex model and the HumanEval benchmark with its pass@k metric (used in Section 6). GitHub Copilot opened as a technical preview in June 2021 and became generally available in 2022. ChatGPT launched on 30 November 2022 and made conversational access to these models mainstream.</p>
@@ -148,8 +213,15 @@ xychart-beta
   <p>Every era raised the level at which humans express intent. Assembly expressed intent as instructions, FORTRAN as formulas, Java as objects and interfaces, Spring as annotations and conventions, Terraform as declarative desired state. Generative AI adds a level above code: natural-language specifications, examples and constraints from which code or behaviour is derived. The important subtlety is that each previous level was <em>compiled deterministically</em>. A Java compiler never "interprets" your intent creatively. A language model does. So the higher abstraction comes with a new obligation: you must check that the derived artifact matches the intent, every time.</p>
 
   <h3>3.2 Deterministic versus probabilistic components</h3>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">OrderService.calculateTotal()</span><h4>Deterministic component</h4>
   <p>A <strong>deterministic component</strong> maps the same input and state to the same output. Your <code>OrderService.calculateTotal()</code> is deterministic. Its correctness can be argued from the code and checked with example-based tests, and when it is wrong it is wrong consistently, which makes the bug reproducible.</p>
+  </div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">A language model</span><h4>Probabilistic component</h4>
   <p>A <strong>probabilistic component</strong> produces outputs drawn from a distribution. A language model generates text token by token, and at each step samples from a probability distribution over the vocabulary. Even with temperature set to zero, providers do not generally guarantee bit-identical outputs across calls, because of batching, hardware and model-version changes <span class="tag version">Version-sensitive · checked Nov 2026</span>. More importantly, even a perfectly reproducible model is <em>probabilistically correct</em> with respect to the task: it handles some inputs right and others wrong, and you cannot list in advance which ones.</p>
+  </div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Property</th><th>Deterministic component</th><th>Probabilistic (model-backed) component</th></tr></thead>
     <tbody>
@@ -177,6 +249,13 @@ xychart-beta
 
   <h3>3.4 Evaluation-driven development</h3>
   <p>Test-driven development says: write a failing test, make it pass, refactor. <strong>Evaluation-driven development</strong> is its probabilistic cousin: build the eval set first, measure a baseline, then change the prompt, model, retrieval or code and keep only changes that improve the metric without regressing other slices. The loop is the same; the assertion is statistical. "The build is green" becomes "pass rate on the 400-example eval set is 94.5% with a 95% confidence interval of roughly 92–96%, no regression on the refund-intent slice, p95 latency under 1.8 s, cost per request under 0.4 cents". Section 6 shows how to compute those numbers, and Section 7 turns them into a CI gate.</p>
+  <div class="infographic">
+    <p class="ig-title">What "the build is green" becomes for a model-backed feature</p>
+    <div class="ig-item"><b>94.5%</b><span class="ig-unit">pass rate</span><p>On the 400-example eval set, with a 95% confidence interval of roughly 92–96%.</p></div>
+    <div class="ig-item"><b>400</b><span class="ig-unit">eval examples</span><p>The eval set behind the pass rate, with no regression on the refund-intent slice.</p></div>
+    <div class="ig-item"><b>1.8 s</b><span class="ig-unit">p95 latency ceiling</span><p>p95 latency under 1.8 s.</p></div>
+    <div class="ig-item"><b>0.4 ¢</b><span class="ig-unit">cost per request ceiling</span><p>Cost per request under 0.4 cents.</p></div>
+  </div>
   <div class="callout tip"><p class="callout-title">Practical rule</p><p><span class="tag opinion">Opinion</span> No prompt, model or retrieval change goes to production without an eval run attached to the pull request, exactly as no code change goes without tests. If you have no eval set yet, the first deliverable of an AI feature is the eval set, not the feature.</p></div>
 
   <h3>3.5 Data as code</h3>
@@ -207,6 +286,19 @@ xychart-beta
 
   <h3>3.7 New cost structures</h3>
   <p>A Spring Boot service on Kubernetes has a cost that is roughly fixed per replica: you pay for CPU and memory whether a request arrives or not, and marginal cost per request is close to zero until you need another pod. A hosted LLM call has a <strong>marginal cost per request</strong> proportional to input tokens plus output tokens, with output tokens typically priced several times higher than input tokens <span class="tag version">Version-sensitive · checked Nov 2026</span>. Latency is also roughly proportional to output length, because tokens are generated sequentially. Self-hosting a model flips the structure back to fixed cost, but the fixed cost is GPUs, which are expensive and scarce (Part 10).</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Spring Boot on Kubernetes, self-hosted GPUs</span><h4>Fixed cost per replica</h4><ul>
+      <li>You pay for CPU and memory whether a request arrives or not</li>
+      <li>Marginal cost per request is close to zero until you need another pod</li>
+      <li>Self-hosting a model returns to this structure, but the fixed cost is GPUs</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Hosted LLM call</span><h4>Marginal cost per request</h4><ul>
+      <li>Cost is proportional to input tokens plus output tokens</li>
+      <li>Output tokens are typically priced several times higher than input tokens</li>
+      <li>Latency is roughly proportional to output length, because tokens are generated sequentially</li>
+    </ul></div>
+  </div>
   <p>Consequences for design: context size is a cost lever; caching (prompt caching at the provider, response caching in your service) is a first-class optimisation; routing easy requests to a smaller model is an architecture decision; and every feature needs a cost-per-request budget in its design doc, just as it needs a latency SLO.</p>
 
   <h3>3.8 The verification bottleneck</h3>

@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> Comfortable with Java collections and basic Python; high-school algebra (logarithms, geometric series).</li>
     <li><strong>You will be able to:</strong> derive Θ-bounds and amortized costs, apply the master theorem, explain HashMap/dict internals to an interviewer, implement KMP and Rabin–Karp from memory, and solve "Two Sum"/"subarray sum" family problems in linear time.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  CM["Word-RAM cost model ❶"]
+  subgraph ARR["Contiguous storage"]
+    direction TB
+    A["Array: base plus i times size ❷"]
+    D["Dynamic array: grow multiplicatively ❸"]
+  end
+  subgraph HM["HashMap put(key)"]
+    direction TB
+    H["Spread the hash"]
+    I["Mask hash to bin index ❹"]
+    B{"Bin empty?"}
+    P["Place new node"]
+    W["Walk chain, check equals"]
+    T["Treeify long bins ❺"]
+  end
+  R["Resize past load factor ❻"]
+  CM --> A
+  A --> D
+  CM --> H
+  H --> I
+  I --> B
+  B -->|"yes"| P
+  B -->|"no"| W
+  W -->|"chain reaches 8"| T
+  P --> R
+  W --> R
+  R -.->|"same amortized argument"| D
+  class CM decision
+  class A,D data
+  class H,I,P,W service
+  class B decision
+  class T risk
+  class R infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Name the cost model.</b> Under the word-RAM model one word operation costs one unit, so adding two <code>long</code>s is O(1) but comparing or hashing a string of length m is O(m) (§3.1).</li>
+    <li><b>Arrays are arithmetic.</b> The address of element i is <code>base + i × size</code>, so random access is O(1), with no pointer chasing (§3.7).</li>
+    <li><b>Grow by a factor.</b> Appending to a full dynamic array allocates a larger array and copies everything; multiplicative growth makes each append amortized O(1) (§3.8, §6.3).</li>
+    <li><b>Bit mask, not modulo.</b> Java's <code>HashMap</code> spreads the hash and computes <code>(n − 1) &amp; hash</code>, valid because the capacity is a power of two (§4.4).</li>
+    <li><b>Cap the worst case.</b> A bin that reaches 8 nodes in a table of at least 64 slots becomes a red-black tree, capping adversarial lookups at O(log n) (§4.4, §9.1).</li>
+    <li><b>Resize and rehash.</b> When the load factor exceeds its threshold the table doubles and rehashes every key, Θ(n) once and amortized O(1) per insertion (§3.13).</li>
+  </ol>
+  <figcaption>The big picture: from a cost model to the two workhorse structures, contiguous arrays that grow by doubling and hash maps that spread, mask, probe or chain, and resize under the same amortized argument.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -190,8 +243,13 @@ flowchart TB
   <p><strong>Universal hashing</strong> chooses h at random from a family H such that for any distinct x, y, Pr[h(x)=h(y)] ≤ 1/m. Then for any fixed key set, the expected chain length is O(1 + α) where α = n/m is the load factor — an expected bound adversaries cannot defeat unless they learn h.</p>
 
   <h3>3.12 Collision resolution: chaining vs open addressing</h3>
-  <p><strong>Separate chaining</strong>: each slot holds a list (or tree) of entries. Simple, tolerant of load factors above 1, deletion is easy, entries never move (so references to them stay valid). Downsides: one pointer chase per entry, per-entry allocation overhead. Java <code>HashMap</code>, <code>ConcurrentHashMap</code> and Go's pre-1.24 map use variants.</p>
-  <p><strong>Open addressing</strong>: all entries live in the table itself; on collision, follow a deterministic <em>probe sequence</em>. Linear probing (i, i+1, i+2…) is the most cache-friendly but suffers <em>primary clustering</em> — runs of occupied slots grow and merge. Quadratic probing and double hashing break clusters at some cache cost. Deletion needs <em>tombstones</em> (a "deleted" marker so probes do not stop early) or backward-shift deletion. Load factor must stay well below 1. Python <code>dict</code>/<code>set</code>, Java's <code>IdentityHashMap</code> and <code>ThreadLocalMap</code>, Abseil SwissTable and Go 1.24 maps use open addressing. <em>Robin Hood hashing</em> (Celis, 1986) steals slots from entries that are closer to home, reducing probe-length variance.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Java HashMap, ConcurrentHashMap, Go before 1.24</span><h4>Separate chaining</h4>
+      <p><strong>Separate chaining</strong>: each slot holds a list (or tree) of entries. Simple, tolerant of load factors above 1, deletion is easy, entries never move (so references to them stay valid). Downsides: one pointer chase per entry, per-entry allocation overhead. Java <code>HashMap</code>, <code>ConcurrentHashMap</code> and Go's pre-1.24 map use variants.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Python dict, SwissTable, Go 1.24 maps</span><h4>Open addressing</h4>
+      <p><strong>Open addressing</strong>: all entries live in the table itself; on collision, follow a deterministic <em>probe sequence</em>. Linear probing (i, i+1, i+2…) is the most cache-friendly but suffers <em>primary clustering</em> — runs of occupied slots grow and merge. Quadratic probing and double hashing break clusters at some cache cost. Deletion needs <em>tombstones</em> (a "deleted" marker so probes do not stop early) or backward-shift deletion. Load factor must stay well below 1. Python <code>dict</code>/<code>set</code>, Java's <code>IdentityHashMap</code> and <code>ThreadLocalMap</code>, Abseil SwissTable and Go 1.24 maps use open addressing. <em>Robin Hood hashing</em> (Celis, 1986) steals slots from entries that are closer to home, reducing probe-length variance.</p></div>
+  </div>
 
   <h3>3.13 Load factor and resizing</h3>
   <p>The load factor α = n/m trades memory for speed. With chaining, an unsuccessful lookup inspects about α entries; with linear probing, about ½(1 + 1/(1−α)²) probes — 2.5 at α = 0.5, 8.5 at α = 0.75, 50.5 at α = 0.9. That curve is why open-addressing tables cap α near 0.5–0.875 and chaining tables tolerate 0.75–1.0. When α exceeds the threshold, the table <em>resizes</em> (typically doubles) and <em>rehashes</em> every key — Θ(n) once, amortized O(1) per insertion by the same argument as dynamic arrays.</p>
@@ -203,6 +261,11 @@ xychart-beta
   y-axis "Expected probes" 0 --> 55
   bar [2.5, 8.5, 50.5]
 </pre>
+  <ul class="chart-notes">
+    <li><b>2.5</b> expected probes per miss at α = 0.5.</li>
+    <li><b>8.5</b> probes at α = 0.75, roughly triple the cost at 0.5.</li>
+    <li><b>50.5</b> probes at α = 0.9, about six times more again as the table approaches full.</li>
+  </ul>
     <figcaption>Figure 3.3 — Expected probes per miss under linear probing, ½(1 + 1/(1−α)²), at the three load factors quoted above.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> going from α = 0.5 to 0.75 roughly triples the cost of a miss (2.5 to 8.5 probes), but going on to 0.9 multiplies it by about six again (50.5). The curve is not linear in α; it explodes as the table approaches full, which is why open-addressing tables resize long before they run out of slots.</p>
@@ -480,6 +543,13 @@ xychart-beta
 
   <h3>6.6 Back-of-envelope memory for maps</h3>
   <p><span class="tag illus">Illustrative</span> On a 64-bit HotSpot JVM with compressed oops, a <code>HashMap.Node</code> is about 32 bytes (12-byte header + int hash + 3 references, padded), plus 4 bytes per table slot (at load 0.75, ~5.3 bytes per entry), plus key and value objects: a <code>HashMap&lt;Long, Long&gt;</code> costs roughly 32 + 5 + 16 + 16 ≈ 70 bytes per entry versus 16 bytes for the raw data — about 4×. Ten million entries ≈ 700 MB of heap. Primitive maps (fastutil <code>Long2LongOpenHashMap</code>, Eclipse Collections) store keys and values in parallel <code>long[]</code> arrays with open addressing, typically ~20–35 bytes per entry. Measure with JOL (Java Object Layout) rather than trusting these numbers.</p>
+  <div class="infographic">
+    <p class="ig-title">Hashing numbers worth remembering</p>
+    <div class="ig-item"><b>≈ 77,000</b><span class="ig-unit">keys, §6.5</span><p>Around this many keys, a collision among 32-bit hash codes becomes likely (≈50%), which is why equals must always be checked after a hash match.</p></div>
+    <div class="ig-item"><b>≤ 10⁻⁴</b><span class="ig-unit">per comparison, §6.5</span><p>Rabin–Karp false-positive bound with M ≈ 10⁹ and m = 10⁵; use two moduli to square it.</p></div>
+    <div class="ig-item"><b>≈ 70 bytes</b><span class="ig-unit">per entry, §6.6</span><p>A <code>HashMap&lt;Long, Long&gt;</code> entry versus 16 bytes of raw data, about 4× <span class="tag illus">Illustrative</span>.</p></div>
+    <div class="ig-item"><b>≈ 700 MB</b><span class="ig-unit">of heap, §6.6</span><p>Ten million such entries; primitive maps typically need ~20–35 bytes per entry.</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1042,20 +1112,18 @@ public class ContainsBenchmark {
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Hash flooding and Java 8's treeified bins <span class="tag fact">Verified</span></h3>
-  <p>In December 2011, Klink and Wälde demonstrated at the 28th Chaos Communication Congress that many web platforms parsed POST parameters into hash tables keyed by attacker-controlled strings with predictable hash functions. Since Java's <code>String.hashCode</code> is a public polynomial, an attacker can precompute thousands of colliding names; each insertion then walks a long chain, making parsing Θ(n²) — a few hundred kilobytes could pin a CPU for minutes. The coordinated advisory (oCERT-2011-003) led Tomcat and others to cap the number of parameters. The structural fix in the JDK came with Java 8's JEP 180, which converts long bins into balanced trees so worst-case lookups degrade to O(log n) instead of O(n). Python, Ruby and Perl took the other route — randomised, keyed hash functions (Python's SipHash, PEP 456). Lesson: <em>average-case</em> guarantees are only as good as your assumptions about who chooses the input.</p>
-
-  <h3>9.2 Python's compact dict <span class="tag fact">Verified</span></h3>
-  <p>Raymond Hettinger proposed splitting dict storage into a sparse index table and a dense entries array on python-dev in 2012; PyPy shipped the idea first, and CPython 3.6 adopted it (What's New in Python 3.6 reports 20–25% less memory use). The side effect — insertion ordering — became a language guarantee in 3.7. The design shows a recurring theme: you can keep the O(1) expected bounds while dramatically improving constant factors and memory by thinking about layout.</p>
-
-  <h3>9.3 Swiss tables in Abseil and Go 1.24 <span class="tag fact">Verified</span></h3>
-  <p>Google's SwissTable stores one control byte per slot (7 bits of the hash, or empty/deleted markers) in a separate array, grouped 16 at a time so that one SIMD instruction compares a probe group against the query's 7-bit tag. Most lookups touch one control group and one slot. Go 1.24 (February 2025) replaced the bucket-chained runtime map with a Swiss-table design; the Go blog post explains how they adapted it to Go's requirements such as incremental growth (splitting the map into many small tables so no single insert has to rehash everything — a latency-oriented answer to the amortization spike).</p>
-
-  <h3>9.4 rsync's rolling checksum <span class="tag fact">Verified</span></h3>
-  <p>Andrew Tridgell and Paul Mackerras's 1996 technical report describes rsync: the receiver sends weak (rolling, Adler-32–like) and strong (MD4 at the time) checksums of fixed blocks; the sender slides a window byte by byte over its file, updating the weak checksum in O(1) per byte, and only computes the strong checksum on weak matches. It is Rabin–Karp's "cheap filter, expensive verify" design applied to network synchronisation.</p>
-
-  <h3>9.5 Compact Strings in JDK 9 <span class="tag fact">Verified</span></h3>
-  <p>JEP 254 observed from heap dumps that strings are a major share of live heap data and most contain only Latin-1 characters. Switching <code>String</code>'s storage from <code>char[]</code> to <code>byte[]</code> plus a coder flag halved the footprint of such strings, with no API change. For you, the takeaway is that <code>String</code> memory is roughly 1 byte per ASCII character plus ~40 bytes of overhead (object + array headers), not 2 bytes per character.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">HashDoS</span><h3>9.1 Hash flooding and Java 8's treeified bins <span class="tag fact">Verified</span></h3>
+      <p>In December 2011, Klink and Wälde demonstrated at the 28th Chaos Communication Congress that many web platforms parsed POST parameters into hash tables keyed by attacker-controlled strings with predictable hash functions. Since Java's <code>String.hashCode</code> is a public polynomial, an attacker can precompute thousands of colliding names; each insertion then walks a long chain, making parsing Θ(n²) — a few hundred kilobytes could pin a CPU for minutes. The coordinated advisory (oCERT-2011-003) led Tomcat and others to cap the number of parameters. The structural fix in the JDK came with Java 8's JEP 180, which converts long bins into balanced trees so worst-case lookups degrade to O(log n) instead of O(n). Python, Ruby and Perl took the other route — randomised, keyed hash functions (Python's SipHash, PEP 456). Lesson: <em>average-case</em> guarantees are only as good as your assumptions about who chooses the input.</p></div>
+    <div class="sb-step"><span class="sb-tag">Sparse plus dense</span><h3>9.2 Python's compact dict <span class="tag fact">Verified</span></h3>
+      <p>Raymond Hettinger proposed splitting dict storage into a sparse index table and a dense entries array on python-dev in 2012; PyPy shipped the idea first, and CPython 3.6 adopted it (What's New in Python 3.6 reports 20–25% less memory use). The side effect — insertion ordering — became a language guarantee in 3.7. The design shows a recurring theme: you can keep the O(1) expected bounds while dramatically improving constant factors and memory by thinking about layout.</p></div>
+    <div class="sb-step"><span class="sb-tag">Control bytes</span><h3>9.3 Swiss tables in Abseil and Go 1.24 <span class="tag fact">Verified</span></h3>
+      <p>Google's SwissTable stores one control byte per slot (7 bits of the hash, or empty/deleted markers) in a separate array, grouped 16 at a time so that one SIMD instruction compares a probe group against the query's 7-bit tag. Most lookups touch one control group and one slot. Go 1.24 (February 2025) replaced the bucket-chained runtime map with a Swiss-table design; the Go blog post explains how they adapted it to Go's requirements such as incremental growth (splitting the map into many small tables so no single insert has to rehash everything — a latency-oriented answer to the amortization spike).</p></div>
+    <div class="sb-step"><span class="sb-tag">Rolling checksum</span><h3>9.4 rsync's rolling checksum <span class="tag fact">Verified</span></h3>
+      <p>Andrew Tridgell and Paul Mackerras's 1996 technical report describes rsync: the receiver sends weak (rolling, Adler-32–like) and strong (MD4 at the time) checksums of fixed blocks; the sender slides a window byte by byte over its file, updating the weak checksum in O(1) per byte, and only computes the strong checksum on weak matches. It is Rabin–Karp's "cheap filter, expensive verify" design applied to network synchronisation.</p></div>
+    <div class="sb-step"><span class="sb-tag">One byte per char</span><h3>9.5 Compact Strings in JDK 9 <span class="tag fact">Verified</span></h3>
+      <p>JEP 254 observed from heap dumps that strings are a major share of live heap data and most contain only Latin-1 characters. Switching <code>String</code>'s storage from <code>char[]</code> to <code>byte[]</code> plus a coder flag halved the footprint of such strings, with no API change. For you, the takeaway is that <code>String</code> memory is roughly 1 byte per ASCII character plus ~40 bytes of overhead (object + array headers), not 2 bytes per character.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

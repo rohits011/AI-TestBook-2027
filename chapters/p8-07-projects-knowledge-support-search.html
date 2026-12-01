@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> <a href="p8-02-prompting-structured-tools.html">structured outputs &amp; tool use</a>, <a href="p8-04-rag-retrieval.html">RAG, chunking, hybrid search &amp; reranking</a>, <a href="p8-05-llm-reliability-operations.html">guardrails, evaluation &amp; LLM observability</a>; comfortable with Spring Boot, PostgreSQL, Kafka and Kubernetes.</li>
     <li><strong>You will be able to:</strong> design and ship (1) an ACL-aware document Q&amp;A service with page-level citations, (2) a conversational assistant with memory, query rewriting and a feedback loop, (3) a support platform that triages tickets, drafts replies, resolves simple cases on its own with CRM tool calls and hands off to humans safely, and (4) a hybrid lexical + semantic search engine with query understanding, reranking and grounded answers. You will also be able to test, evaluate, secure and scale each one.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  SRC["Confluence, S3, SharePoint"]
+  subgraph ING["Ingestion pipeline ❶"]
+    direction TB
+    D["Discover changes, snapshot ACL"] --> PC["Parse, chunk, contextual prefix"]
+    PC --> EM["Embed, atomic index swap"]
+  end
+  subgraph CORE["Shared retrieval core"]
+    direction TB
+    DB[("Postgres: pgvector, full text, ACLs ❷")] --> HY["Hybrid retrieval, RRF, rerank ❸"]
+  end
+  subgraph PROD["Four products"]
+    direction TB
+    P1["P1 Q and A with citations"]
+    P2["P2 assistant with memory"]
+    P3["P3 support with tools ❹"]
+    P6["P6 search within a budget"]
+  end
+  EV["Evaluation and feedback ❺"]
+  SRC --> D
+  EM --> DB
+  HY --> P1
+  HY --> P2
+  HY --> P3
+  HY --> P6
+  PROD -.-> EV
+  class SRC client
+  class D,PC,EM service
+  class DB data
+  class HY service
+  class P1,P2,P6 client
+  class P3 risk
+  class EV infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Ingestion is backend engineering.</b> Five stages (discover, fetch and parse, chunk, embed, index), each a Kafka consumer group; old and new chunk versions swap in one transaction (§4.1).</li>
+    <li><b>Early-binding ACLs.</b> Permissions are copied into the index and filtered inside the SQL query, so recall survives and users see only what they may open (§4.2).</li>
+    <li><b>Hybrid, then rerank.</b> BM25 and vector candidates are fused with Reciprocal Rank Fusion, which uses only ranks, then reranked (§4.2, §6.5).</li>
+    <li><b>The autonomy boundary.</b> The support platform resolves simple cases with CRM tool calls and hands off to humans safely; the bad-resolution rate is a first-class SLO (§4.5, §6.4).</li>
+    <li><b>Measure quality.</b> Golden sets, calibrated LLM judges and online feedback turn "the answers seem good" into an acceptance criterion (§3, §7.9).</li>
+  </ol>
+  <figcaption>The big picture: one retrieval core, fed by an idempotent ingestion pipeline and guarded by ACLs, with four thin products on top and evaluation closing the loop.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -80,13 +130,13 @@ timeline
   <p>Transformer encoders made <strong>dense retrieval</strong> practical. Questions and passages are mapped into the same vector space, so "PTO" and "annual leave" land near each other. Sentence-BERT (2019) and Dense Passage Retrieval (2020) showed this could beat BM25 on many benchmarks, though not all: BEIR (2021) showed that BM25 stays strong out of domain. Lewis et al. named the <strong>retrieval-augmented generation</strong> pattern in 2020: retrieve passages, then condition a generator on them. Cross-encoder rerankers and late-interaction models such as ColBERT (2020) added a precision stage on top of cheap first-stage recall.</p>
   <h3>2.4 The LLM era (late 2022 onwards)</h3>
   <p>After ChatGPT's release in November 2022, general-purpose instruction-following models made the "generation" half good enough for business use almost overnight. The bottleneck moved back to retrieval quality, permissions, evaluation and cost. 2023–2024 brought the patterns this chapter uses as defaults:</p>
-  <ul>
-    <li><strong>Hybrid retrieval</strong> (BM25 + vectors fused with Reciprocal Rank Fusion), because neither signal alone is reliable.</li>
-    <li><strong>Contextual chunking</strong>, where a chunk is prefixed with document-level context before embedding. Anthropic's "Contextual Retrieval" post (2024) measured large reductions in retrieval failures from it.</li>
-    <li><strong>Native citations</strong> and <strong>structured outputs</strong> in model APIs. Grounding became something you can verify mechanically instead of something you hope for.</li>
-    <li><strong>Tool calling</strong>, which turned support bots from answerers into actors that can look up an order and issue a refund. Human-in-the-loop guardrails followed.</li>
-    <li><strong>Evaluation as engineering</strong>: LLM-as-judge with calibration against humans, versioned golden sets and online feedback loops. LinkedIn's and Shopify's write-ups (§9) both name evaluation as the hardest part.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Retrieve</span><h4>Hybrid retrieval</h4><p><strong>Hybrid retrieval</strong> (BM25 + vectors fused with Reciprocal Rank Fusion), because neither signal alone is reliable.</p></div>
+    <div class="sb-step"><span class="sb-tag">Index</span><h4>Contextual chunking</h4><p><strong>Contextual chunking</strong>, where a chunk is prefixed with document-level context before embedding. Anthropic's "Contextual Retrieval" post (2024) measured large reductions in retrieval failures from it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Ground</span><h4>Citations and structure</h4><p><strong>Native citations</strong> and <strong>structured outputs</strong> in model APIs. Grounding became something you can verify mechanically instead of something you hope for.</p></div>
+    <div class="sb-step"><span class="sb-tag">Act</span><h4>Tool calling</h4><p><strong>Tool calling</strong>, which turned support bots from answerers into actors that can look up an order and issue a refund. Human-in-the-loop guardrails followed.</p></div>
+    <div class="sb-step"><span class="sb-tag">Measure</span><h4>Evaluation as engineering</h4><p><strong>Evaluation as engineering</strong>: LLM-as-judge with calibration against humans, versioned golden sets and online feedback loops. LinkedIn's and Shopify's write-ups (§9) both name evaluation as the hardest part.</p></div>
+  </div>
   <p>By 2025–2026, vendors had shipped these patterns as products (Glean, Dropbox Dash, Slack AI, Intercom Fin and many others). Frameworks such as Spring AI reached a stable, Spring-native API: Spring AI 1.0 shipped in May 2025 and 2.0, built on Spring Boot 4, in June 2026. The engineering problem that remains is integration: your data, your permissions, your workflows and your quality bar. That is what these projects practise.</p>
 </section>
 
@@ -218,7 +268,23 @@ sequenceDiagram
   <p><strong>Reading the diagram:</strong> the connector only <em>detects</em> change and snapshots the ACL. It never parses, so a slow PDF cannot hold up change detection. Parsed output goes to object storage, not into Kafka messages, because a 300-page PDF's text would exceed sensible message sizes. Kafka carries only references. Step 10 is the key correctness property: deleting the old version and inserting the new one in a single transaction gives readers snapshot consistency per document. Each consumer commits its offset only after its side effect succeeds (at-least-once delivery). The idempotent upsert keyed by <code>(doc_id, version)</code> turns that into an effectively-once outcome.</p>
 
   <h3>4.2 Shared: ACL-aware hybrid retrieval</h3>
-  <p>The core design decision is <strong>early-binding ACLs</strong>: permissions are copied into the index and filtered <em>inside</em> the SQL query. The alternative is late binding, where you retrieve the top-k and then ask the source system "may user U see doc D?" for each result. Late binding is always fresh but slow, and it ruins recall, because if 7 of the top 8 are forbidden you answer from one passage. Early binding is fast and keeps recall, but it is only as fresh as your last sync. The production answer is both:</p>
+  <p>The core design decision is <strong>early-binding ACLs</strong>: permissions are copied into the index and filtered <em>inside</em> the SQL query. The alternative is late binding, where you retrieve the top-k and then ask the source system "may user U see doc D?" for each result. Late binding is always fresh but slow, and it ruins recall, because if 7 of the top 8 are forbidden you answer from one passage. Early binding is fast and keeps recall, but it is only as fresh as your last sync.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Filter inside the SQL query</span><h4>Early-binding ACLs</h4><ul>
+      <li>Permissions copied into the index</li>
+      <li>Fast</li>
+      <li>Keeps recall</li>
+      <li>Only as fresh as the last sync</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Ask the source per result</span><h4>Late-binding ACLs</h4><ul>
+      <li>Retrieve the top-k, then check "may user U see doc D?" for each result</li>
+      <li>Always fresh</li>
+      <li>Slow</li>
+      <li>Ruins recall: if 7 of the top 8 are forbidden, you answer from one passage</li>
+    </ul></div>
+  </div>
+  <p>The production answer is both:</p>
   <ul>
     <li>Filter by the indexed ACL in SQL (fast path, keeps recall).</li>
     <li>For the few chunks that will actually be <em>cited</em>, optionally re-check against the source system with a short-TTL cache. This catches revocations that happened after the last sync.</li>
@@ -626,6 +692,10 @@ xychart-beta
   y-axis "USD" 0 --> 2600
   bar [2400, 400]
 </pre>
+<ul class="chart-notes">
+  <li><b>$2,400</b> for the document-token term without prompt caching.</li>
+  <li><b>$400</b> with the document as a cacheable prefix: a sixfold cut.</li>
+</ul>
 <figcaption>Figure 8.7.12 — The §6.2 worked example on Haiku 5.5: about $2,400 versus about $400 for the document-token term; the output term (about $90) is the same in both. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> a sixfold cut from a prompt layout decision, putting the document first as a cacheable prefix and the varying chunk last.</p>
@@ -633,6 +703,13 @@ xychart-beta
   <p>Per answer:</p>
   \[ C_{\text{answer}} = (T_{\text{sys}} + k \cdot T_{\text{chunk}} + T_{\text{hist}} + T_{q}) \cdot p_{\text{in}} + T_{\text{out}} \cdot p_{\text{out}} \]
   <p>With \(T_{\text{sys}}=800\), \(k=8\), \(T_{\text{chunk}}=600\), \(T_{\text{hist}}=1{,}500\) (P2), \(T_q=40\) and \(T_{\text{out}}=350\) on Sonnet 5.5: input is about 7,140 tokens, or $0.0143; output is $0.0035; the total is about $0.018 per answer. The P2 rewriter on Haiku 5.5 adds about 2,000 input and 80 output tokens, roughly $0.00024, which is negligible. At 20,000 employees × 5 questions per working day, that is 100,000 answers a day, or about $1,800 a day, before caching the stable system prompt. Peak QPS: if 30% of daily traffic falls in 2 hours, \(\text{QPS}_{\text{peak}} \approx 30{,}000 / 7{,}200 \approx 4.2\). The LLM step is I/O-bound, so the concern is <em>concurrent streams</em> (Little's law: \(L = \lambda W = 4.2 \cdot 8\,\text{s} \approx 34\) in flight) and provider rate limits (tokens per minute), not CPU.</p>
+  <div class="infographic">
+    <p class="ig-title">Sizing the shared core and P1/P2 (illustrative, from 6.1 and 6.3)</p>
+    <div class="ig-item"><b>~80 GB</b><span class="ig-unit">hot data for 10<sup>7</sup> chunks</span><p>Vectors, HNSW index, text and the GIN index; size RAM so the HNSW index fits in memory.</p></div>
+    <div class="ig-item"><b>~$0.018</b><span class="ig-unit">per answer on Sonnet 5.5</span><p>About 7,140 input tokens plus 350 output tokens.</p></div>
+    <div class="ig-item"><b>~$1,800/day</b><span class="ig-unit">for 100,000 answers</span><p>20,000 employees × 5 questions per working day, before caching the stable system prompt.</p></div>
+    <div class="ig-item"><b>≈ 34</b><span class="ig-unit">streams in flight at peak</span><p>Little's law at about 4.2 QPS and 8 s per answer: the constraint is concurrency and rate limits, not CPU.</p></div>
+  </div>
 
   <h3>6.4 Support economics (P3)</h3>
   <p>Let \(r\) be the autonomous resolution rate, \(b\) the bad-resolution rate (resolutions that are reopened), \(c_h\) the fully loaded cost of a human-handled ticket, \(c_{ai}\) the AI cost per attempt, and \(c_{bad}\) the extra cost of a bad resolution (a human ticket plus goodwill). The expected saving per eligible ticket is:</p>
@@ -647,6 +724,10 @@ xychart-beta
   y-axis "USD per ticket" 0 --> 2
   bar [1.86, 0.26]
 </pre>
+<ul class="chart-notes">
+  <li><b>$1.86</b> saved per eligible ticket at a bad-resolution rate of 0.08.</li>
+  <li><b>$0.26</b> at 0.25: about 86% of the value gone.</li>
+</ul>
 <figcaption>Figure 8.7.13 — The §6.4 sensitivity: the same 45% autonomous resolution rate is worth $1.86 or $0.26 per ticket depending on how often resolutions are reopened. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> raising \(b\) from 0.08 to 0.25 removes about 86% of the value, which is why the bad-resolution rate is a first-class SLO.</p>
@@ -670,6 +751,11 @@ xychart-beta
   y-axis "Milliseconds" 0 --> 100
   bar [20, 80, 5, 60, 10, 40]
 </pre>
+<ul class="chart-notes">
+  <li><b>80 ms</b> for the slower of the parallel BM25 and ANN branches.</li>
+  <li><b>60 ms</b> for the reranker; with retrieval, two-thirds of the budget.</li>
+  <li><b>215 ms</b> in total, leaving headroom under the 300 ms target.</li>
+</ul>
 <figcaption>Figure 8.7.14 — The §6.7 latency budget, stage by stage, against a 300 ms target. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the parallel retrieval branch and the reranker take two-thirds of the budget, so those are the stages that get hard deadlines and a skip-if-late fallback.</p>

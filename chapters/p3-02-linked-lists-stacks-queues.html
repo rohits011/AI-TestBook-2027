@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> Chapter 3.1 (complexity, amortized analysis, arrays).</li>
     <li><strong>You will be able to:</strong> manipulate lists with sentinels and fast/slow pointers without bugs, prove Floyd's cycle detection, implement an O(1) LRU cache two ways, explain ArrayDeque and work-stealing deques, recognise monotonic-stack problems, and evaluate arithmetic expressions with operator precedence.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph LISTS["Linked lists"]
+    SL["Singly linked, dummy head ❶"]
+    DL["Doubly linked, two sentinels ❷"]
+    LRU["LRU: HashMap plus list ❸"]
+  end
+  ORD{"Order of processing?"}
+  subgraph ORDERS["Stacks, queues, deques"]
+    ST["Stack: LIFO ❹"]
+    QU["Queue: FIFO ring buffer"]
+    DQ["Deque: both ends ❺"]
+  end
+  subgraph USES["What the order powers"]
+    EXP["Call stack and expression parsing"]
+    BFS["BFS and schedulers"]
+    MS["Monotonic stack ❻"]
+    MQ["Monotonic deque: window maximum"]
+  end
+  SL -->|"add prev"| DL
+  DL -->|"recency list"| LRU
+  SL -.->|"node per element"| ORD
+  ORD -->|"last in, first out"| ST
+  ORD -->|"first in, first out"| QU
+  ORD -->|"either end"| DQ
+  ST --> EXP
+  ST --> MS
+  QU --> BFS
+  DQ --> MQ
+  class SL,DL data
+  class LRU service
+  class ORD decision
+  class ST,QU,DQ infra
+  class EXP,BFS client
+  class MS,MQ service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Sentinels remove special cases.</b> With a dummy head, "insert before the first node" and "delete the first node" are the same code path as for any other position (§3.1).</li>
+    <li><b>O(1) unlink.</b> A doubly linked node also holds <code>prev</code>, so deleting a node you hold a reference to is Θ(1); with two sentinels there are no null checks at all (§3.2).</li>
+    <li><b>The LRU cache.</b> The doubly linked list is the recency list in an LRU cache; Java collections are external, which is why an LRU needs a map from key to node (§3.2, §7.2).</li>
+    <li><b>Stacks and recursion.</b> The call stack is the canonical stack, and any recursive algorithm can be made iterative with an explicit stack (§3.5).</li>
+    <li><b>The general deque.</b> A circular buffer with head and tail indices that can both move in either direction implements a deque, the most general of the three (§3.7).</li>
+    <li><b>Monotonic structures.</b> Each element is pushed once and popped at most once, so a monotonic stack is Θ(n) even with a while loop inside the for loop (§3.9).</li>
+  </ol>
+  <figcaption>The big picture: from linked nodes to the three orders of processing, and the problems each order solves, from LRU caches and parsers to BFS and linear-time "next greater" and window-maximum queries.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -97,23 +149,29 @@ timeline
   <h3>3.4 Reversal</h3>
   <p>Iterative reversal keeps three references: <code>prev</code> (head of the already-reversed part), <code>cur</code> (the node to process), <code>next</code> (saved before we overwrite <code>cur.next</code>). Invariant: the nodes before <code>cur</code> form a reversed list headed by <code>prev</code>. Θ(n) time, Θ(1) space. The recursive version is elegant but uses Θ(n) stack — on a 10⁵-node list it can overflow a default thread stack. Sub-list reversal (between positions l and r, or in groups of k) is the same loop with careful reconnection of the boundaries.</p>
 
-  <h3>3.5 Stacks</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">LIFO</span><h3>3.5 Stacks</h3>
   <p>A stack supports push, pop and peek at one end. Array-backed: push/pop amortized O(1), excellent locality. Linked: O(1) worst case, a node per element. The <strong>call stack</strong> is the canonical example: each call pushes a frame (locals, return address); recursion depth is stack depth. Any recursive algorithm can be made iterative with an explicit stack — essential when depth can reach 10⁵+. Stacks also <em>match</em> things: brackets, tags, the most recent unmatched open item.</p>
 
-  <h3>3.6 Queues and circular buffers</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">FIFO</span><h3>3.6 Queues and circular buffers</h3>
   <p>A queue supports enqueue at the tail and dequeue at the head. An array with a moving head wastes the front; the fix is a <strong>circular buffer</strong>: indices wrap modulo capacity, <code>tail = (tail + 1) % cap</code>. If capacity is a power of two, wrap with a mask: <code>(i + 1) &amp; (cap − 1)</code>. Distinguish full from empty by keeping a size counter (or by leaving one slot empty). A queue can also be built from <strong>two stacks</strong>: push onto <code>in</code>; to pop, if <code>out</code> is empty, move everything from <code>in</code> to <code>out</code> (reversing order), then pop <code>out</code>. Each element is moved at most once, so dequeue is amortized O(1) — a favourite amortized-analysis question, and the basis of purely functional queues.</p>
 
-  <h3>3.7 Deques</h3>
-  <p>A deque (double-ended queue) supports add/remove at both ends in O(1). A circular buffer with head and tail indices that can both move in either direction implements it. Deques are the most general of the three: use <code>push/pop</code> on one end for a stack and <code>offerLast/pollFirst</code> for a queue.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Both ends</span><h3>3.7 Deques</h3>
+  <p>A deque (double-ended queue) supports add/remove at both ends in O(1). A circular buffer with head and tail indices that can both move in either direction implements it. Deques are the most general of the three: use <code>push/pop</code> on one end for a stack and <code>offerLast/pollFirst</code> for a queue.</p></div>
+  </div>
 
   <h3>3.8 Priority queues (preview)</h3>
   <p>A priority queue dequeues the minimum (or maximum) rather than the oldest. It is a heap, not a list, and is covered in Chapter 4. Mentioned here because <code>Queue</code> in Java includes <code>PriorityQueue</code>, and confusing the two orders is a classic bug.</p>
 
-  <h3>3.9 Monotonic stacks</h3>
-  <p>A stack whose contents are kept increasing (or decreasing) from bottom to top. When a new element x arrives, pop every element that x "dominates" (e.g. smaller than x, for a decreasing stack). Each popped element has just found its <em>next greater element</em>: x. Each element is pushed once and popped at most once, so the total is Θ(n) even though there is a while loop inside the for loop. Variants answer: previous/next greater/smaller element, span ("how many consecutive days before today were ≤ today?"), the largest rectangle under a histogram (each bar's maximal extent is bounded by the previous and next smaller bars), trapping rain water, and contributions of each element as the minimum of subarrays.</p>
-
-  <h3>3.10 Monotonic queues (deques)</h3>
-  <p>For the maximum of every window of size k, keep a deque of <em>indices</em> whose values are decreasing from front to back. On each new index i: pop from the back while the back's value ≤ a[i] (they can never be a maximum again while i is in the window); push i; pop from the front if it has left the window (index ≤ i − k); the front is the window maximum. Θ(n) total. The same deque optimises some dynamic programs ("max of dp over the last k positions") — a technique you will meet again in Chapter 7.</p>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">Next greater, spans, histograms</span><h3>3.9 Monotonic stacks</h3>
+  <p>A stack whose contents are kept increasing (or decreasing) from bottom to top. When a new element x arrives, pop every element that x "dominates" (e.g. smaller than x, for a decreasing stack). Each popped element has just found its <em>next greater element</em>: x. Each element is pushed once and popped at most once, so the total is Θ(n) even though there is a while loop inside the for loop. Variants answer: previous/next greater/smaller element, span ("how many consecutive days before today were ≤ today?"), the largest rectangle under a histogram (each bar's maximal extent is bounded by the previous and next smaller bars), trapping rain water, and contributions of each element as the minimum of subarrays.</p></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">Sliding-window maximum</span><h3>3.10 Monotonic queues (deques)</h3>
+  <p>For the maximum of every window of size k, keep a deque of <em>indices</em> whose values are decreasing from front to back. On each new index i: pop from the back while the back's value ≤ a[i] (they can never be a maximum again while i is in the window); push i; pop from the front if it has left the window (index ≤ i − k); the front is the window maximum. Θ(n) total. The same deque optimises some dynamic programs ("max of dp over the last k positions") — a technique you will meet again in Chapter 7.</p></div>
+  </div>
 
   <h3>3.11 Expression evaluation</h3>
   <p>Postfix (Reverse Polish) notation needs no parentheses or precedence: scan tokens; push numbers; on an operator pop two operands, apply, push the result. Infix needs precedence and associativity. <strong>Dijkstra's shunting-yard</strong> uses an operator stack: output numbers immediately; for an operator, pop to the output any operators of higher precedence (or equal precedence if left-associative), then push; "(" is pushed; ")" pops until "(". The output is postfix, which you evaluate with the first algorithm (or evaluate on the fly with two stacks). <strong>Recursive descent</strong> mirrors the grammar — <code>expr := term (('+'|'-') term)*</code>, <code>term := factor (('*'|'/') factor)*</code>, <code>factor := number | '(' expr ')' | '-' factor</code> — using the call stack as the operator stack. Both are Θ(n). Real-world descendants: Spring Expression Language (SpEL) parser, query planners, and every config/templating language.</p>
@@ -905,20 +963,26 @@ assert eval_rpn(["7", "-2", "/"]) == -3          # floor division would give -4<
 <section id="case-studies">
   <h2>9. Case Studies</h2>
 
-  <h3>9.1 Redis: approximated LRU instead of a linked list <span class="tag fact">Verified</span></h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Sampled LRU</span><h3>9.1 Redis: approximated LRU instead of a linked list <span class="tag fact">Verified</span></h3>
   <p>A textbook LRU needs two pointers per key and list manipulation on every read. Redis instead stores a 24-bit LRU clock in each object and, when it must evict, <em>samples</em> a few keys (<code>maxmemory-samples</code>, default 5) and evicts the best candidate from a small pool. The Redis documentation shows that with 10 samples the approximation is very close to true LRU, while saving memory on every key. It also offers LFU modes using a probabilistic logarithmic counter. Lesson for interviews: the HashMap + DLL design is the exact answer; production systems often trade exactness for memory and concurrency.</p>
 
-  <h3>9.2 Caffeine and W-TinyLFU <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Window plus frequency</span><h3>9.2 Caffeine and W-TinyLFU <span class="tag fact">Verified</span></h3>
   <p>Caffeine (the default cache provider in Spring Boot when on the classpath) uses W-TinyLFU: a small LRU "window" admits new entries, a frequency sketch (count-min, 4-bit counters, periodically halved) decides whether a candidate deserves to displace the main region's victim, and the main region is segmented LRU (probation + protected lists). Reads are recorded into striped lossy ring buffers and drained under a try-lock, so the linked-list reorderings do not serialise readers. Ben Manes's wiki reports hit rates close to optimal across database, search and web traces.</p>
 
-  <h3>9.3 LMAX Disruptor <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Ring buffer</span><h3>9.3 LMAX Disruptor <span class="tag fact">Verified</span></h3>
   <p>LMAX built a retail exchange processing millions of orders per second on a single business-logic thread. Their technical paper explains why queues were the bottleneck: linked queues allocate nodes (GC pressure) and contend on head/tail; array queues contend on a shared size. The Disruptor pre-allocates a ring of event objects, uses sequence counters padded to separate cache lines (avoiding false sharing), and lets consumers form a dependency graph. It is the ring buffer of §7.3, engineered for mechanical sympathy.</p>
 
-  <h3>9.4 Michael–Scott queue in the JDK <span class="tag fact">Verified</span></h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Lock-free queue</span><h3>9.4 Michael–Scott queue in the JDK <span class="tag fact">Verified</span></h3>
   <p>The Javadoc of <code>ConcurrentLinkedQueue</code> states that it is based on the algorithm in Michael and Scott's 1996 paper "Simple, Fast, and Practical Non-Blocking and Blocking Concurrent Queue Algorithms". The algorithm keeps a dummy node and uses CAS on <code>tail.next</code> then on <code>tail</code>, allowing other threads to "help" swing a lagging tail — the sentinel idea from §3.1 doing real concurrent work.</p>
 
-  <h3>9.5 Fork/Join work stealing <span class="tag fact">Verified</span></h3>
-  <p>Doug Lea's 2000 paper describes per-worker double-ended queues where owners push/pop LIFO and thieves steal FIFO, following Cilk's work-stealing design. The JDK's <code>ForkJoinPool</code> implements this and is the default scheduler for virtual threads (JDK 21, JEP 444).</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Work-stealing deques</span><h3>9.5 Fork/Join work stealing <span class="tag fact">Verified</span></h3>
+  <p>Doug Lea's 2000 paper describes per-worker double-ended queues where owners push/pop LIFO and thieves steal FIFO, following Cilk's work-stealing design. The JDK's <code>ForkJoinPool</code> implements this and is the default scheduler for virtual threads (JDK 21, JEP 444).</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

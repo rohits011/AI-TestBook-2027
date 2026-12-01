@@ -19,6 +19,64 @@
     <li><strong>Prerequisites:</strong> <a href="p2-01-system-design-foundations.html">Chapter 1 (SLOs, estimation)</a>, <a href="p2-05-replication-sharding.html">Chapter 5 (replication)</a>, <a href="p2-06-consistency-transactions.html">Chapter 6 (consistency, CAP)</a>, <a href="p2-08-microservices-resilience.html">Chapter 8 (resilience patterns)</a>.</li>
     <li><strong>You will be able to:</strong> instrument a Spring Boot service with metrics, traces, logs and correlation IDs; choose RED, USE or golden signals for a component; design health checks that help rather than hurt; remove single points of failure; compare active-passive, active-active and cell-based designs; apply static stability; pick a DR strategy from RPO/RTO and cost; run DR tests and chaos experiments; design multi-region data replication, global routing and failover runbooks; and apply 12-factor and immutable-infrastructure principles.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Global edge"]
+    U["Users"]
+    GR["Global routing ❹"]
+  end
+  subgraph RA["Primary region"]
+    CR["Cell router ❸"]
+    C1["Cell 1 across zones"]
+    C2["Cell 2 across zones"]
+    DBA["Primary database"]
+  end
+  subgraph RB["Recovery region"]
+    SB["Standby stack ❺"]
+    DBB["Replica database"]
+  end
+  subgraph OBS["Observability"]
+    TEL["Metrics, traces, logs ❶"]
+    AL["Burn-rate alert ❷"]
+    RUN["Failover runbook ❻"]
+  end
+  U --> GR
+  GR --> CR
+  CR --> C1
+  CR --> C2
+  C1 --> DBA
+  C2 --> DBA
+  DBA -->|"async replication"| DBB
+  GR -.->|"failover"| SB
+  SB --> DBB
+  C1 -.->|"telemetry"| TEL
+  C2 -.-> TEL
+  TEL --> AL
+  AL --> RUN
+  RUN -.->|"promote, shift traffic"| SB
+  class U client
+  class GR,CR infra
+  class C1,C2,SB service
+  class DBA,DBB data
+  class TEL,AL service
+  class RUN risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Correlated telemetry.</b> Metrics, traces, logs and profiles are worth most when correlated: exemplars link a metric data point to a trace, and logs carry the trace id (§3.2).</li>
+    <li><b>Alert on burn rate.</b> Alert on error-budget burn rate rather than raw thresholds: with a 99.9% monthly SLO, a burn rate of 14.4 over one hour is worth paging for (§3.4).</li>
+    <li><b>Cells limit blast radius.</b> A thin cell router maps each request to its cell by a partition key; cells do not call each other or share data stores, so a bad deployment affects one cell's customers (§3.9).</li>
+    <li><b>Global routing.</b> DNS failover, anycast and global load balancers stop sending users to a region that fails its health checks (§4.5).</li>
+    <li><b>Standby sized by RPO and RTO.</b> The DR strategy, from backup and restore to multi-site active-active, decides what runs in the recovery region; replication lag is the RPO on failover (§3.12, §4.4).</li>
+    <li><b>Runbook, not heroics.</b> Detect and declare, fence the failed region, promote data stores, scale up, shift traffic, verify, reconcile, and fail back deliberately (§4.6).</li>
+  </ol>
+  <figcaption>The big picture: a request's path through global routing and cells in the primary region, the telemetry that detects its failure, and the runbook that promotes and shifts traffic to the recovery region.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -80,6 +138,17 @@ timeline
 
   <h3>3.1 Monitoring versus observability</h3>
   <p><strong>Monitoring</strong> answers known questions: is CPU above 80%, is the error rate above 1%? <strong>Observability</strong> is the property that lets you answer <em>new</em> questions without shipping new code: why are checkout requests from Android clients in eu-west slow only for customers with more than 50 cart items? That requires high-cardinality, correlated telemetry: you must be able to slice by arbitrary attributes and jump from an aggregate (a latency spike) to individual examples (traces) to the detail (logs, profiles).</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Known questions</span><h4>Monitoring</h4><ul>
+      <li>Answers known questions: is CPU above 80%, is the error rate above 1%?</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">New questions</span><h4>Observability</h4><ul>
+      <li>Lets you answer <em>new</em> questions without shipping new code</li>
+      <li>Requires high-cardinality, correlated telemetry you can slice by arbitrary attributes</li>
+      <li>Jumps from an aggregate (a latency spike) to individual examples (traces) to the detail (logs, profiles)</li>
+    </ul></div>
+  </div>
 
   <h3>3.2 The pillars: metrics, traces, logs, and profiles</h3>
   <ul>
@@ -111,11 +180,11 @@ timeline
   <p>Availability is the fraction of time (or of requests) a service performs correctly. A <strong>failure domain</strong> is a set of components that can fail together: a process, a host, a rack, an availability zone (one or more data centres with independent power and networking), a region, a cloud provider, and also logical domains like a deployment, a configuration push or a shared dependency. A <strong>single point of failure (SPOF)</strong> is any component whose failure makes the service unavailable. Classic SPOFs that survive "we run three replicas": a single NAT gateway, a single primary database without automated failover, a DNS provider, a certificate that expires, a secrets manager in one region, a CI/CD system needed to deploy a fix, and humans (the one engineer who knows how to fail over).</p>
 
   <h3>3.7 Redundancy models</h3>
-  <ul>
-    <li><strong>N+1 / N+2:</strong> enough capacity to lose one (or two) units. Across three zones, to survive a zone loss each zone must be able to carry 50% of peak load, i.e., provision 150% of peak in total.</li>
-    <li><strong>Active-passive (hot, warm, cold standby):</strong> a standby takes over when the active fails. Simple data consistency (one writer); failover takes time and the standby may not work when needed if not exercised.</li>
-    <li><strong>Active-active:</strong> all sites serve traffic. Capacity is used, failover is just "stop sending traffic there", and the passive-rot problem disappears, but data written in multiple places must be replicated and reconciled (Chapter 6).</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Spare units</span><h4>N+1 / N+2</h4><p>Enough capacity to lose one (or two) units. Across three zones, to survive a zone loss each zone must be able to carry 50% of peak load, i.e., provision 150% of peak in total.</p></div>
+    <div class="sb-step"><span class="sb-tag">One writer, one standby</span><h4>Active-passive (hot, warm, cold standby)</h4><p>A standby takes over when the active fails. Simple data consistency (one writer); failover takes time and the standby may not work when needed if not exercised.</p></div>
+    <div class="sb-step"><span class="sb-tag">Every site serves</span><h4>Active-active</h4><p>All sites serve traffic. Capacity is used, failover is just "stop sending traffic there", and the passive-rot problem disappears, but data written in multiple places must be replicated and reconciled (Chapter 6).</p></div>
+  </div>
 
   <h3>3.8 Health checks</h3>
   <p>Health checks drive automated recovery, so badly designed ones cause outages. Kubernetes distinguishes three probes:</p>
@@ -141,6 +210,12 @@ timeline
 
   <h3>3.12 DR strategies</h3>
   <p>AWS's DR whitepaper describes a spectrum that applies to any cloud:</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Lowest cost</span><h4>Backup and restore</h4><p>Nothing runs in the recovery region; backups (snapshots, object copies) and infrastructure-as-code. Typical RPO: hours (backup frequency). Typical RTO: hours to a day.</p></div>
+    <div class="sb-step"><span class="sb-tag">Low cost</span><h4>Pilot light</h4><p>Data replicated continuously; core infrastructure defined, compute off or minimal. Typical RPO: seconds to minutes. Typical RTO: tens of minutes to hours.</p></div>
+    <div class="sb-step"><span class="sb-tag">Medium cost</span><h4>Warm standby</h4><p>A scaled-down but functional copy of the full stack, receiving replicated data. Typical RPO: seconds to minutes. Typical RTO: minutes.</p></div>
+    <div class="sb-step"><span class="sb-tag">Highest cost</span><h4>Multi-site active-active</h4><p>Full production serving traffic in multiple regions. Typical RPO: near zero to seconds. Typical RTO: near zero (traffic shift).</p></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Strategy</th><th>What runs in the recovery region</th><th>Typical RPO</th><th>Typical RTO</th><th>Cost</th></tr></thead>
     <tbody>
@@ -164,6 +239,13 @@ timeline
     <li><strong>Conflict handling:</strong> any multi-writer design needs the conflict-resolution machinery of Chapter 6 (LWW, vector clocks, CRDTs, or home-region routing to avoid conflicts).</li>
     <li><strong>Failover runbooks:</strong> who decides, with which signals, which steps (fence the old primary, promote replicas, shift traffic, scale up, verify), and how to fail back.</li>
   </ul>
+  <div class="infographic">
+    <p class="ig-title">Numbers that shape a multi-region design</p>
+    <div class="ig-item"><b>~200 km/ms</b><span class="ig-unit">speed of light in fibre</span><p>The speed of light in fibre sets the floor for every cross-region round trip (§3.14).</p></div>
+    <div class="ig-item"><b>~60–80 ms</b><span class="ig-unit">transatlantic round trip</span><p>At least this in practice, so chatty cross-region calls are unacceptable on the request path.</p></div>
+    <div class="ig-item"><b>150%</b><span class="ig-unit">of peak, across three zones</span><p>To survive a zone loss each zone must be able to carry 50% of peak load (§3.7).</p></div>
+    <div class="ig-item"><b>14.4</b><span class="ig-unit">burn rate over one hour</span><p>With a 99.9% monthly SLO this consumes 2% of the monthly budget in that hour, which is worth paging for (§3.4).</p></div>
+  </div>
 
   <h3>3.15 Cloud-native design principles</h3>
   <ul>

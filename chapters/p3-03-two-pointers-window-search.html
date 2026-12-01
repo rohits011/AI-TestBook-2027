@@ -19,6 +19,56 @@
     <li><strong>Prerequisites:</strong> Chapter 3.1 (complexity, recurrences, prefix sums).</li>
     <li><strong>You will be able to:</strong> implement and analyse insertion, merge, quick, heap, counting and radix sort; explain stability and the comparison lower bound; write bug-free binary searches with explicit invariants (including on answer spaces and rotated arrays); and apply two-pointer and sliding-window templates to substring and subarray problems.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph IN["Input"]
+    A["Unsorted data"]
+  end
+  subgraph SORT["Create order"]
+    CMP["Comparison sorts ❶"]
+    DIST["Counting and radix sort ❷"]
+    LIB["Library sorts ❸"]
+    S[("Sorted array")]
+  end
+  subgraph USE["Exploit order"]
+    BS["Binary search a boundary ❹"]
+    ANS["Search the answer space"]
+    TP["Two pointers ❺"]
+  end
+  subgraph WIN["Exploit monotone validity"]
+    SW["Sliding window ❻"]
+  end
+  A --> CMP
+  A -->|"small integer keys"| DIST
+  CMP --> LIB
+  LIB --> S
+  DIST --> S
+  S --> BS
+  BS -->|"same template, monotone feasibility"| ANS
+  S --> TP
+  A -->|"contiguous ranges"| SW
+  class A client
+  class CMP,DIST,LIB service
+  class S data
+  class BS,ANS,TP,SW infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>The comparison lower bound.</b> Any comparison sort is a decision tree with at least n! leaves, so its height, the worst-case number of comparisons, is at least log₂(n!) = Θ(n log n) (§3.6).</li>
+    <li><b>Beat the bound with keys.</b> Counting sort runs in Θ(n + k) and LSD radix sort in Θ(d(n + b)): linear time for fixed-width keys (§3.7).</li>
+    <li><b>What the libraries run.</b> Java uses dual-pivot quicksort for primitives and TimSort for objects, Python Timsort with the powersort merge policy, and Go pdqsort since 1.19 (§4.1–§4.4).</li>
+    <li><b>Find the first true.</b> Binary search finds the boundary of a monotone predicate with a half-open [lo, hi) interval; the same idea searches a numeric answer range when feasibility is monotone (§3.9, §3.10).</li>
+    <li><b>Two pointers.</b> Opposite ends on sorted data, a slow write and a fast read pointer for in-place filtering, or one pointer per sorted sequence (§3.12).</li>
+    <li><b>Slide a window.</b> Both pointers only move right, so total work is Θ(n) plus window state, provided that validity is monotone (§3.13).</li>
+  </ol>
+  <figcaption>The big picture: how order is created (comparison, distribution and library sorts) and then exploited by binary search, answer-space search, two pointers and sliding windows.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -133,9 +183,12 @@ timeline
   <p>Any comparison sort can be modelled as a binary <strong>decision tree</strong>: internal nodes are comparisons, leaves are output permutations. To sort every input correctly the tree needs at least n! leaves, and a binary tree of height h has at most 2ʰ leaves, so h ≥ log₂(n!) = Θ(n log n). The height is the worst-case number of comparisons. The same argument applies to the <em>average</em> case (the average leaf depth of a tree with n! leaves is ≥ log₂ n!). Merge sort and heapsort are therefore asymptotically optimal; to beat n log n you must use more than comparisons.</p>
 
   <h3>3.7 Counting, radix and bucket sort</h3>
-  <p><strong>Counting sort:</strong> for integer keys in [0, k), count occurrences, prefix-sum the counts to get each key's starting position, then place elements (iterating input in order — backwards if filling from the ends — to stay stable). Θ(n + k) time and space. Great when k = O(n): ages, HTTP status codes, small enums, characters.</p>
-  <p><strong>Radix sort (LSD):</strong> sort by the least significant digit with a stable counting sort, then the next digit, and so on. Stability preserves the order established by lower digits. With d digits in base b: Θ(d(n + b)). For 32-bit integers using base 2⁸, d = 4 passes over the data — linear time, which beats comparison sorts for large n of fixed-width keys. MSD radix sort recurses from the most significant digit and suits strings (it can stop early once prefixes differ). Negative numbers need an offset or a flipped sign bit.</p>
-  <p><strong>Bucket sort:</strong> for keys roughly uniform in [0, 1), distribute into n buckets, sort each (insertion sort), concatenate: expected Θ(n). Used for floating-point data with known distribution and in "Maximum Gap" (pigeonhole argument).</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Small integer keys</span><p><strong>Counting sort:</strong> for integer keys in [0, k), count occurrences, prefix-sum the counts to get each key's starting position, then place elements (iterating input in order — backwards if filling from the ends — to stay stable). Θ(n + k) time and space. Great when k = O(n): ages, HTTP status codes, small enums, characters.</p></div>
+    <div class="sb-step"><span class="sb-tag">Digit by digit</span><p><strong>Radix sort (LSD):</strong> sort by the least significant digit with a stable counting sort, then the next digit, and so on. Stability preserves the order established by lower digits. With d digits in base b: Θ(d(n + b)). For 32-bit integers using base 2⁸, d = 4 passes over the data — linear time, which beats comparison sorts for large n of fixed-width keys. MSD radix sort recurses from the most significant digit and suits strings (it can stop early once prefixes differ). Negative numbers need an offset or a flipped sign bit.</p></div>
+    <div class="sb-step"><span class="sb-tag">Uniform floats</span><p><strong>Bucket sort:</strong> for keys roughly uniform in [0, 1), distribute into n buckets, sort each (insertion sort), concatenate: expected Θ(n). Used for floating-point data with known distribution and in "Maximum Gap" (pigeonhole argument).</p></div>
+  </div>
+  
 
   <h3>3.8 Selection: k-th smallest</h3>
   <p><strong>Quickselect</strong> partitions like quicksort but recurses into only the side containing the k-th position: expected T(n) = T(n/2) + Θ(n) = Θ(n), worst Θ(n²). Median-of-medians guarantees Θ(n) worst case but with a large constant; introselect falls back to it. Alternatives: a size-k heap, Θ(n log k), which also works on streams (Chapter 4). C++ <code>nth_element</code> is introselect; Java has no built-in selection — use a heap or sort.</p>
@@ -180,24 +233,23 @@ return lo                           # first index with P true, or n
 <section id="internals">
   <h2>4. Internal Working: What Your Standard Library Actually Runs</h2>
 
-  <h3>4.1 Java: Arrays.sort for primitives (dual-pivot quicksort)</h3>
-  <p>For <code>int[]</code>, <code>long[]</code>, <code>double[]</code> etc., <code>Arrays.sort</code> runs <code>java.util.DualPivotQuicksort</code>. Two pivots P1 ≤ P2 split the array into three parts (&lt; P1, between, &gt; P2), which reduces the number of passes over memory compared with single-pivot quicksort. Since the JDK 14 rewrite, the implementation also: sorts tiny ranges with insertion sort (and "mixed insertion sort" for small-to-medium ranges), detects and merges pre-existing runs (so nearly sorted data is fast), falls back to heapsort when recursion becomes too deep (guaranteeing O(n log n)), and in <code>Arrays.parallelSort</code> uses parallel merging. <code>float</code>/<code>double</code> sorts handle −0.0 and NaN specially so that the result matches <code>Double.compare</code> ordering. Stability is meaningless for primitives (equal values are indistinguishable). <span class="tag version">Version-sensitive · checked Nov 2026</span></p>
-
-  <h3>4.2 Java: Arrays.sort for objects and List.sort (TimSort)</h3>
-  <p>For <code>Object[]</code> and therefore <code>Collections.sort</code> and <code>List.sort</code> (<code>ArrayList.sort</code> sorts its backing array directly), the JDK uses <code>java.util.TimSort</code> (or <code>ComparableTimSort</code>) — stable, as the specification of <code>Arrays.sort(Object[])</code> requires:</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Java primitives</span><h3>4.1 Java: Arrays.sort for primitives (dual-pivot quicksort)</h3>
+    <p>For <code>int[]</code>, <code>long[]</code>, <code>double[]</code> etc., <code>Arrays.sort</code> runs <code>java.util.DualPivotQuicksort</code>. Two pivots P1 ≤ P2 split the array into three parts (&lt; P1, between, &gt; P2), which reduces the number of passes over memory compared with single-pivot quicksort. Since the JDK 14 rewrite, the implementation also: sorts tiny ranges with insertion sort (and "mixed insertion sort" for small-to-medium ranges), detects and merges pre-existing runs (so nearly sorted data is fast), falls back to heapsort when recursion becomes too deep (guaranteeing O(n log n)), and in <code>Arrays.parallelSort</code> uses parallel merging. <code>float</code>/<code>double</code> sorts handle −0.0 and NaN specially so that the result matches <code>Double.compare</code> ordering. Stability is meaningless for primitives (equal values are indistinguishable). <span class="tag version">Version-sensitive · checked Nov 2026</span></p></div>
+    <div class="sb-step"><span class="sb-tag">Java objects</span><h3>4.2 Java: Arrays.sort for objects and List.sort (TimSort)</h3>
+    <p>For <code>Object[]</code> and therefore <code>Collections.sort</code> and <code>List.sort</code> (<code>ArrayList.sort</code> sorts its backing array directly), the JDK uses <code>java.util.TimSort</code> (or <code>ComparableTimSort</code>) — stable, as the specification of <code>Arrays.sort(Object[])</code> requires:</p>
   <ol>
     <li>Compute <code>minRun</code> (between 16 and 32 for large arrays) so that n/minRun is close to a power of two.</li>
     <li>Scan for natural <strong>runs</strong>: maximal ascending or strictly descending sequences (descending ones are reversed in place — strictness keeps stability). Short runs are extended to <code>minRun</code> with binary insertion sort.</li>
     <li>Push runs on a stack and merge adjacent runs to maintain invariants on their lengths (roughly Fibonacci-like growth), which bounds the stack to O(log n) and keeps merges balanced. The 2015 verification work found the original invariant check incomplete; OpenJDK enlarged the stack bound rather than changing the merge rule.</li>
     <li>Merge with a temporary array the size of the smaller run, using <strong>galloping</strong>: when one run "wins" many times in a row, switch to exponential search to find how many elements to copy in bulk.</li>
   </ol>
-  <p>Consequences: Θ(n) on already-sorted or reverse-sorted input, Θ(n log n) worst case, up to n/2 extra references. A comparator that violates the contract (not transitive, inconsistent) can cause the famous <code>IllegalArgumentException: Comparison method violates its general contract!</code> — TimSort detects some inconsistencies during merging.</p>
-
-  <h3>4.3 Python: Timsort with the powersort merge policy</h3>
-  <p>CPython's <code>list.sort</code> is the original Timsort (run detection, binary insertion, galloping merges). In Python 3.11 Tim Peters replaced the ad-hoc stack-merging rules with Munro and Wild's <em>powersort</em> policy: each run boundary gets a "power" computed from the run's midpoint position, and runs are merged so that the merge tree is nearly optimal with respect to run lengths. The detailed design notes live in <code>Objects/listsort.txt</code>. <code>sorted(key=...)</code> computes each key once (decorate-sort-undecorate internally), so an expensive key function is called n times, not n log n. <span class="tag version">Version-sensitive · checked Nov 2026</span></p>
-
-  <h3>4.4 Go: pattern-defeating quicksort</h3>
-  <p>Since Go 1.19, <code>sort.Sort</code>, <code>sort.Slice</code> and later <code>slices.Sort</code> use pdqsort: an introsort descendant with insertion sort for small slices, ninther pivot selection, detection of already partitioned inputs, deliberate shuffling when partitions are unbalanced, and a heapsort fallback. Unstable — use <code>sort.Stable</code> or <code>slices.SortStableFunc</code> (insertion-sorted blocks merged with SymMerge, in place).</p>
+  <p>Consequences: Θ(n) on already-sorted or reverse-sorted input, Θ(n log n) worst case, up to n/2 extra references. A comparator that violates the contract (not transitive, inconsistent) can cause the famous <code>IllegalArgumentException: Comparison method violates its general contract!</code> — TimSort detects some inconsistencies during merging.</p></div>
+    <div class="sb-step"><span class="sb-tag">Python</span><h3>4.3 Python: Timsort with the powersort merge policy</h3>
+    <p>CPython's <code>list.sort</code> is the original Timsort (run detection, binary insertion, galloping merges). In Python 3.11 Tim Peters replaced the ad-hoc stack-merging rules with Munro and Wild's <em>powersort</em> policy: each run boundary gets a "power" computed from the run's midpoint position, and runs are merged so that the merge tree is nearly optimal with respect to run lengths. The detailed design notes live in <code>Objects/listsort.txt</code>. <code>sorted(key=...)</code> computes each key once (decorate-sort-undecorate internally), so an expensive key function is called n times, not n log n. <span class="tag version">Version-sensitive · checked Nov 2026</span></p></div>
+    <div class="sb-step"><span class="sb-tag">Go</span><h3>4.4 Go: pattern-defeating quicksort</h3>
+    <p>Since Go 1.19, <code>sort.Sort</code>, <code>sort.Slice</code> and later <code>slices.Sort</code> use pdqsort: an introsort descendant with insertion sort for small slices, ninther pivot selection, detection of already partitioned inputs, deliberate shuffling when partitions are unbalanced, and a heapsort fallback. Unstable — use <code>sort.Stable</code> or <code>slices.SortStableFunc</code> (insertion-sorted blocks merged with SymMerge, in place).</p></div>
+  </div>
 
   <h3>4.5 Library binary searches</h3>
   <ul>
@@ -358,6 +410,11 @@ xychart-beta
   y-axis "Iterations" 0 --> 70
   bar [20, 30, 64]
 </pre>
+<ul class="chart-notes">
+  <li><b>20</b> iterations at most for a million elements.</li>
+  <li><b>30</b> for a billion: a thousand times more input adds only about ten iterations.</li>
+  <li><b>64</b> for any <code>long</code> range, so answer-space search costs at most 64 feasibility checks.</li>
+</ul>
     <figcaption>Figure 3.24 — Iteration counts from the text: multiplying the input by a thousand adds only about ten iterations.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the bars grow by the logarithm of the size, not the size. That is why answer-space search over an entire <code>long</code> range costs at most 64 feasibility checks, and why the cost of the feasibility check, not the search, dominates such solutions.</p>
@@ -814,21 +871,20 @@ assert anagram_starts("cbaebabacd", "abc") == [0, 6]</code></pre>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 "Nearly all binary searches are broken" (2006) <span class="tag fact">Verified</span></h3>
-  <p>Joshua Bloch wrote on the Google Research blog that the JDK's <code>Arrays.binarySearch</code> — and the binary search in Jon Bentley's <em>Programming Pearls</em> — computed <code>mid = (low + high) / 2</code>, which overflows to a negative index when low + high exceeds 2³¹ − 1. It surfaced only once arrays of over a billion elements became practical. The fix (<code>(low + high) &gt;&gt;&gt; 1</code>) shipped in the JDK. The lesson he drew: even a "proved" algorithm can fail when the proof's model (unbounded integers) differs from the machine. We hit the same class of bug in §7.2's <code>isqrt</code>.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Midpoint overflow</span><h3>9.1 "Nearly all binary searches are broken" (2006) <span class="tag fact">Verified</span></h3>
+    <p>Joshua Bloch wrote on the Google Research blog that the JDK's <code>Arrays.binarySearch</code> — and the binary search in Jon Bentley's <em>Programming Pearls</em> — computed <code>mid = (low + high) / 2</code>, which overflows to a negative index when low + high exceeds 2³¹ − 1. It surfaced only once arrays of over a billion elements became practical. The fix (<code>(low + high) &gt;&gt;&gt; 1</code>) shipped in the JDK. The lesson he drew: even a "proved" algorithm can fail when the proof's model (unbounded integers) differs from the machine. We hit the same class of bug in §7.2's <code>isqrt</code>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Verification finds a bug</span><h3>9.2 Breaking and fixing Java's TimSort (2015) <span class="tag fact">Verified</span></h3>
+    <p>De Gouw, Rot, de Boer, Bubel and Hähnle tried to verify OpenJDK's TimSort with the KeY theorem prover and discovered that the code maintaining the run-length invariant checked only the top three runs on the stack, so the invariant could break deeper, and the preallocated run stack could overflow — they constructed an input that throws <code>ArrayIndexOutOfBoundsException</code>. The same flaw existed in CPython's original implementation, which was fixed by correcting the invariant check; OpenJDK increased the stack size. Formal methods found a bug that years of production use had not.</p></div>
+  <div class="sb-step"><span class="sb-tag">New merge policy</span><h3>9.3 Python 3.11 adopts powersort <span class="tag fact">Verified</span></h3>
+    <p>In September 2021 (bpo-34561), Tim Peters replaced Timsort's merge-collapse heuristics with the powersort merge policy of Munro and Wild, which is provably within a small constant of the optimal merge cost given the run lengths. The commit and <code>listsort.txt</code> describe the change; it shipped in Python 3.11. The merge step itself (with galloping) is unchanged.</p></div>
+  <div class="sb-step"><span class="sb-tag">pdqsort</span><h3>9.4 Go 1.19 switches to pdqsort <span class="tag fact">Verified</span></h3>
+    <p>The Go 1.19 release notes state that the sort package's unstable sort is now pattern-defeating quicksort, faster for several common patterns, with an O(n log n) worst case. A good example of the "hybrid, adaptive, guaranteed" design that every modern standard library has converged on.</p></div>
+  <div class="sb-step"><span class="sb-tag">Bisect history</span><h3>9.5 git bisect <span class="tag fact">Verified</span></h3>
+    <p><code>git bisect</code> performs binary search over commit history: you mark a good and a bad commit, git checks out the midpoint, you (or <code>git bisect run &lt;script&gt;</code>) mark it, and in about log₂(n) steps it reports the first bad commit. Over 1,000 commits that is about 10 test runs. The predicate must be monotone — flaky tests or a bug that appears and disappears break the assumption, exactly as a non-monotone predicate breaks binary search on arrays.</p></div>
+  </div>
 
-  <h3>9.2 Breaking and fixing Java's TimSort (2015) <span class="tag fact">Verified</span></h3>
-  <p>De Gouw, Rot, de Boer, Bubel and Hähnle tried to verify OpenJDK's TimSort with the KeY theorem prover and discovered that the code maintaining the run-length invariant checked only the top three runs on the stack, so the invariant could break deeper, and the preallocated run stack could overflow — they constructed an input that throws <code>ArrayIndexOutOfBoundsException</code>. The same flaw existed in CPython's original implementation, which was fixed by correcting the invariant check; OpenJDK increased the stack size. Formal methods found a bug that years of production use had not.</p>
-
-  <h3>9.3 Python 3.11 adopts powersort <span class="tag fact">Verified</span></h3>
-  <p>In September 2021 (bpo-34561), Tim Peters replaced Timsort's merge-collapse heuristics with the powersort merge policy of Munro and Wild, which is provably within a small constant of the optimal merge cost given the run lengths. The commit and <code>listsort.txt</code> describe the change; it shipped in Python 3.11. The merge step itself (with galloping) is unchanged.</p>
-
-  <h3>9.4 Go 1.19 switches to pdqsort <span class="tag fact">Verified</span></h3>
-  <p>The Go 1.19 release notes state that the sort package's unstable sort is now pattern-defeating quicksort, faster for several common patterns, with an O(n log n) worst case. A good example of the "hybrid, adaptive, guaranteed" design that every modern standard library has converged on.</p>
-
-  <h3>9.5 git bisect <span class="tag fact">Verified</span></h3>
-  <p><code>git bisect</code> performs binary search over commit history: you mark a good and a bad commit, git checks out the midpoint, you (or <code>git bisect run &lt;script&gt;</code>) mark it, and in about log₂(n) steps it reports the first bad commit. Over 1,000 commits that is about 10 test runs. The predicate must be monotone — flaky tests or a bug that appears and disappears break the assumption, exactly as a non-monotone predicate breaks binary search on arrays.</p>
-</section>
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Strengths and Limits</h2>

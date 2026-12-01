@@ -19,6 +19,68 @@
     <li><strong>Prerequisites:</strong> Chapters 9.1–9.3 (lifecycle and roles, analytical storage and modelling, pipelines and idempotency).</li>
     <li><strong>You will be able to:</strong> define and test data quality across six dimensions; write a data contract; implement checks with Great Expectations, Soda and dbt; emit lineage with OpenLineage; design PII classification, masking and retention; build a Feast feature repository with point-in-time-correct training data; explain Airflow 3's architecture and write idiomatic, idempotent DAGs with assets and deferrable sensors; build dbt staging, incremental and snapshot models with contracts and unit tests; compare Airflow, Dagster and Prefect; and describe precisely how DE, AE, DS and MLE hand work to each other.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph PRODUCE["Producers"]
+    PROD["Producer service"]
+    CON["Data contract ❶"]
+  end
+  subgraph PIPE["Orchestrated pipelines"]
+    AF["Airflow DAG runs ❷"]
+    RAW["Raw tables"]
+    DBT["dbt staging to marts ❸"]
+    TEST{"Blocking tests pass? ❹"}
+  end
+  subgraph SERVE["Consumers"]
+    MART["Published marts"]
+    BI["Dashboards"]
+    FS["Feature store ❺"]
+    ML["Model serving"]
+  end
+  subgraph GOV["Governance"]
+    LIN["Lineage and catalog ❻"]
+    ACL["Tag-based access policies"]
+  end
+  PROD --> CON
+  CON -->|"validated before publish"| RAW
+  AF -->|"schedules, retries"| DBT
+  RAW --> DBT
+  DBT --> TEST
+  TEST -->|"yes, publish"| MART
+  TEST -->|"no, alert"| AF
+  MART --> BI
+  MART --> FS
+  FS -->|"online lookup"| ML
+  DBT -.->|"run events"| LIN
+  LIN -.-> ACL
+  ACL -.-> MART
+  class PROD client
+  class CON risk
+  class AF infra
+  class RAW,MART data
+  class DBT service
+  class TEST decision
+  class BI,ML client
+  class FS data
+  class LIN,ACL infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Contract at the producer.</b> A data contract is owned by the producer and enforced in its CI and at runtime, through schema registry compatibility and validation before publish (§3.3).</li>
+    <li><b>Orchestrate, do not compute.</b> An orchestrator schedules and coordinates units of work with retries, backfills and idempotent tasks; tasks call Spark, dbt or a warehouse (§3.13, §4.2).</li>
+    <li><b>Transform in layers.</b> dbt builds the dependency DAG from <code>ref()</code> and <code>source()</code> calls and walks it from staging through intermediate models to marts (§3.15, §3.16, §4.4).</li>
+    <li><b>Block or warn.</b> Some tests should block publication (write-audit-publish), others should warn; <code>dbt build</code> skips models downstream of a failing test (§3.2, §4.4).</li>
+    <li><b>Point-in-time features.</b> A feature store serves an offline store for training with as-of joins and an online store for inference, preventing training-serving skew and leaks from the future (§3.11, §3.12).</li>
+    <li><b>Lineage and policy.</b> OpenLineage run events record which jobs produced which datasets, and PII tags propagate through lineage to tag-based access policies (§3.7, §3.8, §3.9).</li>
+  </ol>
+  <figcaption>The big picture: the control plane of a data platform, from a producer's contract through orchestrated, tested transformations to dashboards and a feature store, with lineage and access policy watching every step.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -125,7 +187,11 @@ timeline
   <p>Crucially, it is <strong>enforced at the producer</strong>: in the producing service's CI (does this change break the contract?) and at runtime (schema registry compatibility, validation before publish). It shifts responsibility left, the same way consumer-driven contract tests shift API compatibility checks into the provider's build. Formats include JSON Schema/Avro/Protobuf with metadata, dbt model contracts for warehouse tables, and specification efforts such as the Open Data Contract Standard (ODCS) under the Linux Foundation's Bitol project.</p>
 
   <h3>3.4 Tools: Great Expectations, Soda, dbt tests</h3>
-  <p><strong>Great Expectations (GX Core)</strong> is a Python framework: you define <em>expectations</em> (<code>ExpectColumnValuesToBeBetween</code>, <code>ExpectColumnValuesToBeUnique</code>, and many more) grouped in suites, bind them to batches of data from pandas, Spark or SQL sources, and run validations that produce detailed results and HTML "Data Docs". Strong for programmable, Python-centric pipelines. <strong>Soda</strong> uses SodaCL, a YAML language of checks (<code>row_count &gt; 0</code>, <code>missing_count(col) = 0</code>, <code>freshness(ts) &lt; 2h</code>, anomaly detection) executed by Soda Core against warehouses and Spark. Strong for readable checks maintained by analysts. <strong>dbt tests</strong> are SQL queries that return failing rows: generic tests (<code>unique</code>, <code>not_null</code>, <code>accepted_values</code>, <code>relationships</code>, plus packages like dbt-utils and dbt-expectations), singular tests (custom SQL files), source freshness checks, and unit tests on model logic. Strong because tests live next to the models they protect and run in the same DAG.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Python expectations</span><h4>Great Expectations (GX Core)</h4><p><strong>Great Expectations (GX Core)</strong> is a Python framework: you define <em>expectations</em> (<code>ExpectColumnValuesToBeBetween</code>, <code>ExpectColumnValuesToBeUnique</code>, and many more) grouped in suites, bind them to batches of data from pandas, Spark or SQL sources, and run validations that produce detailed results and HTML "Data Docs". Strong for programmable, Python-centric pipelines.</p></div>
+    <div class="sb-step"><span class="sb-tag">YAML checks</span><h4>Soda</h4><p><strong>Soda</strong> uses SodaCL, a YAML language of checks (<code>row_count &gt; 0</code>, <code>missing_count(col) = 0</code>, <code>freshness(ts) &lt; 2h</code>, anomaly detection) executed by Soda Core against warehouses and Spark. Strong for readable checks maintained by analysts.</p></div>
+    <div class="sb-step"><span class="sb-tag">SQL next to models</span><h4>dbt tests</h4><p><strong>dbt tests</strong> are SQL queries that return failing rows: generic tests (<code>unique</code>, <code>not_null</code>, <code>accepted_values</code>, <code>relationships</code>, plus packages like dbt-utils and dbt-expectations), singular tests (custom SQL files), source freshness checks, and unit tests on model logic. Strong because tests live next to the models they protect and run in the same DAG.</p></div>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th>Tool</th><th>How checks are written</th><th>Runs against</th><th>Strongest for</th></tr></thead>
     <tbody>
@@ -164,13 +230,13 @@ timeline
 
   <h3>3.11 Feature stores</h3>
   <p>A <strong>feature</strong> is an input signal to a model ("zone's trip count in the last hour", "rider's average tip ratio over 30 days"). A feature store manages feature definitions and their data across the ML lifecycle:</p>
-  <ul>
-    <li><strong>Offline store</strong>: full history of feature values with timestamps, in the lakehouse or warehouse, used to build training datasets and batch scoring.</li>
-    <li><strong>Online store</strong>: latest feature values per entity in a low-latency key-value store (Redis, DynamoDB, Cassandra, Bigtable), read by serving systems at prediction time in milliseconds.</li>
-    <li><strong>Registry</strong>: definitions (entities, sources, transformations, TTLs, owners), versioned in Git.</li>
-    <li><strong>Materialization</strong>: jobs that compute or copy feature values from offline sources into the online store (batch), or stream processors that write fresh values continuously.</li>
-    <li><strong>Serving APIs</strong>: point-in-time historical retrieval for training; online lookup for inference.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Training history</span><h4>Offline store</h4><p><strong>Offline store</strong>: full history of feature values with timestamps, in the lakehouse or warehouse, used to build training datasets and batch scoring.</p></div>
+    <div class="sb-step"><span class="sb-tag">Serving latest</span><h4>Online store</h4><p><strong>Online store</strong>: latest feature values per entity in a low-latency key-value store (Redis, DynamoDB, Cassandra, Bigtable), read by serving systems at prediction time in milliseconds.</p></div>
+    <div class="sb-step"><span class="sb-tag">Definitions in Git</span><h4>Registry</h4><p><strong>Registry</strong>: definitions (entities, sources, transformations, TTLs, owners), versioned in Git.</p></div>
+    <div class="sb-step"><span class="sb-tag">Offline to online</span><h4>Materialization</h4><p><strong>Materialization</strong>: jobs that compute or copy feature values from offline sources into the online store (batch), or stream processors that write fresh values continuously.</p></div>
+    <div class="sb-step"><span class="sb-tag">Training and inference</span><h4>Serving APIs</h4><p><strong>Serving APIs</strong>: point-in-time historical retrieval for training; online lookup for inference.</p></div>
+  </div>
   <p>The two problems it exists to solve are <strong>training-serving skew</strong> (the same feature computed differently in the training notebook and the production service) and <strong>point-in-time correctness</strong>.</p>
 
   <h3>3.12 Point-in-time correctness</h3>
@@ -212,7 +278,12 @@ timeline
   <p>Analytics engineering is the practice of building and maintaining the transformed, tested, documented analytical data layer, usually in SQL with dbt, sitting between data engineering (raw data platform and pipelines) and analysis (data scientists and analysts). A typical layering: <em>staging</em> models (one per source table: rename, cast, light cleanup, no joins), <em>intermediate</em> models (reusable joins and business logic), and <em>marts</em> (facts and dimensions for a business domain, plus metric definitions). The analytics engineer owns the meaning of business entities and metrics, their tests, and their documentation.</p>
 
   <h3>3.17 Dagster and Prefect</h3>
-  <p><strong>Dagster</strong> is asset-centric: you declare <em>software-defined assets</em> (a table, a model, a file) as Python functions with their upstream assets, and Dagster derives the graph, tracks materializations, partitions, freshness policies and lineage, and integrates deeply with dbt (each dbt model becomes an asset). It suits teams who think in terms of datasets rather than tasks. <strong>Prefect</strong> is flow-centric and Pythonic: decorate functions as <code>@flow</code> and <code>@task</code>, run them anywhere, with dynamic control flow, retries, caching, and a server or cloud API that coordinates work pools and workers. It suits dynamic, code-heavy workflows and teams that want minimal framework. Airflow remains the most widely deployed, with the largest provider ecosystem and managed offerings (Amazon MWAA, Google Cloud Composer, Astronomer).</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Asset-centric</span><h4>Dagster</h4><p><strong>Dagster</strong> is asset-centric: you declare <em>software-defined assets</em> (a table, a model, a file) as Python functions with their upstream assets, and Dagster derives the graph, tracks materializations, partitions, freshness policies and lineage, and integrates deeply with dbt (each dbt model becomes an asset). It suits teams who think in terms of datasets rather than tasks.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Flow-centric</span><h4>Prefect</h4><p><strong>Prefect</strong> is flow-centric and Pythonic: decorate functions as <code>@flow</code> and <code>@task</code>, run them anywhere, with dynamic control flow, retries, caching, and a server or cloud API that coordinates work pools and workers. It suits dynamic, code-heavy workflows and teams that want minimal framework.</p></div>
+  </div>
+  <p>Airflow remains the most widely deployed, with the largest provider ecosystem and managed offerings (Amazon MWAA, Google Cloud Composer, Astronomer).</p>
 </section>
 
 <section id="internals">
@@ -462,6 +533,13 @@ sequenceDiagram
 
   <h3>6.5 Orchestrator throughput</h3>
   <p>Scheduler capacity is roughly the number of task-state transitions per second the metadata database sustains. For \( D \) DAGs averaging \( t \) tasks per run and \( r \) runs per day, with about 5 state transitions per task, the load is \( 5 D t r / 86{,}400 \) transitions/s. <span class="tag illus">Illustrative</span> 2,000 DAGs × 30 tasks × 24 runs/day ≈ 83 transitions/s on average, with peaks at the top of each hour many times higher. That is why hourly DAGs cluster load at <code>:00</code> and why spreading schedules (and keeping DAG parsing cheap) matters.</p>
+  <div class="infographic">
+    <p class="ig-title">The arithmetic of a data platform</p>
+    <div class="ig-item"><b>0.9 days</b><span class="ig-unit">error budget per quarter</span><p>A 99% freshness SLO over a quarter (~90 days): one late day per quarter (§6.1).</p></div>
+    <div class="ig-item"><b>≈ 0.82</b><span class="ig-unit">0.99<sup>20</sup></span><p>A mart depending on 20 upstream pipelines that are each on time with probability 0.99 is late about one day in five (§6.2, illustrative).</p></div>
+    <div class="ig-item"><b>|z| &gt; 4</b><span class="ig-unit">robust volume alert</span><p>Median and MAD scaled by 1.4826 resist past outliers, such as a holiday, contaminating the baseline (§6.3).</p></div>
+    <div class="ig-item"><b>≈ 83/s</b><span class="ig-unit">task-state transitions</span><p>2,000 DAGs × 30 tasks × 24 runs/day on average, with peaks at the top of each hour many times higher (§6.5, illustrative).</p></div>
+  </div>
 </section>
 
 <section id="code">

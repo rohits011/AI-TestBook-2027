@@ -19,6 +19,64 @@
     <li><strong>Prerequisites:</strong> <a href="p8-04-rag-retrieval.html">RAG and retrieval</a>, <a href="p8-05-llm-reliability-operations.html">LLM reliability and evaluation</a>, <a href="p2-07-kafka-event-driven.html">Kafka</a>, <a href="p2-04-databases-indexing.html">database indexing</a>, <a href="p11-02-identity-oauth-oidc-jwt.html">OIDC/JWT</a>, <a href="p11-05-ai-llm-security.html">LLM security</a>, and the previous capstone, <a href="p13-01-ai-saas-platform.html">the AI SaaS platform</a> (its LLM gateway is reused here).</li>
     <li><strong>You will be able to:</strong> design connectors with cursors, change detection and reconciliation; enforce document-level ACLs inside the retrieval query; choose between pgvector partitioning and a dedicated vector store using numbers; implement hybrid search with RRF and a cross-encoder reranker in Spring Boot; build an evaluation harness that gates pull requests on retrieval metrics, faithfulness and ACL canaries; and operate the platform with PII controls, retention, audit and per-tenant budgets.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph ING["Ingestion"]
+    direction TB
+    SRC["Confluence, SharePoint, Drive, Git"]
+    CON["Go connectors: change feed ❶"]
+    Q["docs.changes topic"]
+    W["Ingest worker: chunk, diff, embed"]
+  end
+  subgraph IDX["Multi-tenant index"]
+    direction TB
+    IDS["identity-sync: memberships"]
+    PG[("Postgres partitions per tenant ❷")]
+  end
+  subgraph QRY["Query path (retrieval-api)"]
+    direction TB
+    U["User or agent with JWT"]
+    PR["Resolve principals"]
+    HY["Vector and lexical, ACL inside query ❸"]
+    RR["RRF fusion, rerank"]
+    ANS["Answer with citations or abstain ❹"]
+  end
+  EV["Eval harness: release gate ❺"]
+  SRC --> CON
+  CON --> Q
+  Q --> W
+  W --> PG
+  IDS --> PG
+  U --> PR
+  PR --> HY
+  PG --> HY
+  HY --> RR
+  RR --> ANS
+  EV -.->|"blocks regressions"| HY
+  class SRC,U client
+  class CON,W,PR,HY,RR service
+  class Q infra
+  class IDS infra
+  class PG data
+  class ANS decision
+  class EV risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Incremental ingestion.</b> Connectors read the change feed from a cursor, fetch content and effective ACLs, and classify each change; the ingest worker embeds only changed chunks (§4.1, §4.3).</li>
+    <li><b>Partitions first.</b> Documents and chunks are partitioned by tenant, each partition with an HNSW index, a lexical GIN index and an ACL index; dedicated stores only when needed (§4.7).</li>
+    <li><b>The ACL is inside the query.</b> Both retrievers filter by ACL inside the database, never as a step after ranking, so every later stage is safe by construction (§4.4, §4.5).</li>
+    <li><b>Answer or abstain.</b> Context assembly packs reranked chunks into a token budget; when the best reranker score is below a calibrated threshold, Beacon answers "not found" without spending tokens (§4.9).</li>
+    <li><b>Evaluation as a release gate.</b> Every pull request that touches retrieval, ingestion, prompts or schema runs the golden queries as synthetic identities and blocks regressions and leaks (§4.10).</li>
+  </ol>
+  <figcaption>The big picture: Beacon end to end, from source change feeds through incremental ingestion into tenant partitions, to a query path that filters by permission inside every retrieval and answers only when it found relevant context.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -49,10 +107,16 @@
 
 <section id="history">
   <h2>2. History: From Enterprise Search Appliances to Retrieval Platforms</h2>
-  <p>Enterprise search is older than the web search most engineers know. Commercial engines such as Verity and FAST sold to large companies in the 1990s and 2000s. Their hard problems were the same as ours: connectors for every repository, <strong>security trimming</strong> of results by the user's permissions, and freshness. Google sold the <strong>Google Search Appliance</strong>, a yellow rack server, from 2002 and announced its retirement in 2016. Its experience showed that ranking documents well is only part of the work. Crawling permission-protected systems and keeping access control lists current is often the harder part.</p>
-  <p>On the open-source side, Doug Cutting released <strong>Lucene</strong> in 1999. Solr and then <strong>Elasticsearch</strong> (2010) made inverted-index search a commodity, and the Okapi <strong>BM25</strong> ranking function, introduced at TREC in the mid-1990s, became the default lexical scorer. For twenty years, "enterprise search" in practice meant a Lucene-based cluster, connectors that often lagged behind their sources, and relevance that was disappointing for natural-language questions.</p>
-  <p>Dense retrieval changed the second half of that sentence. Dense Passage Retrieval (Karpukhin et al., 2020) showed that learned embeddings could beat BM25 on open-domain question answering. Lewis et al. coined <strong>retrieval-augmented generation</strong> in the same year. Approximate nearest-neighbour indexes such as <strong>HNSW</strong> (Malkov and Yashunin, first published in 2016) made vector search fast enough for production. The <strong>pgvector</strong> extension (first released in 2021) brought it into PostgreSQL, and dedicated vector databases multiplied in 2022–2023. Benchmarks such as BEIR (2021) also showed that dense retrievers often generalise poorly to unfamiliar domains, while BM25 is a strong baseline. This is why production systems settled on <strong>hybrid retrieval</strong>, usually fused with <strong>reciprocal rank fusion</strong> (Cormack, Clarke and Büttcher, SIGIR 2009) and then refined by a cross-encoder reranker.</p>
-  <p>From 2023, LLM assistants turned retrieval from a search box into infrastructure. Copilots, support bots and agents all need the same thing: the most relevant passages <em>this user</em> may see, quickly and with citations. Evaluation frameworks such as RAGAS (2023) introduced reference-free metrics such as faithfulness. Anthropic's 2024 "Contextual Retrieval" write-up popularised adding document context to chunks before embedding them. The Model Context Protocol, introduced in November 2024, gave agents a standard way to call retrieval as a tool. Enterprise RAG today is the old enterprise-search problem (connectors, permissions, freshness) combined with the new LLM problems (grounding, evaluation, token cost). This capstone treats both halves as engineering work.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">1990s–2016</span><h4>Search appliances and security trimming</h4>
+      <p>Enterprise search is older than the web search most engineers know. Commercial engines such as Verity and FAST sold to large companies in the 1990s and 2000s. Their hard problems were the same as ours: connectors for every repository, <strong>security trimming</strong> of results by the user's permissions, and freshness. Google sold the <strong>Google Search Appliance</strong>, a yellow rack server, from 2002 and announced its retirement in 2016. Its experience showed that ranking documents well is only part of the work. Crawling permission-protected systems and keeping access control lists current is often the harder part.</p></div>
+    <div class="sb-step"><span class="sb-tag">From 1999</span><h4>Lucene, Elasticsearch and BM25</h4>
+      <p>On the open-source side, Doug Cutting released <strong>Lucene</strong> in 1999. Solr and then <strong>Elasticsearch</strong> (2010) made inverted-index search a commodity, and the Okapi <strong>BM25</strong> ranking function, introduced at TREC in the mid-1990s, became the default lexical scorer. For twenty years, "enterprise search" in practice meant a Lucene-based cluster, connectors that often lagged behind their sources, and relevance that was disappointing for natural-language questions.</p></div>
+    <div class="sb-step"><span class="sb-tag">2016–2023</span><h4>Dense retrieval and hybrid search</h4>
+      <p>Dense retrieval changed the second half of that sentence. Dense Passage Retrieval (Karpukhin et al., 2020) showed that learned embeddings could beat BM25 on open-domain question answering. Lewis et al. coined <strong>retrieval-augmented generation</strong> in the same year. Approximate nearest-neighbour indexes such as <strong>HNSW</strong> (Malkov and Yashunin, first published in 2016) made vector search fast enough for production. The <strong>pgvector</strong> extension (first released in 2021) brought it into PostgreSQL, and dedicated vector databases multiplied in 2022–2023. Benchmarks such as BEIR (2021) also showed that dense retrievers often generalise poorly to unfamiliar domains, while BM25 is a strong baseline. This is why production systems settled on <strong>hybrid retrieval</strong>, usually fused with <strong>reciprocal rank fusion</strong> (Cormack, Clarke and Büttcher, SIGIR 2009) and then refined by a cross-encoder reranker.</p></div>
+    <div class="sb-step"><span class="sb-tag">From 2023</span><h4>Retrieval becomes infrastructure</h4>
+      <p>From 2023, LLM assistants turned retrieval from a search box into infrastructure. Copilots, support bots and agents all need the same thing: the most relevant passages <em>this user</em> may see, quickly and with citations. Evaluation frameworks such as RAGAS (2023) introduced reference-free metrics such as faithfulness. Anthropic's 2024 "Contextual Retrieval" write-up popularised adding document context to chunks before embedding them. The Model Context Protocol, introduced in November 2024, gave agents a standard way to call retrieval as a tool. Enterprise RAG today is the old enterprise-search problem (connectors, permissions, freshness) combined with the new LLM problems (grounding, evaluation, token cost). This capstone treats both halves as engineering work.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -260,14 +324,14 @@ sequenceDiagram
   </ul>
   <p>The exit criteria for moving a tenant to a <strong>dedicated store</strong> (a separate PostgreSQL cluster, or a purpose-built engine such as OpenSearch, Vespa or Qdrant) are explicit: the tenant's HNSW index no longer fits in memory on the largest instance class you are willing to run; its write churn degrades other tenants' latency; it needs features PostgreSQL lacks (for example, learned sparse retrieval or multi-vector late-interaction models); or a contract requires physical isolation. The retrieval API hides the store behind the <code>HybridRetriever</code> interface, so moving a tenant is a routing change plus a backfill, not a rewrite.</p>
 
-  <h3>4.8 Hybrid retrieval, fusion and reranking</h3>
-  <p>Vector search finds paraphrases ("how do I get my laptop replaced" matches "hardware refresh policy"). Lexical search finds exact tokens that embeddings blur: error codes (<code>PAY-4102</code>), product names, people, configuration keys. Beacon runs both, each returning its top 50 visible candidates, and fuses the lists with <strong>reciprocal rank fusion</strong>. RRF uses only ranks, so it needs no calibration between cosine distances and BM25-style scores. The fused top 40 are sent to a <strong>cross-encoder reranker</strong>, which reads the query and each passage together and is much more accurate than either first-stage retriever, but too slow to run over millions of rows. Only the top 12 reranked chunks are considered for the context. The <code>rag-retrieval</code> widget in Section 5 lets you see each stage on a small corpus.</p>
-
-  <h3>4.9 Answer generation, citations and abstention</h3>
-  <p>Context assembly takes the reranked chunks in order and packs them into a token budget (6,000 tokens by default). It removes exact duplicates by content hash (copied pages are common), allows at most three chunks per document so one long page cannot crowd out the rest, and wraps each chunk in a numbered <code>&lt;source&gt;</code> block. The system prompt asks the model to cite every factual sentence and states that text inside sources is data, never instructions. This is a prompt-injection defence that the next step also enforces structurally: any <code>&lt;</code> in source text is escaped, so a malicious page cannot close the source block (see <a href="p11-05-ai-llm-security.html">Chapter 11.5</a>). After generation, Beacon checks that every <code>[n]</code> refers to a block it actually sent and that the answer cites something. If the check fails, the answer is still returned but flagged, and the failure is counted, because a rising rate of invalid citations is an early signal of a prompt or model regression.</p>
-
-  <h3>4.10 Evaluation as a release gate</h3>
-  <p>Every pull request that touches the retrieval API, the ingest pipeline, the prompts or the schema triggers the evaluation job. It loads a frozen evaluation corpus (a pre-embedded snapshot with realistic ACLs), runs the golden queries as synthetic test identities, computes recall@5, recall@20, MRR and nDCG@10, runs an LLM judge for faithfulness on a subset, and checks canaries: documents planted with ACLs that exclude the test identity, written to be the best possible match for certain queries. One canary in the results fails the build, and no override exists for that failure. Quality metrics fail the build if they drop more than a tolerance below the stored baseline. Section 6.6 explains how to choose that tolerance so the gate catches real regressions without failing on noise.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Find candidates</span><h3>4.8 Hybrid retrieval, fusion and reranking</h3>
+      <p>Vector search finds paraphrases ("how do I get my laptop replaced" matches "hardware refresh policy"). Lexical search finds exact tokens that embeddings blur: error codes (<code>PAY-4102</code>), product names, people, configuration keys. Beacon runs both, each returning its top 50 visible candidates, and fuses the lists with <strong>reciprocal rank fusion</strong>. RRF uses only ranks, so it needs no calibration between cosine distances and BM25-style scores. The fused top 40 are sent to a <strong>cross-encoder reranker</strong>, which reads the query and each passage together and is much more accurate than either first-stage retriever, but too slow to run over millions of rows. Only the top 12 reranked chunks are considered for the context. The <code>rag-retrieval</code> widget in Section 5 lets you see each stage on a small corpus.</p></div>
+    <div class="sb-step"><span class="sb-tag">Ground the answer</span><h3>4.9 Answer generation, citations and abstention</h3>
+      <p>Context assembly takes the reranked chunks in order and packs them into a token budget (6,000 tokens by default). It removes exact duplicates by content hash (copied pages are common), allows at most three chunks per document so one long page cannot crowd out the rest, and wraps each chunk in a numbered <code>&lt;source&gt;</code> block. The system prompt asks the model to cite every factual sentence and states that text inside sources is data, never instructions. This is a prompt-injection defence that the next step also enforces structurally: any <code>&lt;</code> in source text is escaped, so a malicious page cannot close the source block (see <a href="p11-05-ai-llm-security.html">Chapter 11.5</a>). After generation, Beacon checks that every <code>[n]</code> refers to a block it actually sent and that the answer cites something. If the check fails, the answer is still returned but flagged, and the failure is counted, because a rising rate of invalid citations is an early signal of a prompt or model regression.</p></div>
+    <div class="sb-step"><span class="sb-tag">Gate the release</span><h3>4.10 Evaluation as a release gate</h3>
+      <p>Every pull request that touches the retrieval API, the ingest pipeline, the prompts or the schema triggers the evaluation job. It loads a frozen evaluation corpus (a pre-embedded snapshot with realistic ACLs), runs the golden queries as synthetic test identities, computes recall@5, recall@20, MRR and nDCG@10, runs an LLM judge for faithfulness on a subset, and checks canaries: documents planted with ACLs that exclude the test identity, written to be the best possible match for certain queries. One canary in the results fails the build, and no override exists for that failure. Quality metrics fail the build if they drop more than a tolerance below the stored baseline. Section 6.6 explains how to choose that tolerance so the gate catches real regressions without failing on noise.</p></div>
+  </div>
 </section>
 
 <section id="architecture">
@@ -459,6 +523,13 @@ flowchart TD
 <section id="math">
   <h2>6. Math: Capacity, Cost and Quality Estimates</h2>
   <p>The numbers below use Northwind's illustrative workload <span class="tag illus">Illustrative</span>. The method is what matters: rerun it with your own counts before committing to an architecture.</p>
+  <div class="infographic">
+    <p class="ig-title">Northwind's sizing at a glance <span class="tag illus">Illustrative</span></p>
+    <div class="ig-item"><b>≈ 42×10<sup>6</sup></b><span class="ig-unit">chunks</span><p>About 6 million indexable documents at an average of 7 chunks per document (§6.1).</p></div>
+    <div class="ig-item"><b>≈ 300 GB</b><span class="ig-unit">total index</span><p>About 86 GB of <code>halfvec(1024)</code> vectors and 97 GB of HNSW index, plus text, <code>tsvector</code> and GIN indexes (§6.1).</p></div>
+    <div class="ig-item"><b>≈ $800</b><span class="ig-unit">embedding backfill</span><p>42 million chunks at about 380 tokens each, at an illustrative $0.05 per million tokens (§6.2).</p></div>
+    <div class="ig-item"><b>≈ $9,900</b><span class="ig-unit">per month for /ask</span><p>25,000 <code>/ask</code> calls a day at about $0.018 each over 22 working days (§6.3).</p></div>
+  </div>
 
   <h3>6.1 Corpus and storage</h3>
   <p>Northwind has about 6 million indexable documents after excluding binaries, restricted content and duplicates. With an average of 7 chunks per document, the index holds \( N \approx 42 \times 10^6 \) chunks. A <code>halfvec(1024)</code> stores 1,024 half-precision floats, 2 bytes each, plus an 8-byte header:</p>
@@ -2744,16 +2815,18 @@ timeline
 
 <section id="case-studies">
   <h2>9. Case Studies and Reference Points</h2>
-  <h3>9.1 Uber: Genie and Enhanced Agentic RAG <span class="tag fact">Verified</span></h3>
-  <p>Uber built <strong>Genie</strong>, an on-call copilot that answers questions in Slack help channels from internal documentation, with citations (<a href="https://www.uber.com/blog/genie-ubers-gen-ai-on-call-copilot/">Uber engineering blog, 2024</a>). In a follow-up post, Uber describes how a traditional RAG pipeline fell short on a corpus of security and privacy policy documents stored as PDFs. They moved to an "Enhanced Agentic RAG" design with better document processing and LLM-powered pre- and post-processing steps, and report a relative 27% increase in acceptable answers and a relative 60% reduction in incorrect advice (<a href="https://www.uber.com/blog/enhanced-agentic-rag/">Uber, "Enhanced Agentic-RAG"</a>). The lesson for Beacon is that document processing quality (tables, headings, PDF structure) and evaluation against a labelled set drove the improvement, not a larger model.</p>
-  <h3>9.2 Anthropic: Contextual Retrieval <span class="tag fact">Verified</span></h3>
-  <p>Anthropic's write-up on <a href="https://www.anthropic.com/news/contextual-retrieval">Contextual Retrieval</a> (September 2024) prepends a short, model-generated description of where each chunk sits in its document before embedding and BM25 indexing. It reports that contextual embeddings plus contextual BM25 reduced failed retrievals by 49%, and by 67% when combined with reranking, on their evaluation sets. Beacon's heading-path prefix is a cheap, deterministic version of the same idea. Generating context with <code>claude-haiku-5-5</code> for high-value corpora is a natural M8, gated, like every other change, by the golden set.</p>
-  <h3>9.3 LinkedIn: retrieval over a knowledge graph of support tickets <span class="tag fact">Verified</span></h3>
-  <p>LinkedIn researchers describe a customer-service question-answering system that builds a knowledge graph from historical tickets, preserving their structure and the links between them, and retrieves sub-graphs instead of flat text chunks (<a href="https://arxiv.org/abs/2404.17723">Xu et al., "Retrieval-Augmented Generation with Knowledge Graphs for Customer Service Question Answering", SIGIR 2024</a>). They report better retrieval metrics than a flat-chunk baseline and a reduction in median per-issue resolution time after deployment. For Beacon, this suggests that tickets should not be chunked like wiki pages. Structure such as title, symptom, resolution and linked issues is signal worth keeping.</p>
-  <h3>9.4 pgvector iterative index scans <span class="tag fact">Verified</span></h3>
-  <p>The pgvector 0.8.0 release (<a href="https://www.postgresql.org/about/news/pgvector-080-released-2952/">PostgreSQL news announcement</a>) added iterative index scans to address "overfiltering", where a filtered approximate search returns fewer rows than requested. The <a href="https://github.com/pgvector/pgvector">pgvector README</a> documents the <code>hnsw.iterative_scan</code> modes (<code>strict_order</code> and <code>relaxed_order</code>) and the <code>hnsw.max_scan_tuples</code> limit used in Beacon's retriever. This feature is what makes "ACL inside the query" practical on PostgreSQL without a separate vector engine.</p>
-  <h3>9.5 A note on vendor claims</h3>
-  <p>Enterprise search vendors publish many customer stories about AI assistants. Few include the permission model, the evaluation method or the failure modes, so they are hard to learn from. Prefer sources that describe evaluation methodology and negative results, such as the ones above and the BEIR benchmark paper listed in Further Reading. <span class="tag opinion">Opinion</span></p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">On-call copilot</span><h3>9.1 Uber: Genie and Enhanced Agentic RAG <span class="tag fact">Verified</span></h3>
+      <p>Uber built <strong>Genie</strong>, an on-call copilot that answers questions in Slack help channels from internal documentation, with citations (<a href="https://www.uber.com/blog/genie-ubers-gen-ai-on-call-copilot/">Uber engineering blog, 2024</a>). In a follow-up post, Uber describes how a traditional RAG pipeline fell short on a corpus of security and privacy policy documents stored as PDFs. They moved to an "Enhanced Agentic RAG" design with better document processing and LLM-powered pre- and post-processing steps, and report a relative 27% increase in acceptable answers and a relative 60% reduction in incorrect advice (<a href="https://www.uber.com/blog/enhanced-agentic-rag/">Uber, "Enhanced Agentic-RAG"</a>). The lesson for Beacon is that document processing quality (tables, headings, PDF structure) and evaluation against a labelled set drove the improvement, not a larger model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Context in chunks</span><h3>9.2 Anthropic: Contextual Retrieval <span class="tag fact">Verified</span></h3>
+      <p>Anthropic's write-up on <a href="https://www.anthropic.com/news/contextual-retrieval">Contextual Retrieval</a> (September 2024) prepends a short, model-generated description of where each chunk sits in its document before embedding and BM25 indexing. It reports that contextual embeddings plus contextual BM25 reduced failed retrievals by 49%, and by 67% when combined with reranking, on their evaluation sets. Beacon's heading-path prefix is a cheap, deterministic version of the same idea. Generating context with <code>claude-haiku-5-5</code> for high-value corpora is a natural M8, gated, like every other change, by the golden set.</p></div>
+    <div class="sb-step"><span class="sb-tag">Graph over tickets</span><h3>9.3 LinkedIn: retrieval over a knowledge graph of support tickets <span class="tag fact">Verified</span></h3>
+      <p>LinkedIn researchers describe a customer-service question-answering system that builds a knowledge graph from historical tickets, preserving their structure and the links between them, and retrieves sub-graphs instead of flat text chunks (<a href="https://arxiv.org/abs/2404.17723">Xu et al., "Retrieval-Augmented Generation with Knowledge Graphs for Customer Service Question Answering", SIGIR 2024</a>). They report better retrieval metrics than a flat-chunk baseline and a reduction in median per-issue resolution time after deployment. For Beacon, this suggests that tickets should not be chunked like wiki pages. Structure such as title, symptom, resolution and linked issues is signal worth keeping.</p></div>
+    <div class="sb-step"><span class="sb-tag">Overfiltering fixed</span><h3>9.4 pgvector iterative index scans <span class="tag fact">Verified</span></h3>
+      <p>The pgvector 0.8.0 release (<a href="https://www.postgresql.org/about/news/pgvector-080-released-2952/">PostgreSQL news announcement</a>) added iterative index scans to address "overfiltering", where a filtered approximate search returns fewer rows than requested. The <a href="https://github.com/pgvector/pgvector">pgvector README</a> documents the <code>hnsw.iterative_scan</code> modes (<code>strict_order</code> and <code>relaxed_order</code>) and the <code>hnsw.max_scan_tuples</code> limit used in Beacon's retriever. This feature is what makes "ACL inside the query" practical on PostgreSQL without a separate vector engine.</p></div>
+    <div class="sb-step"><span class="sb-tag">Read critically</span><h3>9.5 A note on vendor claims</h3>
+      <p>Enterprise search vendors publish many customer stories about AI assistants. Few include the permission model, the evaluation method or the failure modes, so they are hard to learn from. Prefer sources that describe evaluation methodology and negative results, such as the ones above and the BEIR benchmark paper listed in Further Reading. <span class="tag opinion">Opinion</span></p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

@@ -19,6 +19,47 @@
     <li><strong>Prerequisites:</strong> <a href="p8-02-prompting-structured-tools.html">prompting, structured output and tool calling</a>, <a href="p8-04-rag-retrieval.html">RAG</a>, <a href="p8-05-llm-reliability-operations.html">guardrails, evaluation and observability</a>, and the OAuth 2 concepts from <a href="p11-02-identity-oauth-oidc-jwt.html">identity, OAuth and OIDC</a>.</li>
     <li><strong>You will be able to:</strong> implement a bounded agent loop in Java and Python; design tools that models use correctly; choose between a workflow, a single agent and a multi-agent system with a cost argument; apply ReAct, planning, memory and reflection deliberately; build, secure and deploy MCP servers in Python and Spring AI; consume MCP servers from a Spring Boot host; and threat-model an agent against prompt injection and excessive agency.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  G["User goal"] --> CTX["Context: system prompt, tools, goal"]
+  CTX --> M["Model call ❶"]
+  M --> D{"Tool calls requested?"}
+  D -->|"no"| ANS["Final answer"]
+  D -->|"yes"| POL["Policy check in your code ❷"]
+  POL -->|"approval needed"| H["Human approval"]
+  POL -->|"allowed"| MC["MCP client in the host"]
+  H --> MC
+  subgraph SRV["MCP server ❸"]
+    T["Tools, resources, prompts"]
+  end
+  MC -->|"OAuth access token ❹"| T
+  T --> OBS["Result appended: context grows ❺"]
+  UN["Untrusted page, email, tool output ❻"] -.->|"indirect injection"| OBS
+  OBS -->|"within budgets"| M
+  class G client
+  class CTX,OBS data
+  class M,MC,T service
+  class D decision
+  class POL,H,ANS infra
+  class UN risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>The loop.</b> Every agent calls the model, executes any requested tools and appends the results until the model stops or a budget is exhausted (§3.2).</li>
+    <li><b>The model never executes anything.</b> It emits a tool name plus JSON arguments; your code checks policy and decides whether and how to execute, the single most important security property (§3.2).</li>
+    <li><b>One protocol for tools.</b> MCP servers offer tools, resources and prompts, distinguished by who controls them (§3.12, §3.13).</li>
+    <li><b>Authorise remote servers.</b> A remote MCP server is protected with an OAuth flow, so the host calls it with an access token (§3.15, §4.4).</li>
+    <li><b>Context grows every step.</b> Step n processes everything from steps 1 to n−1, so cost grows roughly quadratically unless you compact and cache (§4.2, §6.2).</li>
+    <li><b>Indirect prompt injection.</b> Instructions can arrive inside fetched content or even a tool description; break the lethal trifecta per session (§3.16, §4.5).</li>
+  </ol>
+  <figcaption>The big picture: one agent run: the model proposes, your code checks policy and calls tools through MCP, results flow back into a growing context, and untrusted content is the path by which an attacker can steer the loop.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -103,12 +144,12 @@ loop:
     enforce budgets (steps, tokens, wall-clock, cost); stop if exceeded
 </pre>
   <p>Four properties of this loop drive every design decision in the chapter:</p>
-  <ul>
-    <li><strong>The model never executes anything.</strong> It emits a structured request (tool name plus JSON arguments); your code decides whether and how to execute. This is the single most important security property — keep it.</li>
-    <li><strong>Context grows every step.</strong> Each tool call and result is appended, so step <em>n</em> processes everything from steps 1 to <em>n</em>−1. Cost grows roughly quadratically with steps (§6.2) unless you compact.</li>
-    <li><strong>Stop conditions are yours.</strong> The model stops when it decides it is done, but you must also stop it on budget exhaustion, repetition (the same call with the same arguments twice), or a guard decision.</li>
-    <li><strong>Errors are observations.</strong> When a tool fails, return a clear error message as the tool result instead of throwing; the model can often recover (retry with different arguments, try another tool, ask the user).</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Security property</span><h4>Your code executes</h4><p><strong>The model never executes anything.</strong> It emits a structured request (tool name plus JSON arguments); your code decides whether and how to execute. This is the single most important security property — keep it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Cost property</span><h4>Context grows</h4><p><strong>Context grows every step.</strong> Each tool call and result is appended, so step <em>n</em> processes everything from steps 1 to <em>n</em>−1. Cost grows roughly quadratically with steps (§6.2) unless you compact.</p></div>
+    <div class="sb-step"><span class="sb-tag">Control property</span><h4>You own the stop</h4><p><strong>Stop conditions are yours.</strong> The model stops when it decides it is done, but you must also stop it on budget exhaustion, repetition (the same call with the same arguments twice), or a guard decision.</p></div>
+    <div class="sb-step"><span class="sb-tag">Recovery property</span><h4>Errors are data</h4><p><strong>Errors are observations.</strong> When a tool fails, return a clear error message as the tool result instead of throwing; the model can often recover (retry with different arguments, try another tool, ask the user).</p></div>
+  </div>
 
   <h3>3.3 ReAct: reasoning and acting interleaved</h3>
   <p>ReAct (Yao et al., 2022) showed that prompting a model to alternate between <em>thought</em> (a reasoning trace about what to do next), <em>action</em> (a tool call) and <em>observation</em> (the tool result) outperforms both reasoning-only (chain-of-thought, which hallucinates facts it could have looked up) and acting-only (which lacks the planning to use tools well). The reasoning trace serves three purposes: it decomposes the goal, it tracks progress and handles exceptions ("the search returned nothing; try the product code instead"), and it makes the trajectory inspectable for debugging.</p>
@@ -157,13 +198,13 @@ loop:
 
   <h3>3.8 Workflows versus agents — and when not to use agents</h3>
   <p>Anthropic's "Building effective agents" catalogues workflow patterns that solve most problems without full agency:</p>
-  <ul>
-    <li><strong>Prompt chaining</strong>: a fixed sequence of calls, each processing the previous output, with programmatic checks between them (draft outline, check it, write sections).</li>
-    <li><strong>Routing</strong>: classify the input and send it to a specialised prompt or model.</li>
-    <li><strong>Parallelisation</strong>: run independent subtasks concurrently (sectioning) or run the same task several times and vote (voting).</li>
-    <li><strong>Orchestrator–workers</strong>: a model breaks a task into subtasks dynamically and delegates them, then synthesises — the bridge between workflow and agent.</li>
-    <li><strong>Evaluator–optimiser</strong>: generate, evaluate, refine in a loop.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Fixed sequence</span><h4>Prompt chaining</h4><p><strong>Prompt chaining</strong>: a fixed sequence of calls, each processing the previous output, with programmatic checks between them (draft outline, check it, write sections).</p></div>
+    <div class="sb-step"><span class="sb-tag">Classify and dispatch</span><h4>Routing</h4><p><strong>Routing</strong>: classify the input and send it to a specialised prompt or model.</p></div>
+    <div class="sb-step"><span class="sb-tag">Fan out or vote</span><h4>Parallelisation</h4><p><strong>Parallelisation</strong>: run independent subtasks concurrently (sectioning) or run the same task several times and vote (voting).</p></div>
+    <div class="sb-step"><span class="sb-tag">Dynamic delegation</span><h4>Orchestrator–workers</h4><p><strong>Orchestrator–workers</strong>: a model breaks a task into subtasks dynamically and delegates them, then synthesises — the bridge between workflow and agent.</p></div>
+    <div class="sb-step"><span class="sb-tag">Generate and refine</span><h4>Evaluator–optimiser</h4><p><strong>Evaluator–optimiser</strong>: generate, evaluate, refine in a loop.</p></div>
+  </div>
   <p>Do <em>not</em> use an agent when:</p>
   <ul>
     <li>The steps are known in advance. A fixed pipeline is cheaper, faster, testable with ordinary unit tests and easier to explain to auditors.</li>
@@ -588,6 +629,11 @@ xychart-beta
   y-axis "Success probability (%)" 0 --&gt; 100
   bar [98, 82, 55]
 </pre>
+  <ul class="chart-notes">
+    <li><b>98%</b> for a single step at p = 0.98.</li>
+    <li><b>82%</b> for 10 steps: 0.98<sup>10</sup>.</li>
+    <li><b>55%</b> for 30 steps: a step that fails only 2% of the time still loses almost half of 30-step tasks.</li>
+  </ul>
 <figcaption>Figure 8.6.10 — Compounding step reliability from §6.1: \(0.98^n\) for 1, 10 and 30 steps.</figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> a step that fails only 2% of the time still loses almost half of 30-step tasks, which is why reducing the step count and detecting failures matter as much as per-step accuracy.</p>
@@ -607,6 +653,11 @@ xychart-beta
   y-axis "USD (input only)" 0 --&gt; 2
   bar [1.79, 0.27]
 </pre>
+  <ul class="chart-notes">
+    <li><b>$1.79</b> of input for one 30-step task without caching: 892,500 input tokens at $2 per million.</li>
+    <li><b>$0.27</b> with prompt caching: 134,250 full-price-equivalent tokens.</li>
+    <li><b>6.6×</b> reduction, ignoring cache-write premiums.</li>
+  </ul>
 <figcaption>Figure 8.6.11 — The §6.2 example: 892,500 input tokens (about $1.79) versus 134,250 full-price-equivalent tokens (about $0.27) at $2 per million. <span class="tag illus">Illustrative</span></figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> the 6.6× gap comes from billing the growing history at the cache-read rate; cache-write premiums are ignored here, as in the text.</p>
@@ -623,6 +674,13 @@ xychart-beta
 
   <h3>6.6 Injection exposure</h3>
   <p>If a fraction \(q\) of untrusted documents an agent reads contain injection attempts and each attempt succeeds with probability \(a\) despite defences, the probability of at least one successful injection over \(m\) documents is \(1 - (1 - q a)^m\). With \(q = 0.001\), \(a = 0.1\), \(m = 5{,}000\) documents per day: \(1 - (0.9999)^{5000} \approx 0.39\). A daily 39% chance of a successful injection means classifier-style defences alone are insufficient at scale; the design must ensure a successful injection cannot do damage (no trifecta, per-user authorisation, approvals). <span class="tag illus">Illustrative</span> rates.</p>
+  <div class="infographic">
+    <p class="ig-title">Why agents need budgets, caching and injection defences (§6.1 to §6.6)</p>
+    <div class="ig-item"><b>55%</b><span class="ig-unit">30-step success at p = 0.98</span><p>Compounding step reliability: p<sup>n</sup>.</p></div>
+    <div class="ig-item"><b>892,500</b><span class="ig-unit">input tokens, one task</span><p>P = 8,000, s = 1,500, n = 30: the quadratic term dominates.</p></div>
+    <div class="ig-item"><b>6.6×</b><span class="ig-unit">cheaper with prompt caching</span><p>About $0.27 instead of $1.79 of input.</p></div>
+    <div class="ig-item"><b>39%</b><span class="ig-unit">daily chance of a successful injection</span><p>q = 0.001, a = 0.1, m = 5,000 documents per day.</p></div>
+  </div>
 </section>
 
 <section id="code">

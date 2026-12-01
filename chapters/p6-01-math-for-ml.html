@@ -19,6 +19,60 @@
     <li><strong>Prerequisites:</strong> High-school algebra, comfort reading Python/NumPy. No prior linear algebra or calculus beyond "slope of a line" is assumed.</li>
     <li><strong>You will be able to:</strong> compute dot products, cosine similarity, matrix products, eigen-decompositions and SVDs by hand and in NumPy; reason about Bernoulli, binomial, Gaussian and Poisson variables; apply Bayes' theorem; derive maximum-likelihood and MAP estimators; build a confidence interval and run an A/B test correctly; differentiate composite functions with the chain rule and Jacobians; explain why cross-entropy is the default classification loss; and implement gradient descent from scratch.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph REP["Representation"]
+    direction TB
+    D["Raw data: rows, events, images"]
+    X["Linear algebra: matrix X ❶"]
+  end
+  subgraph SPEC["Specification"]
+    direction TB
+    P["Probability: y ~ distribution"]
+    L["Loss = negative log-likelihood ❷"]
+  end
+  subgraph LOOP["Training loop"]
+    direction TB
+    M["Model f(X; theta)"]
+    G["Gradient via chain rule ❸"]
+    O["Step against gradient ❹"]
+  end
+  S{"Statistics on held-out data ❺"}
+  SH["Ship"]
+  NO["Do not ship"]
+  D --> X
+  X --> M
+  P --> L
+  M -->|"predictions"| L
+  L --> G
+  G --> O
+  O -->|"updated theta"| M
+  M -->|"trained model"| S
+  S -->|"pass"| SH
+  S -->|"fail"| NO
+  class D,X data
+  class P,L infra
+  class M,G,O service
+  class S decision
+  class SH client
+  class NO risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Data become a matrix.</b> Linear algebra is the representation layer: data become a matrix X and the model is built from matrix operations (§3.4, §5).</li>
+    <li><b>The loss is a likelihood.</b> Probability and information theory turn "be accurate" into a precise loss; minimising cross-entropy, maximising likelihood and minimising KL divergence have the same minimiser (§6.5).</li>
+    <li><b>Gradients by the chain rule.</b> Calculus supplies the gradient of the loss, computed by applying the chain rule backwards through the model (§3.18, §4.4).</li>
+    <li><b>Step, but not too far.</b> Optimisation steps against the gradient, and the learning rate must stay below 2/λ<sub>max</sub> (§3.19, §6.6).</li>
+    <li><b>Statistics is the gate.</b> Statistics sits outside the loop as the acceptance test: it judges the trained model on data the loop never saw (§3.14, §3.15).</li>
+  </ol>
+  <figcaption>The big picture: the five branches of math as one training-and-evaluation pipeline, from data as a matrix through a likelihood-based loss and the gradient loop to a statistical gate before shipping.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -88,6 +142,38 @@ timeline
 
 <section id="fundamentals">
   <h2>3. Fundamentals</h2>
+  <figure class="diagram">
+<pre class="mermaid">
+mindmap
+  root((Math for ML))
+    Linear algebra
+      Vectors and norms
+      Dot product and cosine
+      Matrices and multiplication
+      Rank and inverses
+      Eigenvalues and SVD
+    Probability and statistics
+      Distributions and expectation
+      Bayes' theorem
+      MLE and MAP
+      CLT and confidence intervals
+      Hypothesis tests and A/B tests
+      Correlation versus causation
+    Calculus
+      Derivatives
+      Gradient
+      Chain rule and Jacobians
+    Optimisation
+      Convexity
+      Second-order and constrained
+    Information theory
+      Entropy and cross-entropy
+      KL divergence
+    High-dimensional geometry
+</pre>
+  <figcaption>Figure 6.1.2 — Concept map of this section: the subsections 3.1 to 3.24 grouped into the branches of math they belong to.</figcaption>
+  </figure>
+  <p><strong>Reading the diagram:</strong> each branch is a group of subsections below, in reading order: linear algebra (3.1–3.9), probability and statistics (3.10–3.15, with 3.23 and 3.24 returning to it), calculus (3.16–3.18), optimisation (3.19 and 3.21), information theory (3.20) and high-dimensional geometry (3.22). Section 5 shows how the branches feed one another.</p>
 
   <h3>3.1 Vectors: data as points and arrows</h3>
   <p>A <strong>vector</strong> is an ordered list of numbers. In ML, a vector almost always means "one example described by several measurements". A house described by (square metres, bedrooms, age in years) is the vector (120, 3, 15). A 28×28 grayscale image is a vector of 784 pixel intensities. A word embedding is a vector of, say, 384 learned numbers. The number of entries is the <em>dimension</em>.</p>
@@ -240,7 +326,7 @@ xychart-beta
   y-axis "Loss, -log p (nats)" 0 --> 5
   bar [4.6, 2.303, 0.357, 0.105, 0.010]
 </pre>
-  <figcaption>Figure 6.1.2 — Cross-entropy loss for one example as the predicted probability of the true class varies, using the values worked out in this section and in §6.3.</figcaption>
+  <figcaption>Figure 6.1.3 — Cross-entropy loss for one example as the predicted probability of the true class varies, using the values worked out in this section and in §6.3.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the loss is −log of the probability the model gave the right answer. Moving from 0.9 to 0.99 saves only 0.095 nats, while dropping from 0.1 to 0.01 adds about 2.3 nats: the curve is nearly flat for confident correct answers and explodes for confident wrong ones.</p>
   <p><strong>KL divergence</strong> is the extra surprise caused by using q instead of the truth p: cross-entropy minus entropy. It is always ≥ 0 and equals 0 only when q = p. It is not symmetric, so it is not a true distance.</p>
@@ -285,7 +371,7 @@ xychart-beta
   y-axis "Conversion rate (%)" 0 --> 25
   bar [22.0, 20.0, 10.0, 9.0, 11.2, 18.9]
 </pre>
-  <figcaption>Figure 6.1.3 — Simpson's paradox in the checkout experiment above: A beats B within each segment but loses in the total <span class="tag illus">Illustrative</span>.</figcaption>
+  <figcaption>Figure 6.1.4 — Simpson's paradox in the checkout experiment above: A beats B within each segment but loses in the total <span class="tag illus">Illustrative</span>.</figcaption>
   </figure>
   <p>A wins in every segment yet loses overall, because the aggregate mixes segments with very different base rates in different proportions. Which number is "right" depends on the causal story: here the segment mix was caused by a bug, not by the variant, so the per-segment comparison is the honest one and the experiment should be fixed and rerun. This is also why a sample-ratio mismatch check (§13.3) is mandatory before reading any A/B result.</p>
   <p><strong>Law of large numbers versus the central limit theorem.</strong> The law of large numbers says the sample mean converges to the true mean as n grows. The CLT (§3.14) adds <em>how fast</em> and <em>with what shape</em>: the error is roughly normal with standard deviation \( \sigma/\sqrt{n} \). The first justifies estimating anything from data; the second gives you error bars.</p>
@@ -377,7 +463,7 @@ flowchart LR
   class DEC client
   class NO risk
 </pre>
-  <figcaption>Figure 6.1.4 — The five branches of math as stages of the training-and-evaluation pipeline.</figcaption>
+  <figcaption>Figure 6.1.5 — The five branches of math as stages of the training-and-evaluation pipeline.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> linear algebra is the <em>representation</em> layer: data become a matrix X and the model is built from matrix operations. Probability and information theory are the <em>specification</em> layer: they turn "be accurate" into a precise loss. Calculus and optimisation are the <em>control loop</em>: the arrow from O back to M is the training iteration. Statistics sits outside the loop as the <em>acceptance test</em> (the diamond): it judges the trained model on data the loop never saw. If you map this to a CI/CD pipeline, training is the build, and statistics is the gate that decides promotion to production.</p>
 
@@ -403,7 +489,7 @@ flowchart TB
   class mul,add service
   class sq risk
 </pre>
-  <figcaption>Figure 6.1.5 — A computational graph for one-variable linear regression, with gradients (dashed) flowing backwards.</figcaption>
+  <figcaption>Figure 6.1.6 — A computational graph for one-variable linear regression, with gradients (dashed) flowing backwards.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> solid arrows are the forward computation; dashed arrows are the backward pass. Each node knows only its own local derivative: the squaring node knows dL/dv = 2(v − y); the addition node passes the incoming gradient unchanged to both inputs (because ∂v/∂u = ∂v/∂b = 1); the multiplication node multiplies the incoming gradient by the <em>other</em> input. Numerically, with x = 2, w = 0.5, b = 0, y = 3: forward gives u = 1, v = 1, L = 4. Backward: dL/dv = 2(1 − 3) = −4, so dL/db = −4 and dL/dw = −4 × 2 = −8. Both are negative, meaning increasing w and b would lower the loss, which is right since the prediction 1 is below the target 3. This local-rule-plus-chain-rule structure is exactly what PyTorch's autograd records.</p>
 
@@ -423,13 +509,13 @@ flowchart LR
   class post,mapE,mle infra
   class nll,reg service
 </pre>
-  <figcaption>Figure 6.1.6 — How Bayes' theorem connects to the loss functions you actually optimise.</figcaption>
+  <figcaption>Figure 6.1.7 — How Bayes' theorem connects to the loss functions you actually optimise.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> starting from Bayes' theorem, dropping the prior gives MLE, whose negative log is the familiar loss. Keeping the prior gives MAP, which is the same loss plus a penalty term. So when a scikit-learn docstring says "L2-regularised logistic regression", you can read it as "MAP estimation with a Gaussian prior on the weights", and the regularisation strength corresponds to how narrow that prior is.</p>
 
   <figure class="diagram">
     <div class="widget" data-widget="gradient-descent"></div>
-    <figcaption>Figure 6.1.7 — Interactive: gradient descent on a 1-D/2-D loss surface with adjustable learning rate and momentum.</figcaption>
+    <figcaption>Figure 6.1.8 — Interactive: gradient descent on a 1-D/2-D loss surface with adjustable learning rate and momentum.</figcaption>
   </figure>
   <p><strong>What to try:</strong> start with a small learning rate and watch the iterate creep down the slope, taking many steps. Increase it until the path starts zig-zagging across the valley: that is the step overshooting along the steep direction while still crawling along the shallow one (the curvature imbalance measured by the Hessian's condition number). Increase it further and the loss grows without bound: divergence, the η &gt; 2/λ<sub>max</sub> regime derived in §6.6. Then add momentum and observe how it damps the zig-zag and accelerates along the valley floor. Relate each behaviour to the feedback-controller analogy: gain too low, critically tuned, oscillating, unstable.</p>
 </section>
@@ -445,27 +531,26 @@ flowchart LR
   \[ \nabla_{\mathbf{w}} L = 2X^\top X\mathbf{w} - 2X^\top\mathbf{y} = 2X^\top(X\mathbf{w}-\mathbf{y}) = 0 \;\Longrightarrow\; X^\top X\,\mathbf{w}^* = X^\top\mathbf{y}. \]
   <p>If \( X^\top X \) is invertible (X has full column rank), \( \mathbf{w}^* = (X^\top X)^{-1}X^\top\mathbf{y} \). The middle expression \( X^\top(X\mathbf{w}-\mathbf{y}) = 0 \) is the "residuals orthogonal to every column" statement. Cost: forming \( X^\top X \) is O(mn²), solving is O(n³). That is cheap for n = 100 features and impossible for n = 10⁶, which is when gradient descent wins.</p>
 
-  <h3>6.2 Least squares is MLE under Gaussian noise</h3>
-  <p><strong>In words:</strong> if you believe each target equals a linear prediction plus bell-curve noise, the most likely weights are the least-squares weights.</p>
-  <p>Assume \( y_i = \mathbf{w}^\top\mathbf{x}_i + \varepsilon_i \) with \( \varepsilon_i\sim\mathcal{N}(0,\sigma^2) \) independent. The log-likelihood is</p>
-  \[ \log\prod_i \frac{1}{\sqrt{2\pi\sigma^2}}e^{-\frac{(y_i-\mathbf{w}^\top\mathbf{x}_i)^2}{2\sigma^2}} = -\frac{m}{2}\log(2\pi\sigma^2) - \frac{1}{2\sigma^2}\sum_i (y_i-\mathbf{w}^\top\mathbf{x}_i)^2. \]
-  <p>The first term does not involve w, and the second is a negative constant times the sum of squared errors. Maximising it is minimising squared error. If you instead assume Laplace-distributed noise (heavier tails), the same derivation yields absolute error (L1 loss), which is more robust to outliers. Your loss choice is a noise assumption.</p>
-
-  <h3>6.3 Bernoulli MLE and the log-loss</h3>
-  <p><strong>In words:</strong> for yes/no data, the most likely probability is the observed fraction, and the loss you minimise for a probabilistic classifier is the average surprise of the true labels.</p>
-  <p>For labels y<sub>i</sub> ∈ {0, 1} with a single parameter p, the log-likelihood is \( \ell(p) = \sum_i [y_i\log p + (1-y_i)\log(1-p)] = k\log p + (m-k)\log(1-p) \) where k is the number of ones. Setting the derivative to zero: \( k/p - (m-k)/(1-p) = 0 \Rightarrow p = k/m \). With 7 heads in 10, p̂ = 0.7, confirming the intuition from §3.13. If instead each example gets its own predicted probability \( \hat{p}_i = \sigma(\mathbf{w}^\top\mathbf{x}_i) \), the negative average log-likelihood is the <strong>binary cross-entropy</strong> or log-loss:</p>
-  \[ \mathcal{L}(\mathbf{w}) = -\frac{1}{m}\sum_{i=1}^{m}\Big[y_i\log\hat p_i + (1-y_i)\log(1-\hat p_i)\Big]. \]
-  <p>Numeric check: a positive example predicted at 0.9 costs −log 0.9 = 0.105; predicted at 0.1, it costs 2.303. Twenty-two times worse for being confidently wrong.</p>
-
-  <h3>6.4 MAP with a Gaussian prior is L2 regularisation</h3>
-  <p>Put a prior \( w_j\sim\mathcal{N}(0,\tau^2) \) on each weight. Then \( \log p(\mathbf{w}) = -\frac{1}{2\tau^2}\|\mathbf{w}\|_2^2 + \text{const} \). The MAP objective, negated, becomes</p>
-  \[ \text{NLL}(\mathbf{w}) + \frac{1}{2\tau^2}\|\mathbf{w}\|_2^2 \;=\; \text{NLL}(\mathbf{w}) + \lambda\|\mathbf{w}\|_2^2, \quad \lambda = \frac{1}{2\tau^2}. \]
-  <p>A narrow prior (small τ, strong belief weights are near zero) means a large λ. A Laplace prior \( p(w_j)\propto e^{-|w_j|/b} \) gives \( \lambda\|\mathbf{w}\|_1 \) instead. For least squares with L2, the normal equation becomes \( (X^\top X + \lambda I)\mathbf{w} = X^\top\mathbf{y} \), and adding λI also fixes rank deficiency: every eigenvalue of \( X^\top X \) is shifted up by λ, so the matrix is always invertible. That is ridge regression.</p>
-
-  <h3>6.5 Cross-entropy minimisation equals MLE equals KL minimisation</h3>
-  <p>Let \( \hat p_{\text{data}} \) be the empirical distribution of the training labels and \( q_\theta \) the model. Then</p>
-  \[ \frac{1}{m}\sum_i -\log q_\theta(y_i\mid x_i) = H(\hat p_{\text{data}}, q_\theta) = H(\hat p_{\text{data}}) + D_{\mathrm{KL}}(\hat p_{\text{data}}\,\|\,q_\theta). \]
-  <p>The left side is the average NLL; the entropy term is constant in θ. So all three objectives have the same minimiser. <strong>Why KL ≥ 0:</strong> log is concave, so by Jensen's inequality \( -D_{\mathrm{KL}} = \sum p\log(q/p) \le \log\sum p\cdot (q/p) = \log\sum q = \log 1 = 0 \), with equality only if q/p is constant, i.e. q = p. Numeric check: p = [0.5, 0.5], q = [0.9, 0.1]: KL = 0.5 ln(0.5/0.9) + 0.5 ln(0.5/0.1) = −0.294 + 0.805 = 0.511 nats; reversed, KL(q‖p) = 0.9 ln 1.8 + 0.1 ln 0.2 = 0.529 − 0.161 = 0.368. Positive both ways, and asymmetric.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Regression</span><h3>6.2 Least squares is MLE under Gaussian noise</h3>
+      <p><strong>In words:</strong> if you believe each target equals a linear prediction plus bell-curve noise, the most likely weights are the least-squares weights.</p>
+      <p>Assume \( y_i = \mathbf{w}^\top\mathbf{x}_i + \varepsilon_i \) with \( \varepsilon_i\sim\mathcal{N}(0,\sigma^2) \) independent. The log-likelihood is</p>
+      \[ \log\prod_i \frac{1}{\sqrt{2\pi\sigma^2}}e^{-\frac{(y_i-\mathbf{w}^\top\mathbf{x}_i)^2}{2\sigma^2}} = -\frac{m}{2}\log(2\pi\sigma^2) - \frac{1}{2\sigma^2}\sum_i (y_i-\mathbf{w}^\top\mathbf{x}_i)^2. \]
+      <p>The first term does not involve w, and the second is a negative constant times the sum of squared errors. Maximising it is minimising squared error. If you instead assume Laplace-distributed noise (heavier tails), the same derivation yields absolute error (L1 loss), which is more robust to outliers. Your loss choice is a noise assumption.</p></div>
+    <div class="sb-step"><span class="sb-tag">Classification</span><h3>6.3 Bernoulli MLE and the log-loss</h3>
+      <p><strong>In words:</strong> for yes/no data, the most likely probability is the observed fraction, and the loss you minimise for a probabilistic classifier is the average surprise of the true labels.</p>
+      <p>For labels y<sub>i</sub> ∈ {0, 1} with a single parameter p, the log-likelihood is \( \ell(p) = \sum_i [y_i\log p + (1-y_i)\log(1-p)] = k\log p + (m-k)\log(1-p) \) where k is the number of ones. Setting the derivative to zero: \( k/p - (m-k)/(1-p) = 0 \Rightarrow p = k/m \). With 7 heads in 10, p̂ = 0.7, confirming the intuition from §3.13. If instead each example gets its own predicted probability \( \hat{p}_i = \sigma(\mathbf{w}^\top\mathbf{x}_i) \), the negative average log-likelihood is the <strong>binary cross-entropy</strong> or log-loss:</p>
+      \[ \mathcal{L}(\mathbf{w}) = -\frac{1}{m}\sum_{i=1}^{m}\Big[y_i\log\hat p_i + (1-y_i)\log(1-\hat p_i)\Big]. \]
+      <p>Numeric check: a positive example predicted at 0.9 costs −log 0.9 = 0.105; predicted at 0.1, it costs 2.303. Twenty-two times worse for being confidently wrong.</p></div>
+    <div class="sb-step"><span class="sb-tag">Regularisation</span><h3>6.4 MAP with a Gaussian prior is L2 regularisation</h3>
+      <p>Put a prior \( w_j\sim\mathcal{N}(0,\tau^2) \) on each weight. Then \( \log p(\mathbf{w}) = -\frac{1}{2\tau^2}\|\mathbf{w}\|_2^2 + \text{const} \). The MAP objective, negated, becomes</p>
+      \[ \text{NLL}(\mathbf{w}) + \frac{1}{2\tau^2}\|\mathbf{w}\|_2^2 \;=\; \text{NLL}(\mathbf{w}) + \lambda\|\mathbf{w}\|_2^2, \quad \lambda = \frac{1}{2\tau^2}. \]
+      <p>A narrow prior (small τ, strong belief weights are near zero) means a large λ. A Laplace prior \( p(w_j)\propto e^{-|w_j|/b} \) gives \( \lambda\|\mathbf{w}\|_1 \) instead. For least squares with L2, the normal equation becomes \( (X^\top X + \lambda I)\mathbf{w} = X^\top\mathbf{y} \), and adding λI also fixes rank deficiency: every eigenvalue of \( X^\top X \) is shifted up by λ, so the matrix is always invertible. That is ridge regression.</p></div>
+    <div class="sb-step"><span class="sb-tag">One minimiser</span><h3>6.5 Cross-entropy minimisation equals MLE equals KL minimisation</h3>
+      <p>Let \( \hat p_{\text{data}} \) be the empirical distribution of the training labels and \( q_\theta \) the model. Then</p>
+      \[ \frac{1}{m}\sum_i -\log q_\theta(y_i\mid x_i) = H(\hat p_{\text{data}}, q_\theta) = H(\hat p_{\text{data}}) + D_{\mathrm{KL}}(\hat p_{\text{data}}\,\|\,q_\theta). \]
+      <p>The left side is the average NLL; the entropy term is constant in θ. So all three objectives have the same minimiser. <strong>Why KL ≥ 0:</strong> log is concave, so by Jensen's inequality \( -D_{\mathrm{KL}} = \sum p\log(q/p) \le \log\sum p\cdot (q/p) = \log\sum q = \log 1 = 0 \), with equality only if q/p is constant, i.e. q = p. Numeric check: p = [0.5, 0.5], q = [0.9, 0.1]: KL = 0.5 ln(0.5/0.9) + 0.5 ln(0.5/0.1) = −0.294 + 0.805 = 0.511 nats; reversed, KL(q‖p) = 0.9 ln 1.8 + 0.1 ln 0.2 = 0.529 − 0.161 = 0.368. Positive both ways, and asymmetric.</p></div>
+  </div>
 
   <h3>6.6 Why the learning rate must be below 2/λ<sub>max</sub></h3>
   <p><strong>In words:</strong> along each eigen-direction of the curvature, gradient descent multiplies the remaining error by (1 − η × curvature) per step. If that factor's magnitude exceeds 1, the error grows. The steepest direction sets the limit.</p>
@@ -807,7 +892,7 @@ W = torch.randn(3, 4)
 J = torch.autograd.functional.jacobian(lambda inp: W @ inp, torch.randn(4))
 print(torch.allclose(J, W))                            # True
 
-# The computational graph from Figure 6.1.5
+# The computational graph from Figure 6.1.6
 w = torch.tensor(0.5, requires_grad=True)
 b = torch.tensor(0.0, requires_grad=True)
 L = (w * 2.0 + b - 3.0) ** 2
@@ -866,16 +951,18 @@ print(f"Momentum eta=0.02 beta=0.9: {run(0.02, 0.9)[1]:.3e}")  # far lower than 
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 PageRank: eigenvectors at web scale</h3>
-  <p><span class="tag fact">Verified</span> Brin and Page's 1998 paper describing the Google prototype defines PageRank as a stationary distribution of a random surfer over the link graph, which is the principal eigenvector of a (damped) link matrix, computed iteratively. That is power iteration (§4.3) on a matrix with billions of rows; it worked because only sparse matrix-vector products were needed, never a dense O(n³) decomposition. Source: <a href="http://infolab.stanford.edu/~backrub/google.html">"The Anatomy of a Large-Scale Hypertextual Web Search Engine"</a>.</p>
-  <h3>9.2 Netflix Prize: low-rank matrix factorisation</h3>
-  <p><span class="tag fact">Verified</span> During the Netflix Prize (2006–2009), Simon Funk publicly described fitting a low-rank factorisation of the sparse user-movie rating matrix with stochastic gradient descent, a direct descendant of truncated SVD that handles missing entries. The approach became a core component of leading entries. Source: <a href="https://sifter.org/~simon/journal/20061211.html">Simon Funk, "Netflix Update: Try This at Home"</a>. <span class="tag opinion">Opinion</span> The lesson for engineers is that "a giant sparse matrix is approximately low rank" is one of the most productive assumptions in applied ML.</p>
-  <h3>9.3 Booking.com: model metrics are not business metrics</h3>
-  <p><span class="tag fact">Verified</span> Bernardi, Mavridis and Estevez (KDD 2019) analysed around 150 customer-facing models at Booking.com, each validated by randomised controlled trials. A key finding was that improvements in offline model metrics did not reliably translate into business gains, which is why they measured every model with an online experiment; they also reported that added prediction latency had a measurable cost in conversion. The statistics of §3.15 are therefore the final gate. Summary: <a href="https://blog.acolyer.org/2019/10/07/150-successful-machine-learning-models/">The Morning Paper review of "150 Successful Machine Learning Models"</a>.</p>
-  <h3>9.4 Netflix artwork personalisation: probability in the loop</h3>
-  <p><span class="tag fact">Verified</span> Netflix has described choosing which artwork to show each member as a contextual multi-armed bandit problem, balancing exploration and exploitation online rather than relying only on batch-trained models and periodic A/B tests, and reported validating the approach with replay-based offline evaluation and an online A/B test. Source: <a href="https://netflixtechblog.com/artwork-personalization-c589f074ad76">Netflix Technology Blog, "Artwork Personalization at Netflix"</a>. The underlying math is Bayesian updating of reward probabilities (Bernoulli/Beta) per context.</p>
-  <h3>9.5 Airbnb search: from boosted trees to neural nets</h3>
-  <p><span class="tag fact">Verified</span> Airbnb's search team reported that gradient-boosted decision trees drove early ranking gains, which then plateaued, and documented the practical lessons from moving to neural networks, including the importance of feature normalisation so that inputs have comparable scales for gradient-based training. That is the conditioning argument of §6.6 appearing in a production ranking system. Source: <a href="https://arxiv.org/abs/1810.09591">Haldar et al., "Applying Deep Learning to Airbnb Search", arXiv:1810.09591</a>.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Eigenvectors</span><h3>9.1 PageRank: eigenvectors at web scale</h3>
+      <p><span class="tag fact">Verified</span> Brin and Page's 1998 paper describing the Google prototype defines PageRank as a stationary distribution of a random surfer over the link graph, which is the principal eigenvector of a (damped) link matrix, computed iteratively. That is power iteration (§4.3) on a matrix with billions of rows; it worked because only sparse matrix-vector products were needed, never a dense O(n³) decomposition. Source: <a href="http://infolab.stanford.edu/~backrub/google.html">"The Anatomy of a Large-Scale Hypertextual Web Search Engine"</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Low rank</span><h3>9.2 Netflix Prize: low-rank matrix factorisation</h3>
+      <p><span class="tag fact">Verified</span> During the Netflix Prize (2006–2009), Simon Funk publicly described fitting a low-rank factorisation of the sparse user-movie rating matrix with stochastic gradient descent, a direct descendant of truncated SVD that handles missing entries. The approach became a core component of leading entries. Source: <a href="https://sifter.org/~simon/journal/20061211.html">Simon Funk, "Netflix Update: Try This at Home"</a>. <span class="tag opinion">Opinion</span> The lesson for engineers is that "a giant sparse matrix is approximately low rank" is one of the most productive assumptions in applied ML.</p></div>
+    <div class="sb-step"><span class="sb-tag">Business metrics</span><h3>9.3 Booking.com: model metrics are not business metrics</h3>
+      <p><span class="tag fact">Verified</span> Bernardi, Mavridis and Estevez (KDD 2019) analysed around 150 customer-facing models at Booking.com, each validated by randomised controlled trials. A key finding was that improvements in offline model metrics did not reliably translate into business gains, which is why they measured every model with an online experiment; they also reported that added prediction latency had a measurable cost in conversion. The statistics of §3.15 are therefore the final gate. Summary: <a href="https://blog.acolyer.org/2019/10/07/150-successful-machine-learning-models/">The Morning Paper review of "150 Successful Machine Learning Models"</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Bandits</span><h3>9.4 Netflix artwork personalisation: probability in the loop</h3>
+      <p><span class="tag fact">Verified</span> Netflix has described choosing which artwork to show each member as a contextual multi-armed bandit problem, balancing exploration and exploitation online rather than relying only on batch-trained models and periodic A/B tests, and reported validating the approach with replay-based offline evaluation and an online A/B test. Source: <a href="https://netflixtechblog.com/artwork-personalization-c589f074ad76">Netflix Technology Blog, "Artwork Personalization at Netflix"</a>. The underlying math is Bayesian updating of reward probabilities (Bernoulli/Beta) per context.</p></div>
+    <div class="sb-step"><span class="sb-tag">Model families</span><h3>9.5 Airbnb search: from boosted trees to neural nets</h3>
+      <p><span class="tag fact">Verified</span> Airbnb's search team reported that gradient-boosted decision trees drove early ranking gains, which then plateaued, and documented the practical lessons from moving to neural networks, including the importance of feature normalisation so that inputs have comparable scales for gradient-based training. That is the conditioning argument of §6.6 appearing in a production ranking system. Source: <a href="https://arxiv.org/abs/1810.09591">Haldar et al., "Applying Deep Learning to Airbnb Search", arXiv:1810.09591</a>.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">
@@ -922,7 +1009,7 @@ flowchart TD
   class NE,LB,AD service
   class AB,CI,BS infra
 </pre>
-  <figcaption>Figure 6.1.8 — Decision flow for optimisation method and for evaluation statistics.</figcaption>
+  <figcaption>Figure 6.1.9 — Decision flow for optimisation method and for evaluation statistics.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> the first panel chooses how to fit parameters, preferring exact methods when they are affordable and moving to iterative methods as scale and non-convexity grow. A convex loss means L-BFGS or SGD reaches the global optimum, guaranteed; a non-convex one means mini-batch SGD/Adam with autodiff, where you must tune the learning rate and seeds. The second panel chooses how to decide whether a difference is real: online experiments are the gold standard, analytic intervals are cheap when their assumptions hold, and the bootstrap is the general fallback for metrics such as AUC or median latency.</p>
   <div class="table-wrap"><table>
@@ -960,18 +1047,20 @@ flowchart TD
 
 <section id="production">
   <h2>13. Production Concerns</h2>
-  <h3>13.1 Performance</h3>
-  <p>Vectorise and batch. A Spring service scoring 500 candidates should build one 500 × d matrix and make one ONNX Runtime call, not 500 calls. On the JVM, the Java Vector API (an incubator module in recent JDKs <span class="tag version">Version-sensitive · checked Nov 2026</span>) and native BLAS bindings help for in-process dot products; for anything heavier, call an optimised runtime. Pre-normalise embeddings at write time so query-time cosine is a plain dot product.</p>
-  <h3>13.2 Numerical reliability</h3>
-  <p>Guard every log and division; use log-sum-exp; prefer float64 for statistics and float32 or lower for neural nets with appropriate safeguards (loss scaling, Chapter 7.4). Add a NaN/Inf check on model outputs at the service boundary and fail closed (fallback model or default ranking) rather than propagating NaN scores into sort orders, where they produce undefined ordering.</p>
-  <h3>13.3 Statistical hygiene in experimentation</h3>
-  <p>Treat the experimentation platform like a payment system: correctness over convenience. Log assignment and exposure separately; check for <em>sample ratio mismatch</em> (a chi-squared test that the observed split matches the intended 50/50; a mismatch signals a bucketing or logging bug and invalidates the test); fix the analysis plan before launch; and keep experiment metadata versioned.</p>
-  <h3>13.4 Monitoring</h3>
-  <p>Monitor input distributions (PSI/KL per feature), output score distributions (mean, quantiles, fraction above threshold), and calibration once labels arrive. All are cheap aggregations over Kafka topics or request logs. Alert on sustained shifts rather than single windows, using the CLT to set thresholds relative to window size.</p>
-  <h3>13.5 Security</h3>
-  <p>Mathematical properties can be attacked. Gradient-based adversarial examples exploit the very gradients used in training; models exposing raw scores leak more information to model-extraction and membership-inference attacks than models exposing only labels. Defensive practice: return the coarsest output the client needs, rate-limit scoring endpoints, and keep training data access controlled since MLE models memorise rare examples.</p>
-  <h3>13.6 Maintainability</h3>
-  <p>Write the math as tested functions. Gradient-check custom losses with finite differences in unit tests; assert shapes; seed RNGs; pin library versions. These are the ML equivalents of contract tests.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Vectorise</span><h3>13.1 Performance</h3>
+      <p>Vectorise and batch. A Spring service scoring 500 candidates should build one 500 × d matrix and make one ONNX Runtime call, not 500 calls. On the JVM, the Java Vector API (an incubator module in recent JDKs <span class="tag version">Version-sensitive · checked Nov 2026</span>) and native BLAS bindings help for in-process dot products; for anything heavier, call an optimised runtime. Pre-normalise embeddings at write time so query-time cosine is a plain dot product.</p></div>
+    <div class="sb-step"><span class="sb-tag">Numerics</span><h3>13.2 Numerical reliability</h3>
+      <p>Guard every log and division; use log-sum-exp; prefer float64 for statistics and float32 or lower for neural nets with appropriate safeguards (loss scaling, Chapter 7.4). Add a NaN/Inf check on model outputs at the service boundary and fail closed (fallback model or default ranking) rather than propagating NaN scores into sort orders, where they produce undefined ordering.</p></div>
+    <div class="sb-step"><span class="sb-tag">Experiments</span><h3>13.3 Statistical hygiene in experimentation</h3>
+      <p>Treat the experimentation platform like a payment system: correctness over convenience. Log assignment and exposure separately; check for <em>sample ratio mismatch</em> (a chi-squared test that the observed split matches the intended 50/50; a mismatch signals a bucketing or logging bug and invalidates the test); fix the analysis plan before launch; and keep experiment metadata versioned.</p></div>
+    <div class="sb-step"><span class="sb-tag">Drift</span><h3>13.4 Monitoring</h3>
+      <p>Monitor input distributions (PSI/KL per feature), output score distributions (mean, quantiles, fraction above threshold), and calibration once labels arrive. All are cheap aggregations over Kafka topics or request logs. Alert on sustained shifts rather than single windows, using the CLT to set thresholds relative to window size.</p></div>
+    <div class="sb-step"><span class="sb-tag">Attacks</span><h3>13.5 Security</h3>
+      <p>Mathematical properties can be attacked. Gradient-based adversarial examples exploit the very gradients used in training; models exposing raw scores leak more information to model-extraction and membership-inference attacks than models exposing only labels. Defensive practice: return the coarsest output the client needs, rate-limit scoring endpoints, and keep training data access controlled since MLE models memorise rare examples.</p></div>
+    <div class="sb-step"><span class="sb-tag">Tested math</span><h3>13.6 Maintainability</h3>
+      <p>Write the math as tested functions. Gradient-check custom losses with finite differences in unit tests; assert shapes; seed RNGs; pin library versions. These are the ML equivalents of contract tests.</p></div>
+  </div>
 </section>
 
 <section id="exercises">

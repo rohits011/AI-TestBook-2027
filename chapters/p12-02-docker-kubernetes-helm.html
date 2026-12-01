@@ -19,6 +19,57 @@
     <li><strong>Prerequisites:</strong> Chapter 12.1 (processes, cgroups, namespaces, TCP, DNS, load balancing); basic Docker CLI use.</li>
     <li><strong>You will be able to:</strong> build small, cache-efficient, secure images for JVM, Go and Python services; explain what every Kubernetes control-plane component does when you run <code>kubectl apply</code>; write Deployments with correct probes, resources, autoscaling and disruption budgets; route traffic with Services and Gateway API; and package it all as a Helm chart.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph BUILD["Build and package"]
+    SRC["Spring Boot service"] --> IMG["Multi-stage OCI image ❶"]
+    IMG --> REG[("Container registry")]
+    HELM["Helm chart and values ❷"]
+  end
+  subgraph CP["Control plane"]
+    API["API server ❸"] --> ETCD[("etcd")]
+    CTRL["Controllers reconcile ❹"]
+    SCHED["Scheduler"]
+  end
+  subgraph NODE["Worker node"]
+    KL["kubelet and container runtime"]
+    POD["Pod passes probes ❺"]
+  end
+  subgraph NET["Traffic"]
+    GW["Gateway"]
+    SVC["Service and EndpointSlice ❻"]
+  end
+  HELM -->|"render and apply"| API
+  API -->|"watch"| CTRL
+  API -->|"watch"| SCHED
+  API -->|"watch"| KL
+  REG -->|"pull image"| KL
+  KL --> POD
+  POD -->|"ready: added to endpoints"| SVC
+  GW -->|"routes"| SVC
+  class SRC,HELM client
+  class IMG,REG,ETCD data
+  class API,CTRL,SCHED infra
+  class KL,POD service
+  class GW,SVC client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Build a small, layered image.</b> A multi-stage Dockerfile uses a full SDK image in a build stage and copies only the output into a minimal runtime stage; with a layered Spring Boot jar a typical code change ships only the small <code>application</code> layer (§3.3, §3.4).</li>
+    <li><b>Package the declaration.</b> Helm renders Go-templated manifests with merged values and applies them as a release whose history enables rollback; Kustomize uses plain YAML bases plus overlays that patch them (§3.19, §4.5).</li>
+    <li><b>Admit and persist.</b> Authentication, RBAC, mutating admission, schema validation and validating admission run before the object is persisted to etcd; only the API server talks to etcd (§4.1, §5.1).</li>
+    <li><b>Reconcile toward desired state.</b> The Deployment and ReplicaSet controllers create Pod objects, and the scheduler filters and scores nodes before writing a Binding; each step is a watch notification, not a command (§3.7, §4.1).</li>
+    <li><b>Start and probe.</b> The kubelet creates the Pod sandbox, attaches the network through CNI, pulls images and starts containers, then runs the startup probe followed by liveness and readiness probes (§3.14, §4.1).</li>
+    <li><b>Only ready Pods get traffic.</b> The EndpointSlice controller adds the ready Pod's IP to the Service's EndpointSlice and kube-proxy (or Cilium) updates its rules; only now does traffic arrive (§4.1, §4.2).</li>
+  </ol>
+  <figcaption>The big picture: from source code to a serving Pod, through image build, Helm packaging, the API server, reconciling controllers, the kubelet and the Service that finally routes traffic.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -90,25 +141,23 @@ timeline
 <section id="fundamentals">
   <h2>3. Fundamentals</h2>
 
-  <h3>3.1 Images, layers and the OCI format</h3>
-  <p>An OCI image is three kinds of content-addressed blobs: <strong>layers</strong> (tarballs of filesystem changes), a <strong>config</strong> (JSON with environment, entrypoint, user, working directory, and the ordered list of layer digests), and a <strong>manifest</strong> that points to the config and layers by SHA-256 digest. A multi-architecture image adds an <strong>index</strong> that points to one manifest per platform (<code>linux/amd64</code>, <code>linux/arm64</code>). Because everything is addressed by hash, two images that share a base layer store and transfer it once, and an image reference by digest (<code>orders@sha256:3f1…</code>) is immutable, while a tag (<code>orders:1.8.2</code>, or worse, <code>:latest</code>) is a mutable pointer.</p>
-  <p>At runtime, the container runtime stacks the read-only layers with an <strong>overlay filesystem</strong> (overlayfs) and adds a thin writable layer on top. Writes copy the file up into that layer (copy-on-write); deletions create "whiteout" entries. That is why deleting a file in a later Dockerfile step never reduces image size — the bytes remain in the earlier layer.</p>
-
-  <h3>3.2 Dockerfile instructions and layer caching</h3>
-  <p>Each <code>RUN</code>, <code>COPY</code> and <code>ADD</code> creates a layer; the builder reuses a cached layer if the instruction and its inputs (for <code>COPY</code>, the checksums of copied files) are unchanged <em>and</em> every previous layer was a cache hit. Order instructions from least to most frequently changing: base image, OS packages, dependency manifests (<code>pom.xml</code>, <code>go.mod</code>, <code>pyproject.toml</code>/<code>uv.lock</code>), dependency download, then source code. Copying the whole source tree before resolving dependencies invalidates the dependency layer on every commit and turns a 20-second build into a 5-minute one.</p>
-  <p><code>ENTRYPOINT</code> and <code>CMD</code> have a <em>shell form</em> (<code>CMD java -jar app.jar</code>, run via <code>/bin/sh -c</code>) and an <em>exec form</em> (<code>CMD ["java","-jar","app.jar"]</code>, run directly as PID 1). Use exec form so signals reach your process (Chapter 1, §3.2).</p>
-
-  <h3>3.3 BuildKit and multi-stage builds</h3>
-  <p><strong>BuildKit</strong> builds a dependency graph of stages and executes independent stages in parallel, skips stages not needed for the target, and supports features the legacy builder never had: <strong>cache mounts</strong> (<code>RUN --mount=type=cache,target=/root/.m2</code> persists the Maven repository across builds without putting it in a layer), <strong>secret mounts</strong> (<code>--mount=type=secret,id=npmrc</code> exposes a credential to one step without leaking it into image history), SSH forwarding, external cache export/import (<code>--cache-to</code>/<code>--cache-from</code> to a registry or GitHub Actions cache), multi-platform builds via <code>docker buildx</code>, and SBOM and provenance attestations.</p>
-  <p>A <strong>multi-stage</strong> Dockerfile uses a full SDK image (JDK + Maven, Go toolchain, Python build tools) in a <em>build</em> stage and copies only the output into a minimal <em>runtime</em> stage. For Java that means a JRE instead of a JDK; for Go, a static binary on a distroless or <code>scratch</code> base; for Python, a pre-built virtual environment on a slim base. Smaller runtime images pull faster (faster scale-out), have fewer CVEs, and give attackers fewer tools.</p>
-
-  <h3>3.4 Layered Spring Boot jars, Buildpacks and Jib</h3>
-  <p>A fat JAR is one 80 MB file; change one class and the whole 80 MB layer changes. Spring Boot's <strong>layered jar</strong> support (since 2.3) writes a <code>layers.idx</code> into the JAR that groups content into <code>dependencies</code>, <code>spring-boot-loader</code>, <code>snapshot-dependencies</code> and <code>application</code>. The <code>tools</code> jar mode (Spring Boot 3.3+, replacing the older <code>layertools</code> mode) extracts those groups into directories that you copy as separate image layers, so a typical code change ships only the few-hundred-KB <code>application</code> layer.</p>
-  <p>Two alternatives avoid writing a Dockerfile at all. <strong>Cloud Native Buildpacks</strong> (Paketo for Java) are what <code>./mvnw spring-boot:build-image</code> uses: they detect a Java app, pick a JRE, apply memory calculator logic, layer the app, and produce a reproducible OCI image. <strong>Jib</strong> (Google) is a Maven/Gradle plugin that builds layered images directly from the build's class output — no Docker daemon required — and pushes them to a registry. Both trade flexibility for consistency; platform teams like them because every service gets the same base image and patching policy.</p>
-
-  <h3>3.5 JVM container awareness and startup</h3>
-  <p>Since JDK 10 (and 8u191) the JVM reads cgroup limits (<code>-XX:+UseContainerSupport</code>, on by default), so <code>MaxRAMPercentage</code> (default 25%!) applies to the container limit rather than host RAM, and <code>availableProcessors()</code> reflects the CPU limit. Two consequences: the default heap is often too <em>small</em> (25% of a 2 GiB limit is 512 MiB), so set <code>-XX:MaxRAMPercentage=70</code> to 75; and in a container with fewer than 2 CPUs and less than 1792 MB, the JVM ergonomically selects SerialGC — usually fine for small services but surprising if you expected G1.</p>
-  <p>Startup time matters more on Kubernetes because it gates rollouts and autoscaling. Options, in increasing effort: Class Data Sharing archives (Spring Boot 3.3+ can produce a CDS-friendly layout; JDK 24's AOT cache, JEP 483, extends this), Spring AOT processing, CRaC checkpoint/restore (Spring Framework 6.1+ support), and GraalVM native images (milliseconds to start, lower memory, but longer builds and reflection constraints) <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Content-addressed layers</span><h3>3.1 Images, layers and the OCI format</h3>
+    <p>An OCI image is three kinds of content-addressed blobs: <strong>layers</strong> (tarballs of filesystem changes), a <strong>config</strong> (JSON with environment, entrypoint, user, working directory, and the ordered list of layer digests), and a <strong>manifest</strong> that points to the config and layers by SHA-256 digest. A multi-architecture image adds an <strong>index</strong> that points to one manifest per platform (<code>linux/amd64</code>, <code>linux/arm64</code>). Because everything is addressed by hash, two images that share a base layer store and transfer it once, and an image reference by digest (<code>orders@sha256:3f1…</code>) is immutable, while a tag (<code>orders:1.8.2</code>, or worse, <code>:latest</code>) is a mutable pointer.</p>
+    <p>At runtime, the container runtime stacks the read-only layers with an <strong>overlay filesystem</strong> (overlayfs) and adds a thin writable layer on top. Writes copy the file up into that layer (copy-on-write); deletions create "whiteout" entries. That is why deleting a file in a later Dockerfile step never reduces image size — the bytes remain in the earlier layer.</p></div>
+  <div class="sb-step"><span class="sb-tag">Cache-friendly order</span><h3>3.2 Dockerfile instructions and layer caching</h3>
+    <p>Each <code>RUN</code>, <code>COPY</code> and <code>ADD</code> creates a layer; the builder reuses a cached layer if the instruction and its inputs (for <code>COPY</code>, the checksums of copied files) are unchanged <em>and</em> every previous layer was a cache hit. Order instructions from least to most frequently changing: base image, OS packages, dependency manifests (<code>pom.xml</code>, <code>go.mod</code>, <code>pyproject.toml</code>/<code>uv.lock</code>), dependency download, then source code. Copying the whole source tree before resolving dependencies invalidates the dependency layer on every commit and turns a 20-second build into a 5-minute one.</p>
+    <p><code>ENTRYPOINT</code> and <code>CMD</code> have a <em>shell form</em> (<code>CMD java -jar app.jar</code>, run via <code>/bin/sh -c</code>) and an <em>exec form</em> (<code>CMD ["java","-jar","app.jar"]</code>, run directly as PID 1). Use exec form so signals reach your process (Chapter 1, §3.2).</p></div>
+  <div class="sb-step"><span class="sb-tag">Build small</span><h3>3.3 BuildKit and multi-stage builds</h3>
+    <p><strong>BuildKit</strong> builds a dependency graph of stages and executes independent stages in parallel, skips stages not needed for the target, and supports features the legacy builder never had: <strong>cache mounts</strong> (<code>RUN --mount=type=cache,target=/root/.m2</code> persists the Maven repository across builds without putting it in a layer), <strong>secret mounts</strong> (<code>--mount=type=secret,id=npmrc</code> exposes a credential to one step without leaking it into image history), SSH forwarding, external cache export/import (<code>--cache-to</code>/<code>--cache-from</code> to a registry or GitHub Actions cache), multi-platform builds via <code>docker buildx</code>, and SBOM and provenance attestations.</p>
+    <p>A <strong>multi-stage</strong> Dockerfile uses a full SDK image (JDK + Maven, Go toolchain, Python build tools) in a <em>build</em> stage and copies only the output into a minimal <em>runtime</em> stage. For Java that means a JRE instead of a JDK; for Go, a static binary on a distroless or <code>scratch</code> base; for Python, a pre-built virtual environment on a slim base. Smaller runtime images pull faster (faster scale-out), have fewer CVEs, and give attackers fewer tools.</p></div>
+  <div class="sb-step"><span class="sb-tag">No Dockerfile needed</span><h3>3.4 Layered Spring Boot jars, Buildpacks and Jib</h3>
+    <p>A fat JAR is one 80 MB file; change one class and the whole 80 MB layer changes. Spring Boot's <strong>layered jar</strong> support (since 2.3) writes a <code>layers.idx</code> into the JAR that groups content into <code>dependencies</code>, <code>spring-boot-loader</code>, <code>snapshot-dependencies</code> and <code>application</code>. The <code>tools</code> jar mode (Spring Boot 3.3+, replacing the older <code>layertools</code> mode) extracts those groups into directories that you copy as separate image layers, so a typical code change ships only the few-hundred-KB <code>application</code> layer.</p>
+    <p>Two alternatives avoid writing a Dockerfile at all. <strong>Cloud Native Buildpacks</strong> (Paketo for Java) are what <code>./mvnw spring-boot:build-image</code> uses: they detect a Java app, pick a JRE, apply memory calculator logic, layer the app, and produce a reproducible OCI image. <strong>Jib</strong> (Google) is a Maven/Gradle plugin that builds layered images directly from the build's class output — no Docker daemon required — and pushes them to a registry. Both trade flexibility for consistency; platform teams like them because every service gets the same base image and patching policy.</p></div>
+  <div class="sb-step"><span class="sb-tag">Heap and startup</span><h3>3.5 JVM container awareness and startup</h3>
+    <p>Since JDK 10 (and 8u191) the JVM reads cgroup limits (<code>-XX:+UseContainerSupport</code>, on by default), so <code>MaxRAMPercentage</code> (default 25%!) applies to the container limit rather than host RAM, and <code>availableProcessors()</code> reflects the CPU limit. Two consequences: the default heap is often too <em>small</em> (25% of a 2 GiB limit is 512 MiB), so set <code>-XX:MaxRAMPercentage=70</code> to 75; and in a container with fewer than 2 CPUs and less than 1792 MB, the JVM ergonomically selects SerialGC — usually fine for small services but surprising if you expected G1.</p>
+    <p>Startup time matters more on Kubernetes because it gates rollouts and autoscaling. Options, in increasing effort: Class Data Sharing archives (Spring Boot 3.3+ can produce a CDS-friendly layout; JDK 24's AOT cache, JEP 483, extends this), Spring AOT processing, CRaC checkpoint/restore (Spring Framework 6.1+ support), and GraalVM native images (milliseconds to start, lower memory, but longer builds and reflection constraints) <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  </div>
 
   <h3>3.6 Kubernetes architecture</h3>
   <p>A cluster has a <strong>control plane</strong> and <strong>worker nodes</strong>.</p>
@@ -226,10 +275,11 @@ timeline
   <h3>4.6 When a node goes NotReady: Deployments vs StatefulSets</h3>
   <p>The kubelet renews a Lease object to prove the node is alive. When renewals stop (the node crashed, lost its network, or the kubelet hung), the <strong>node lifecycle controller</strong> marks the node's <code>Ready</code> condition <code>Unknown</code> after the grace period and adds the taint <code>node.kubernetes.io/unreachable:NoExecute</code> (or <code>not-ready</code>). Every Pod gets default tolerations for these taints with <code>tolerationSeconds: 300</code>, added by an admission plugin, so after about five minutes the controller <em>evicts</em> the Pods by deleting them. The control plane cannot reach the kubelet, so the Pods are left as <code>Terminating</code>/<code>Unknown</code>; nothing confirms the containers actually stopped.</p>
   <p>What happens next depends on the controller:</p>
-  <ul>
-    <li><strong>Deployment / ReplicaSet</strong>: the ReplicaSet counts the terminating Pods as gone and creates replacements on healthy nodes right away. Two copies might briefly run (one on the partitioned node, still serving if it can reach the database), which is acceptable for stateless services.</li>
-    <li><strong>StatefulSet</strong>: guarantees <em>at most one</em> Pod per identity. It will not create a new <code>pg-0</code> until the old <code>pg-0</code> is confirmed deleted, and that confirmation must come from the unreachable kubelet. The replica stays down indefinitely. This is deliberate: two <code>pg-0</code>s writing to the same identity or volume is split brain. In addition, a <code>ReadWriteOnce</code> volume stays attached to the dead node until the attach-detach controller force-detaches it or the node object is removed.</li>
-  </ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Stateless services</span><h4>Deployment / ReplicaSet</h4><p>the ReplicaSet counts the terminating Pods as gone and creates replacements on healthy nodes right away. Two copies might briefly run (one on the partitioned node, still serving if it can reach the database), which is acceptable for stateless services.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">At most one Pod per identity</span><h4>StatefulSet</h4><p>guarantees <em>at most one</em> Pod per identity. It will not create a new <code>pg-0</code> until the old <code>pg-0</code> is confirmed deleted, and that confirmation must come from the unreachable kubelet. The replica stays down indefinitely. This is deliberate: two <code>pg-0</code>s writing to the same identity or volume is split brain. In addition, a <code>ReadWriteOnce</code> volume stays attached to the dead node until the attach-detach controller force-detaches it or the node object is removed.</p></div>
+  </div>
   <p>Recovery for a StatefulSet therefore needs a human or automation to assert that the node is really dead: power it off (or let the cloud provider remove the instance, which deletes the Node object), apply the <code>node.kubernetes.io/out-of-service</code> taint (the non-graceful node shutdown feature), or, last resort, <code>kubectl delete pod pg-0 --force --grace-period=0</code> after you have verified the old process cannot write. On managed node groups the cloud controller usually deletes Node objects for terminated instances, which unblocks this automatically. <span class="tag version">Version-sensitive · checked Nov 2026</span> Timings and force-detach behaviour have changed across Kubernetes releases; check your version's docs. Tune <code>tolerationSeconds</code> per workload if five minutes of stranded Pods is too long for you, but not so low that a brief network blip triggers mass rescheduling.</p>
 </section>
 
@@ -425,6 +475,10 @@ xychart-beta
   y-axis "Total rollout time (s)" 0 --> 400
   bar [350, 150]
 </pre>
+<ul class="chart-notes">
+  <li><b>350 s</b> ten waves of 35 s each: 25 s to readiness plus 10 s <code>minReadySeconds</code>.</li>
+  <li><b>150 s</b> ten waves of 15 s each once CDS/AOT cuts JVM startup to 5 s.</li>
+</ul>
 <figcaption>Figure 2.7 — The two rollout durations computed above: 10 × 35 s = 350 s and 10 × 15 s = 150 s.</figcaption>
 </figure>
   <p><strong>Reading the chart:</strong> startup time is multiplied by the number of waves, so a 20-second saving per Pod becomes a 200-second saving per rollout — and the same saving applies to every rollback.</p>
@@ -434,6 +488,12 @@ xychart-beta
 
   <h3>6.5 Image size and scale-out time</h3>
   <p>Pull time ≈ compressed size / effective throughput + decompression. A 450 MB JDK-based image at an effective 100 MB/s takes ~5 s to pull before the JVM even starts; a 180 MB JRE layered image takes ~2 s, and only changed layers are pulled on updates (often under 1 MB). For an autoscaling event that adds 20 Pods on 5 fresh nodes, image size directly adds to time-to-capacity <span class="tag illus">Illustrative</span>.</p>
+  <div class="infographic">
+    <p class="ig-title">Image size and pull time at an effective 100 MB/s (illustrative)</p>
+    <div class="ig-item"><b>~5 s</b><span class="ig-unit">450 MB JDK-based image</span><p>Pull time before the JVM even starts.</p></div>
+    <div class="ig-item"><b>~2 s</b><span class="ig-unit">180 MB JRE layered image</span><p>Pull time for the smaller runtime image.</p></div>
+    <div class="ig-item"><b>&lt;1 MB</b><span class="ig-unit">changed layers on update</span><p>Only changed layers are pulled on updates, often under 1 MB.</p></div>
+  </div>
 </section>
 
 <section id="code">
@@ -1055,29 +1115,35 @@ netshoot$ ss -lnt ; dig orders.lumen.svc.cluster.local ; curl -s localhost:8081/
 
 <section id="applications">
   <h2>8. Applications: How Teams Run Kubernetes</h2>
-  <h3>8.1 Golden paths and internal charts</h3>
-  <p>Platform teams rarely let every service write raw manifests. They publish a <em>golden path</em>: a base image per language, a shared Helm chart (like <code>lumen-service</code>) or a higher-level abstraction (a CRD such as <code>kind: Microservice</code>, or a Backstage software template) that bakes in probes, security contexts, PDBs, topology spread and observability annotations. Service teams set a dozen values instead of 200 lines of YAML; platform teams can roll out a security fix to every service by bumping the chart.</p>
-  <h3>8.2 Multi-tenancy by namespace</h3>
-  <p>Teams are separated by namespaces with RBAC, ResourceQuotas, LimitRanges, NetworkPolicies (default-deny plus explicit allows) and Pod Security Admission at the <code>restricted</code> level. Cluster-wide concerns — ingress/gateway, cert-manager, external-secrets, monitoring, Karpenter — live in platform namespaces managed by the platform team.</p>
-  <h3>8.3 Policy as code</h3>
-  <p>Admission policies (Kyverno, OPA Gatekeeper, or built-in ValidatingAdmissionPolicy with CEL) enforce organisational rules at the API: images only from approved registries and pinned by digest, non-root, resource requests present, no <code>hostPath</code>, required labels for cost allocation. Shift-left versions of the same policies run in CI (<code>kyverno apply</code>, <code>conftest</code>) so engineers see violations before merge.</p>
-  <h3>8.4 AI and GPU workloads</h3>
-  <p>Inference services like <code>assist-service</code> are increasingly scheduled onto GPU nodes. DRA (GA in v1.34) lets Pods request devices with structured parameters rather than opaque extended resources like <code>nvidia.com/gpu: 1</code>; Karpenter provisions GPU instances on demand; KEDA scales on queue depth or token throughput; and model weights are cached on node-local storage or pre-pulled images to cut cold-start times. Batch embedding jobs use Jobs with indexed completions.</p>
-  <h3>8.5 Local development</h3>
-  <p>Developers run kind, k3d or Docker Desktop's Kubernetes locally, with Tilt or Skaffold rebuilding images and syncing files on change, and Testcontainers for integration tests (Spring Boot's <code>@ServiceConnection</code> wires containers into the application context). The same Helm chart or Kustomize base is used locally as in production to catch configuration drift early.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Paved road</span><h3>8.1 Golden paths and internal charts</h3>
+    <p>Platform teams rarely let every service write raw manifests. They publish a <em>golden path</em>: a base image per language, a shared Helm chart (like <code>lumen-service</code>) or a higher-level abstraction (a CRD such as <code>kind: Microservice</code>, or a Backstage software template) that bakes in probes, security contexts, PDBs, topology spread and observability annotations. Service teams set a dozen values instead of 200 lines of YAML; platform teams can roll out a security fix to every service by bumping the chart.</p></div>
+  <div class="sb-step"><span class="sb-tag">Isolation</span><h3>8.2 Multi-tenancy by namespace</h3>
+    <p>Teams are separated by namespaces with RBAC, ResourceQuotas, LimitRanges, NetworkPolicies (default-deny plus explicit allows) and Pod Security Admission at the <code>restricted</code> level. Cluster-wide concerns — ingress/gateway, cert-manager, external-secrets, monitoring, Karpenter — live in platform namespaces managed by the platform team.</p></div>
+  <div class="sb-step"><span class="sb-tag">Rules at the API</span><h3>8.3 Policy as code</h3>
+    <p>Admission policies (Kyverno, OPA Gatekeeper, or built-in ValidatingAdmissionPolicy with CEL) enforce organisational rules at the API: images only from approved registries and pinned by digest, non-root, resource requests present, no <code>hostPath</code>, required labels for cost allocation. Shift-left versions of the same policies run in CI (<code>kyverno apply</code>, <code>conftest</code>) so engineers see violations before merge.</p></div>
+  <div class="sb-step"><span class="sb-tag">GPUs and devices</span><h3>8.4 AI and GPU workloads</h3>
+    <p>Inference services like <code>assist-service</code> are increasingly scheduled onto GPU nodes. DRA (GA in v1.34) lets Pods request devices with structured parameters rather than opaque extended resources like <code>nvidia.com/gpu: 1</code>; Karpenter provisions GPU instances on demand; KEDA scales on queue depth or token throughput; and model weights are cached on node-local storage or pre-pulled images to cut cold-start times. Batch embedding jobs use Jobs with indexed completions.</p></div>
+  <div class="sb-step"><span class="sb-tag">Inner loop</span><h3>8.5 Local development</h3>
+    <p>Developers run kind, k3d or Docker Desktop's Kubernetes locally, with Tilt or Skaffold rebuilding images and syncing files on change, and Testcontainers for integration tests (Spring Boot's <code>@ServiceConnection</code> wires containers into the application context). The same Helm chart or Kustomize base is used locally as in production to catch configuration drift early.</p></div>
+  </div>
+
+  </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Google Borg: the ancestor</h3>
-  <p><span class="tag fact">Verified</span> The Borg paper (Verma et al., EuroSys 2015) describes a cluster manager running hundreds of thousands of jobs across many clusters, with declarative job specifications, a central replicated store, a scheduler with feasibility checking and scoring, and priority/quota mechanisms. Kubernetes' Pods, labels, Services and the separation of scheduler from state store are directly informed by Borg's lessons, which the paper lists explicitly (for example, that "jobs" as the only grouping mechanism was too restrictive, which led to labels). Source: <a href="https://research.google/pubs/large-scale-cluster-management-at-google-with-borg/">Large-scale cluster management at Google with Borg</a>.</p>
-  <h3>9.2 OpenAI: scaling Kubernetes to 7,500 nodes</h3>
-  <p><span class="tag fact">Verified</span> In January 2021 OpenAI described running Kubernetes clusters of up to 7,500 nodes for large ML training workloads. They reported issues and solutions around networking throughput (moving away from an overlay network), splitting Kubernetes events into a separate etcd cluster, API server memory, and monitoring at scale, and noted that many of their workloads use an entire node per Pod. The lesson for ordinary teams: the control plane (API server, etcd, watches) is the scaling bottleneck long before workers are. Source: <a href="https://openai.com/index/scaling-kubernetes-to-7500-nodes/">OpenAI, "Scaling Kubernetes to 7,500 nodes"</a>.</p>
-  <h3>9.3 The ingress-nginx retirement</h3>
-  <p><span class="tag fact">Verified</span> In November 2025 Kubernetes SIG Network and the Security Response Committee announced that the community ingress-nginx controller would be retired, with best-effort maintenance ending in March 2026 and no further releases or security fixes afterward; they cited a lack of maintainers and recommended migrating to Gateway API or another controller. A January 2026 statement from the Steering and Security Response Committees reiterated the risk of running it after retirement. The lesson: a "default" open-source component can be the least-funded piece of your stack — track the health of critical dependencies, and prefer standard APIs (Gateway API) that let you swap implementations. Sources: <a href="https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/">Kubernetes blog, "Ingress NGINX Retirement: What You Need to Know"</a>; <a href="https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/">Kubernetes blog, Steering and SRC statement (2026)</a>.</p>
-  <h3>9.4 Kubernetes failure stories</h3>
-  <p><span class="tag fact">Verified</span> The community-curated "Kubernetes Failure Stories" list collects public postmortems from many organisations — DNS failures, OOM kills, CPU throttling, etcd and API server overload, admission webhook outages. Reading a handful is the fastest way to learn which defaults bite in practice. Source: <a href="https://k8s.af/">k8s.af — Kubernetes Failure Stories</a>.</p>
-</section>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Ancestor</span><h3>9.1 Google Borg: the ancestor</h3>
+    <p><span class="tag fact">Verified</span> The Borg paper (Verma et al., EuroSys 2015) describes a cluster manager running hundreds of thousands of jobs across many clusters, with declarative job specifications, a central replicated store, a scheduler with feasibility checking and scoring, and priority/quota mechanisms. Kubernetes' Pods, labels, Services and the separation of scheduler from state store are directly informed by Borg's lessons, which the paper lists explicitly (for example, that "jobs" as the only grouping mechanism was too restrictive, which led to labels). Source: <a href="https://research.google/pubs/large-scale-cluster-management-at-google-with-borg/">Large-scale cluster management at Google with Borg</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Scale limits</span><h3>9.2 OpenAI: scaling Kubernetes to 7,500 nodes</h3>
+    <p><span class="tag fact">Verified</span> In January 2021 OpenAI described running Kubernetes clusters of up to 7,500 nodes for large ML training workloads. They reported issues and solutions around networking throughput (moving away from an overlay network), splitting Kubernetes events into a separate etcd cluster, API server memory, and monitoring at scale, and noted that many of their workloads use an entire node per Pod. The lesson for ordinary teams: the control plane (API server, etcd, watches) is the scaling bottleneck long before workers are. Source: <a href="https://openai.com/index/scaling-kubernetes-to-7500-nodes/">OpenAI, "Scaling Kubernetes to 7,500 nodes"</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Ecosystem risk</span><h3>9.3 The ingress-nginx retirement</h3>
+    <p><span class="tag fact">Verified</span> In November 2025 Kubernetes SIG Network and the Security Response Committee announced that the community ingress-nginx controller would be retired, with best-effort maintenance ending in March 2026 and no further releases or security fixes afterward; they cited a lack of maintainers and recommended migrating to Gateway API or another controller. A January 2026 statement from the Steering and Security Response Committees reiterated the risk of running it after retirement. The lesson: a "default" open-source component can be the least-funded piece of your stack — track the health of critical dependencies, and prefer standard APIs (Gateway API) that let you swap implementations. Sources: <a href="https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/">Kubernetes blog, "Ingress NGINX Retirement: What You Need to Know"</a>; <a href="https://kubernetes.io/blog/2026/01/29/ingress-nginx-statement/">Kubernetes blog, Steering and SRC statement (2026)</a>.</p></div>
+  <div class="sb-step"><span class="sb-tag">Learn from postmortems</span><h3>9.4 Kubernetes failure stories</h3>
+    <p><span class="tag fact">Verified</span> The community-curated "Kubernetes Failure Stories" list collects public postmortems from many organisations — DNS failures, OOM kills, CPU throttling, etcd and API server overload, admission webhook outages. Reading a handful is the fastest way to learn which defaults bite in practice. Source: <a href="https://k8s.af/">k8s.af — Kubernetes Failure Stories</a>.</p></div>
+  </div>
+
+  </section>
 
 <section id="tradeoffs-limits">
   <h2>10. Strengths, Limits and Operational Cost</h2>

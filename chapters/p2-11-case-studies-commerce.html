@@ -19,6 +19,45 @@
     <li><strong>Prerequisites:</strong> <a href="p2-04-databases-indexing.html">database selection and indexing</a>, <a href="p2-06-consistency-transactions.html">transactions, sagas, outbox and idempotency</a>, <a href="p2-07-kafka-event-driven.html">Kafka</a>, <a href="p2-08-microservices-resilience.html">resilience patterns</a>, and <a href="p2-10-case-studies-messaging.html">Chapter 2.10</a> for the design method.</li>
     <li><strong>You will be able to:</strong> design inventory reservation that survives flash sales; build an idempotent payment API backed by a double-entry ledger with reconciliation; reduce PCI DSS scope through tokenization; and design an upload-to-playback video pipeline with an adaptive bitrate ladder, CDN strategy and scalable view counting.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart TB
+  subgraph COM["A · E-commerce flash sale"]
+    WR["Virtual waiting room ❶"] --> GATE["Atomic Redis stock gate"] --> SAGA["Checkout saga ❷"]
+  end
+  subgraph PAY["B · Payments"]
+    PI["Payment intent, idempotency key ❸"] --> PSP["PSP authorize, then capture"] --> LED[("Double-entry ledger ❹")]
+  end
+  subgraph VID["C · Video streaming"]
+    UP["Upload"] --> DAG["Transcoding DAG ❺"] --> CDN["CDN with origin shield ❻"] --> PL["Player picks rendition"]
+  end
+  FSM["State machines, outbox, idempotent consumers"]
+  SAGA -->|"pay for the order"| PI
+  FSM -.-> SAGA
+  FSM -.-> PI
+  FSM -.-> DAG
+  class WR,PL client
+  class GATE,LED data
+  class SAGA,PI,DAG,UP service
+  class PSP,CDN infra
+  class FSM decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Fail cheaply and early.</b> When 2 M people compete for 10 K units, 99.5% will fail; a waiting room admits users at a controlled rate that checkout can absorb (§4.1).</li>
+    <li><b>Checkout is a saga.</b> A sequence of local transactions, each with a compensating action, publishing through a transactional outbox (§3.3).</li>
+    <li><b>Never charge twice.</b> The payment intent moves through explicit states, and a retry whose idempotency key has already completed gets the stored response verbatim; without a key, a retried PSP call is a double charge (§2.2, §4.2).</li>
+    <li><b>Money as balanced entries.</b> Every movement of value is recorded as debits and credits that sum to zero; balances are the sum of immutable entries (§3.4).</li>
+    <li><b>Encode once, many renditions.</b> Transcoding runs as a DAG that produces a ladder of (resolution, bitrate, codec) renditions with aligned segments (§3.7, §4.3).</li>
+    <li><b>The hit ratio is everything.</b> A 98% edge hit ratio means origin serves 2% of bytes; origin shielding collapses edge misses into one request to origin (§3.8).</li>
+  </ol>
+  <figcaption>The big picture: the three designs share one toolkit: an admission-controlled checkout saga hands off to an idempotent payment that posts to a double-entry ledger, while video moves bytes through a transcoding DAG and a shielded CDN, and all three model long-lived objects as state machines.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -45,15 +84,24 @@
 
 <section id="history">
   <h2>2. History: How These Systems Evolved</h2>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Monolith to cell</span>
   <h3>2.1 E-commerce: from the monolith to the cell</h3>
   <p>The first generation of online retail (mid-1990s) ran on monolithic application servers and a single relational database. As traffic grew, the database became the bottleneck, and large retailers decomposed into services. Amazon's 2007 Dynamo paper is the landmark artefact from this period: it describes a highly available key-value store built so that the shopping cart would accept writes even during failures, deliberately choosing availability and later reconciliation (merging divergent cart versions) over strict consistency. That trade-off — "never refuse an add-to-cart" — still shapes cart design today.</p>
   <p>The 2010s added two pressures. First, <strong>flash sales and drops</strong> (limited releases, Singles' Day in China, Black Friday/Cyber Monday) created traffic spikes of an order of magnitude above baseline for a few minutes, concentrated on few products. Shopify has written publicly about building queueing and throttling into its load-balancer tier for these "flash" events (§9). Second, <strong>multi-tenancy</strong>: commerce platforms hosting millions of merchants adopted cell or "pod" architectures, in which each shard of merchants runs on an isolated slice of infrastructure so one merchant's sale cannot take down everyone.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Imprinters to tokens</span>
   <h3>2.2 Payments: from card imprinters to APIs and tokens</h3>
   <p>Card payments run on a four-party model: cardholder, issuer (the cardholder's bank), merchant, and acquirer (the merchant's bank), connected by card networks. Online merchants historically integrated with acquirers or gateways through complex, batch-oriented interfaces. Two developments changed the engineering picture. The card brands created a common security standard, PCI DSS, in 2004 and formed the PCI Security Standards Council in 2006; version 4.0 was published in 2022 and v4.0.1 in 2024, and v3.2.1 was retired in 2024. In parallel, developer-focused payment service providers (PSPs) such as Stripe (launched publicly in 2011) offered simple REST APIs, client-side tokenization and hosted payment fields, so merchants could accept cards without card numbers ever touching their servers.</p>
   <p>Regulation then reshaped flows: the EU's PSD2 introduced Strong Customer Authentication, which made 3-D Secure 2 challenges a normal step in European card payments around 2019–2021, and made payment flows inherently multi-step and asynchronous. The "payment intent" style of API — an object that moves through states such as <em>requires_payment_method</em>, <em>requires_action</em>, <em>processing</em> and <em>succeeded</em> — is the industry's answer to that complexity. Internally, large platforms (Uber, Airbnb and others) published how they rebuilt payment systems around idempotency and double-entry ledgers (§9).</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Download to adaptive</span>
   <h3>2.3 Video: from progressive download to adaptive streaming</h3>
   <p>Early web video was either progressive download (fetch an MP4 over HTTP and start playing when enough has arrived) or proprietary streaming protocols such as RTMP with Flash. Two ideas made modern streaming possible. <strong>HTTP-based adaptive streaming</strong> splits the video into short segments encoded at several bitrates and lets the player switch between them as bandwidth changes; Apple introduced HTTP Live Streaming (HLS) in 2009 (later published as RFC 8216 in 2017), and MPEG standardised DASH in 2012. Because segments are ordinary HTTP objects, ordinary CDNs can cache them. <strong>Purpose-built CDNs</strong> followed: Netflix began building its own CDN, Open Connect, placing caching appliances inside ISP networks.</p>
   <p>Encoding also became smarter. Netflix's 2015 "per-title encode optimization" replaced a one-size-fits-all bitrate ladder with one tuned to each title's complexity, and later work moved to per-shot optimisation. Codecs advanced from H.264/AVC (2003) to HEVC (2013), VP9 (2013) and AV1 (2018), each saving bandwidth at the price of more encoding compute and narrower device support. Storage and metadata scaled too: YouTube built Vitess (from 2010, open-sourced in 2012) to shard the MySQL databases behind its metadata.</p>
+  </div>
+  </div>
+
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -76,14 +124,25 @@ timeline
 
 <section id="fundamentals">
   <h2>3. Fundamentals: The Building Blocks Under All Three Designs</h2>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Claims, not a number</span>
   <h3>3.1 Inventory as a contended counter</h3>
   <p>Inventory looks like a number, but semantically it is a set of claims: <em>on hand</em>, <em>reserved</em> (held for carts or checkouts in progress), <em>committed</em> (sold, awaiting fulfilment) and <em>available = on hand − reserved − committed</em>. The engineering question is where you place the decrement. Decrementing at add-to-cart over-reserves (most carts are abandoned); decrementing at payment success risks overselling between "checkout started" and "paid". The standard compromise is a <strong>reservation with a TTL</strong> created when checkout starts, converted to a commitment on payment success, and released on payment failure or timeout. For contention, the update must be a <em>conditional</em> write (<code>UPDATE ... SET reserved = reserved + :q WHERE sku = :s AND on_hand - reserved - committed &gt;= :q</code>), never a read-then-write in application code.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Transitions in the database</span>
   <h3>3.2 State machines for long-lived business objects</h3>
   <p>Orders, payments and transcoding jobs are long-lived objects driven by external events. Model each as an explicit finite-state machine with allowed transitions enforced in the database (<code>UPDATE ... WHERE id = ? AND status = 'AUTHORIZED'</code>), not just in Java. This gives you idempotency for free (a duplicate "capture succeeded" event finds the payment already in <code>CAPTURED</code> and does nothing) and makes concurrency races visible as failed conditional updates.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Local steps, compensations</span>
   <h3>3.3 Sagas, outbox and idempotency (recap)</h3>
   <p>Checkout spans inventory, payment and order services. A two-phase commit across them is impractical (PSPs do not participate in your XA transactions), so checkout is a <strong>saga</strong>: a sequence of local transactions, each with a compensating action (release reservation, void authorization, refund). Every step publishes its result through a <strong>transactional outbox</strong> so that "state changed" and "event published" cannot diverge, and every consumer is idempotent. All three mechanisms are developed in <a href="p2-06-consistency-transactions.html">Chapter 2.6</a>; here we apply them.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Entries that sum to zero</span>
   <h3>3.4 Double-entry bookkeeping for engineers</h3>
   <p>Double-entry accounting records every movement of value as at least two entries — debits and credits — that sum to zero. Each entry belongs to an <strong>account</strong> (a customer's balance, a merchant's payable, the platform's fee revenue, cash held at the PSP). Balances are not stored as mutable fields; they are the sum of entries, materialised for speed. The invariants are mechanical and therefore checkable: every transaction balances, entries are immutable (corrections are new reversing entries), and the sum over all accounts is zero. For engineers, the key insight is that a ledger is an <em>event-sourced, append-only log with a conservation law</em>, which makes it easy to audit, replay and reconcile.</p>
+  </div>
+  </div>
+
   <h3>3.5 Card payment lifecycle</h3>
   <ul>
     <li><strong>Authorization:</strong> the issuer approves and places a hold on the cardholder's funds. Nothing has moved yet.</li>
@@ -255,11 +314,11 @@ erDiagram
   <p><strong>Database choices.</strong> Orders, checkouts, reservations and stock belong in a relational database with real transactions — PostgreSQL or MySQL, sharded by <code>user_id</code> for orders (customer history queries stay single-shard) and by <code>sku_id</code> for stock. The catalog's system of record is also relational (merchandisers edit it transactionally), but reads are served from a denormalised document cache and a search index (Elasticsearch/OpenSearch) fed by CDC through Kafka. Carts are a per-user document with high write rates and loose consistency needs: Redis with persistence or DynamoDB, backed up to the user's account. <span class="tag opinion">Opinion</span>: resist putting orders in a document store "for flexibility" — you will want joins, constraints and transactions on the day finance asks for a report.</p>
 
   <h4>Inventory reservation: three algorithms</h4>
-  <ol>
-    <li><strong>Pessimistic row lock</strong> — <code>SELECT ... FOR UPDATE</code>, check, update, commit. Correct but serialises all buyers on the row; at 33 K/s with ~2 ms lock hold time you top out near 500/s.</li>
-    <li><strong>Conditional atomic update</strong> — a single statement <code>UPDATE stock SET reserved = reserved + :q WHERE sku_id = :s AND warehouse_id = :w AND on_hand - reserved - committed &gt;= :q</code>, checking the affected-row count. No read-modify-write race, shorter lock hold, but still one hot row. Good to a few thousand/s per row.</li>
-    <li><strong>Sharded or pre-allocated counters</strong> — split the flash-sale stock into N buckets (e.g. 10,000 units into 100 rows of 100) and have each request pick a random bucket, or hold the sale stock in Redis and decrement with an atomic Lua script, writing reservations to the database asynchronously through a queue. This is the flash-sale design.</li>
-  </ol>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Serialises buyers</span><h4>Pessimistic row lock</h4><p><strong>Pessimistic row lock</strong> — <code>SELECT ... FOR UPDATE</code>, check, update, commit. Correct but serialises all buyers on the row; at 33 K/s with ~2 ms lock hold time you top out near 500/s.</p></div>
+    <div class="sb-step"><span class="sb-tag">One hot row</span><h4>Conditional atomic update</h4><p><strong>Conditional atomic update</strong> — a single statement <code>UPDATE stock SET reserved = reserved + :q WHERE sku_id = :s AND warehouse_id = :w AND on_hand - reserved - committed &gt;= :q</code>, checking the affected-row count. No read-modify-write race, shorter lock hold, but still one hot row. Good to a few thousand/s per row.</p></div>
+    <div class="sb-step"><span class="sb-tag">Spread the hot row</span><h4>Sharded or pre-allocated counters</h4><p><strong>Sharded or pre-allocated counters</strong> — split the flash-sale stock into N buckets (e.g. 10,000 units into 100 rows of 100) and have each request pick a random bucket, or hold the sale stock in Redis and decrement with an atomic Lua script, writing reservations to the database asynchronously through a queue. This is the flash-sale design.</p></div>
+  </div>
   <p>Reservations expire. A sweeper (or a delay-queue message scheduled at creation) releases expired reservations with a conditional update <code>WHERE state = 'HELD' AND expires_at &lt; now()</code>, so a late payment success and an expiry cannot both win: whichever transition commits first moves the state, and the other finds zero rows affected and compensates (e.g. a payment that succeeds after expiry is refunded automatically, or re-reserved if stock remains).</p>
 
   <h4>Flash sales: admission control first</h4>
@@ -272,6 +331,13 @@ erDiagram
     <li><strong>Durable reservation:</strong> the reservation token is written to the database via Kafka by a consumer that processes at a sustainable rate; checkout completion validates the token.</li>
     <li><strong>Reconciliation:</strong> unclaimed reservations expire and return units to the Redis counter (re-opening the queue if desired); at the end, Redis and database counts are reconciled.</li>
   </ol>
+  <div class="infographic">
+    <p class="ig-title">Flash-sale arithmetic (illustrative figures from §4.1)</p>
+    <div class="ig-item"><b>2 M</b><span class="ig-unit">people competing</span><p>For 10 K units of stock.</p></div>
+    <div class="ig-item"><b>99.5%</b><span class="ig-unit">will fail</span><p>So the design goal is to make those failures cheap and early, before they reach the database.</p></div>
+    <div class="ig-item"><b>2,000/s</b><span class="ig-unit">admission rate</span><p>The controlled rate at which the waiting room admits users, chosen so downstream checkout can absorb it.</p></div>
+    <div class="ig-item"><b>~500/s</b><span class="ig-unit">pessimistic-lock ceiling</span><p>At 33 K/s with ~2 ms lock hold time, a row lock serialises buyers and tops out near this rate.</p></div>
+  </div>
   <div class="callout warn"><p class="callout-title">Redis is not your system of record</p><p>The Redis counter is an <em>admission gate</em>. If Redis fails over and loses the last few acknowledged decrements (replication is asynchronous), you may admit a few extra buyers. The durable reservation step must therefore also enforce the stock constraint in the database (the conditional update), and the business must decide what happens to the handful of losers there (an apology and a coupon is the usual answer). This two-level design gives Redis speed with database correctness.</p></div>
 
   <h4>Search indexing pipeline</h4>

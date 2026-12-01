@@ -19,6 +19,64 @@
     <li><strong>Prerequisites:</strong> <a href="p3-02-linked-lists-stacks-queues.html">Chapter 2 (stacks, queues, deques)</a>, <a href="p3-04-trees-heaps-tries.html">Chapter 4 (trees, heaps and PriorityQueue)</a>; comfort with recursion.</li>
     <li><strong>You will be able to:</strong> choose a representation from a problem statement; write BFS and DFS (recursive and iterative) from memory; detect cycles in directed and undirected graphs; produce a topological order and explain both algorithms; implement union-find with near-constant operations and explain the inverse-Ackermann bound; choose among Dijkstra, Bellman-Ford, 0-1 BFS, DAG relaxation and Floyd-Warshall and justify the choice; build minimum spanning trees; model grids and state spaces as implicit graphs; and recognise which of these a problem is asking for within the first two minutes.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph MODEL["Model the problem"]
+    P["Backend or interview problem"]
+    G["Vertices and edges ❶"]
+    R["Adjacency list"]
+  end
+  subgraph ALG["Pick the algorithm"]
+    Q{"What is asked?"}
+    BFS["BFS ❷"]
+    DFS["DFS with three colours ❸"]
+    TOPO["Kahn's topological sort ❹"]
+    UF["Union-find ❺"]
+    SP["Dijkstra or Bellman-Ford ❻"]
+    MST["Kruskal or Prim"]
+  end
+  subgraph OUT["Answer"]
+    O1["Fewest hops, reachability"]
+    O2["Cycle or valid order"]
+    O3["Connected components"]
+    O4["Cheapest path or wiring"]
+  end
+  P --> G
+  G --> R
+  R --> Q
+  Q -->|"unweighted distance"| BFS
+  Q -->|"structure, cycles"| DFS
+  Q -->|"dependency order"| TOPO
+  Q -->|"incremental connectivity"| UF
+  Q -->|"weighted paths"| SP
+  Q -->|"minimum total wiring"| MST
+  BFS --> O1
+  DFS --> O2
+  TOPO --> O2
+  UF --> O3
+  SP --> O4
+  MST --> O4
+  class P client
+  class G,R data
+  class Q decision
+  class BFS,DFS,TOPO,UF,SP,MST service
+  class O1,O2,O3,O4 client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Model it as a graph.</b> Trees, linked lists and grids are all graphs with extra restrictions; when a problem's state is more than a position, the vertex becomes a tuple (§3.10). With an adjacency list, traversal is \(O(V + E)\) (§6.1).</li>
+    <li><b>BFS for fewest edges.</b> The queue order already guarantees final distances when all weights are equal, in \(O(V + E)\) (§3.8, §6.2).</li>
+    <li><b>DFS for structure.</b> With WHITE, GREY and BLACK colours, only an edge to a GREY vertex on the current path is a directed cycle (§3.4, §3.5).</li>
+    <li><b>Kahn for dependency order.</b> Repeatedly remove in-degree-0 vertices; leftovers contain a cycle, and processing in rounds yields levels that can run in parallel (§3.6).</li>
+    <li><b>Union-find for connectivity.</b> With union by rank and path compression, \(m\) operations take \(O(m\,\alpha(n))\): in practice, constant time (§3.7).</li>
+    <li><b>Relaxation for weighted paths.</b> Every shortest-path algorithm improves tentative distances by relaxation; Dijkstra needs non-negative weights, Bellman-Ford handles any weights and detects negative cycles (§3.8).</li>
+  </ol>
+  <figcaption>The big picture: model the problem as a graph, store it as an adjacency list, then let the question asked choose the algorithm and the shape of the answer.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -185,7 +243,8 @@ flowchart LR
 
   <h3>3.6 Topological sort</h3>
   <p>A <strong>topological order</strong> of a directed graph lists the vertices so that every edge \(u \to v\) has \(u\) before \(v\). If edges mean "must happen before", it is a valid execution order. It exists if and only if the graph is a DAG, and a DAG usually has many valid orders.</p>
-  <p><strong>Kahn's algorithm</strong> (1962) is the intuitive one: a vertex with in-degree 0 has no unmet prerequisites, so it can go first. Put all in-degree-0 vertices in a queue; repeatedly remove one, append it to the order, and "delete" its outgoing edges by decrementing the in-degree of each successor, enqueueing any successor that reaches 0. If the order ends with fewer than \(V\) vertices, the remaining ones each still have an incoming edge from another remaining vertex, so they contain a cycle. Kahn's algorithm is the better choice in production because it reports cycles naturally, needs no recursion, and processing the queue in rounds yields <strong>levels</strong>: sets of tasks that can run in parallel.</p>
+  <div class="feature">
+  <div class="feature-text"><span class="ft-tag">How it works</span><h4>Kahn's algorithm in rounds</h4><p><strong>Kahn's algorithm</strong> (1962) is the intuitive one: a vertex with in-degree 0 has no unmet prerequisites, so it can go first. Put all in-degree-0 vertices in a queue; repeatedly remove one, append it to the order, and "delete" its outgoing edges by decrementing the in-degree of each successor, enqueueing any successor that reaches 0. If the order ends with fewer than \(V\) vertices, the remaining ones each still have an incoming edge from another remaining vertex, so they contain a cycle. Kahn's algorithm is the better choice in production because it reports cycles naturally, needs no recursion, and processing the queue in rounds yields <strong>levels</strong>: sets of tasks that can run in parallel.</p></div>
   <figure class="diagram">
 <pre class="mermaid">
 flowchart LR
@@ -220,6 +279,7 @@ flowchart LR
 </pre>
   <figcaption>Figure 5.3 — Kahn's algorithm on the §4.4 example: each round removes every vertex whose in-degree has reached 0.</figcaption>
   </figure>
+  </div>
   <p><strong>Reading the diagram:</strong> 4 and 5 start with in-degree 0. Removing them drops 2 and 0 to zero; removing 2 frees 3; removing 3 frees 1. Vertex 1 sits in the last round even though 4 points to it directly, because it must also wait for the chain 5 → 2 → 3. Four rounds equals the longest chain, the critical path.</p>
   <p><strong>DFS-based topological sort</strong> (Tarjan 1976): run a DFS, and when a vertex finishes, prepend it to the order (or append and reverse at the end). Correctness follows from the finishing-time property above. Cycle detection comes for free from the colours.</p>
   <p>Variants: the <strong>lexicographically smallest</strong> order uses a min-heap instead of a FIFO queue; <strong>counting</strong> orders is #P-complete in general; <strong>longest path in a DAG</strong> (the critical path of a build) is computed by relaxing edges in topological order with max instead of min.</p>
@@ -235,23 +295,24 @@ flowchart LR
 
   <h3>3.8 Shortest paths: relaxation and the algorithm menu</h3>
   <p>Every single-source shortest-path algorithm maintains a tentative distance \(d[v]\) (initially \(\infty\), with \(d[s] = 0\)) and improves it by <strong>relaxation</strong>: for an edge \(u \to v\) of weight \(w\), if \(d[u] + w &lt; d[v]\), set \(d[v] = d[u] + w\) and record \(u\) as \(v\)'s parent. The algorithms differ only in <em>which</em> edges they relax and in what order:</p>
-  <ul>
-    <li><strong>BFS</strong> (all weights equal): the queue order already guarantees final distances. \(O(V + E)\).</li>
-    <li><strong>0-1 BFS</strong> (weights 0 or 1): a deque; a 0-edge leads to a vertex at the same distance, so push it to the front; a 1-edge to the back. The deque always holds at most two distinct distance values in sorted order, so it behaves like a priority queue. \(O(V + E)\).</li>
-    <li><strong>Dijkstra</strong> (non-negative weights): always expand the unsettled vertex with the smallest tentative distance, using a min-heap. Once a vertex is popped, its distance is final (§6.3). \(O((V + E) \log V)\) with a binary heap.</li>
-    <li><strong>DAG relaxation</strong> (any weights, no cycles): relax edges in topological order; each vertex's distance is final when it is reached. \(O(V + E)\). Also gives longest paths by negating weights or using max.</li>
-    <li><strong>Bellman-Ford</strong> (any weights, cycles allowed): relax every edge, \(V - 1\) times. A shortest path has at most \(V - 1\) edges, and after round \(i\) every path of at most \(i\) edges has been accounted for. A \(V\)-th round that still improves something proves a negative cycle reachable from the source. \(O(VE)\).</li>
-    <li><strong>Floyd-Warshall</strong> (all pairs, any weights, dense, \(V\) up to a few hundred): dynamic programming over allowed intermediate vertices. \(O(V^3)\) time, \(O(V^2)\) space.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Equal weights</span><h4>BFS</h4><p>(all weights equal): the queue order already guarantees final distances. \(O(V + E)\).</p></div>
+    <div class="sb-step"><span class="sb-tag">Weights 0 or 1</span><h4>0-1 BFS</h4><p>(weights 0 or 1): a deque; a 0-edge leads to a vertex at the same distance, so push it to the front; a 1-edge to the back. The deque always holds at most two distinct distance values in sorted order, so it behaves like a priority queue. \(O(V + E)\).</p></div>
+    <div class="sb-step"><span class="sb-tag">Non-negative weights</span><h4>Dijkstra</h4><p>(non-negative weights): always expand the unsettled vertex with the smallest tentative distance, using a min-heap. Once a vertex is popped, its distance is final (§6.3). \(O((V + E) \log V)\) with a binary heap.</p></div>
+    <div class="sb-step"><span class="sb-tag">No cycles</span><h4>DAG relaxation</h4><p>(any weights, no cycles): relax edges in topological order; each vertex's distance is final when it is reached. \(O(V + E)\). Also gives longest paths by negating weights or using max.</p></div>
+    <div class="sb-step"><span class="sb-tag">Negative edges</span><h4>Bellman-Ford</h4><p>(any weights, cycles allowed): relax every edge, \(V - 1\) times. A shortest path has at most \(V - 1\) edges, and after round \(i\) every path of at most \(i\) edges has been accounted for. A \(V\)-th round that still improves something proves a negative cycle reachable from the source. \(O(VE)\).</p></div>
+    <div class="sb-step"><span class="sb-tag">All pairs</span><h4>Floyd-Warshall</h4><p>(all pairs, any weights, dense, \(V\) up to a few hundred): dynamic programming over allowed intermediate vertices. \(O(V^3)\) time, \(O(V^2)\) space.</p></div>
+  </div>
   <p>Why Dijkstra fails with negative edges: it finalises a vertex when popped, assuming no later path can be cheaper because every further edge adds a non-negative amount. A negative edge discovered later can undercut a finalised distance. With negative <em>cycles</em>, "shortest path" is undefined for any vertex reachable through the cycle (you can loop forever), which is why Bellman-Ford detects rather than computes them.</p>
   <p><strong>A*</strong> is Dijkstra ordered by \(d[v] + h(v)\), where the heuristic \(h\) estimates the remaining distance without overestimating (admissible); with a consistent heuristic it settles each vertex once and explores far fewer vertices toward a single target. Map routing uses it, along with preprocessing techniques such as contraction hierarchies.</p>
 
   <h3>3.9 Minimum spanning trees</h3>
   <p>A minimum spanning tree (MST) of a connected, undirected, weighted graph is a spanning tree with the smallest total edge weight. Both classic algorithms are greedy, and both are justified by the <strong>cut property</strong>: for any partition of the vertices into two non-empty sides, the lightest edge crossing the partition belongs to some MST (to every MST, if it is the unique lightest) (§6.6).</p>
-  <ul>
-    <li><strong>Kruskal</strong>: sort edges by weight; add each edge unless it would create a cycle, checked with union-find. Stop at \(V - 1\) edges. \(O(E \log E)\), dominated by the sort. Natural when the input is an edge list; works on disconnected graphs, producing a minimum spanning forest.</li>
-    <li><strong>Prim</strong>: grow a single tree from a start vertex, repeatedly adding the cheapest edge that leaves the tree. With a binary heap, \(O(E \log V)\). With a plain array scan for the cheapest vertex, \(O(V^2)\), which is optimal for dense graphs such as "connect all points" where every pair is an edge.</li>
-  </ul>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Edge list, sort first</span><h4>Kruskal</h4><p>Sort edges by weight; add each edge unless it would create a cycle, checked with union-find. Stop at \(V - 1\) edges. \(O(E \log E)\), dominated by the sort. Natural when the input is an edge list; works on disconnected graphs, producing a minimum spanning forest.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Grow one tree</span><h4>Prim</h4><p>Grow a single tree from a start vertex, repeatedly adding the cheapest edge that leaves the tree. With a binary heap, \(O(E \log V)\). With a plain array scan for the cheapest vertex, \(O(V^2)\), which is optimal for dense graphs such as "connect all points" where every pair is an edge.</p></div>
+  </div>
   <p>An MST is not a shortest-path tree: the MST minimises total wiring, while a shortest-path tree from \(s\) minimises each vertex's distance to \(s\). A common interview trap is to use one for the other.</p>
 
   <h3>3.10 Grids and state spaces as graphs</h3>
@@ -260,12 +321,12 @@ flowchart LR
 
   <h3>3.11 Structure beyond reachability: strongly connected components, bridges, Euler paths and flows</h3>
   <p>Four further DFS-era ideas come up in senior interviews, usually as "do you know this exists and when it applies" rather than as code from memory.</p>
-  <ul>
-    <li><strong>Strongly connected components (SCCs).</strong> In a directed graph, an SCC is a maximal set of vertices that can all reach each other. Contracting each SCC to one vertex always yields a DAG (the <em>condensation</em>), so SCCs turn "a graph with cycles" into "a DAG of cyclic clusters": that is how you find groups of mutually dependent services or modules, then order the groups topologically. Kosaraju's algorithm runs two DFS passes: record finish order on G, then traverse the transpose in decreasing finish order; each tree of the second pass is one SCC. Tarjan's algorithm (1972) does it in one pass with low-link values. Both are \(O(V + E)\); §15 has an iterative Kosaraju.</li>
-    <li><strong>Bridges and articulation points.</strong> In an undirected graph, a bridge is an edge whose removal disconnects the graph; an articulation point is such a vertex. They are single points of failure in a network topology. One DFS computes, for each vertex, <code>disc</code> (discovery time) and <code>low</code> (the earliest discovery time reachable from its subtree using at most one back edge). Tree edge (p, u) is a bridge exactly when <code>low[u] &gt; disc[p]</code>: nothing below u can climb back above it without that edge. Exercise A8 implements this iteratively.</li>
-    <li><strong>Euler paths.</strong> A path using every <em>edge</em> exactly once (Euler's 1736 Königsberg question) exists in a connected directed graph iff every vertex has in-degree = out-degree, except possibly one start with one extra out-edge and one end with one extra in-edge. Hierholzer's algorithm builds it in \(O(E)\): walk unused edges until stuck, and emit vertices in post-order. Contrast Hamiltonian paths (every <em>vertex</em> once), which are NP-complete. Exercise C8 uses Hierholzer.</li>
-    <li><strong>Maximum flow and matching.</strong> Given edge capacities, the maximum flow from s to t equals the capacity of the minimum s–t cut (max-flow min-cut theorem, Ford and Fulkerson, 1956). Augmenting-path algorithms (Edmonds–Karp in \(O(VE^2)\), Dinic's faster in practice) solve it; bipartite matching (assigning workers to tasks, reviewers to pull requests) is a special case, with Hopcroft–Karp in \(O(E\sqrt{V})\). Coding interviews rarely ask for an implementation; recognising "this is bipartite matching or min cut" is the senior signal.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Cyclic clusters</span><h4>Strongly connected components (SCCs)</h4><p>In a directed graph, an SCC is a maximal set of vertices that can all reach each other. Contracting each SCC to one vertex always yields a DAG (the <em>condensation</em>), so SCCs turn "a graph with cycles" into "a DAG of cyclic clusters": that is how you find groups of mutually dependent services or modules, then order the groups topologically. Kosaraju's algorithm runs two DFS passes: record finish order on G, then traverse the transpose in decreasing finish order; each tree of the second pass is one SCC. Tarjan's algorithm (1972) does it in one pass with low-link values. Both are \(O(V + E)\); §15 has an iterative Kosaraju.</p></div>
+    <div class="sb-step"><span class="sb-tag">Single points of failure</span><h4>Bridges and articulation points</h4><p>In an undirected graph, a bridge is an edge whose removal disconnects the graph; an articulation point is such a vertex. They are single points of failure in a network topology. One DFS computes, for each vertex, <code>disc</code> (discovery time) and <code>low</code> (the earliest discovery time reachable from its subtree using at most one back edge). Tree edge (p, u) is a bridge exactly when <code>low[u] &gt; disc[p]</code>: nothing below u can climb back above it without that edge. Exercise A8 implements this iteratively.</p></div>
+    <div class="sb-step"><span class="sb-tag">Every edge once</span><h4>Euler paths</h4><p>A path using every <em>edge</em> exactly once (Euler's 1736 Königsberg question) exists in a connected directed graph iff every vertex has in-degree = out-degree, except possibly one start with one extra out-edge and one end with one extra in-edge. Hierholzer's algorithm builds it in \(O(E)\): walk unused edges until stuck, and emit vertices in post-order. Contrast Hamiltonian paths (every <em>vertex</em> once), which are NP-complete. Exercise C8 uses Hierholzer.</p></div>
+    <div class="sb-step"><span class="sb-tag">Capacities and cuts</span><h4>Maximum flow and matching</h4><p>Given edge capacities, the maximum flow from s to t equals the capacity of the minimum s–t cut (max-flow min-cut theorem, Ford and Fulkerson, 1956). Augmenting-path algorithms (Edmonds–Karp in \(O(VE^2)\), Dinic's faster in practice) solve it; bipartite matching (assigning workers to tasks, reviewers to pull requests) is a special case, with Hopcroft–Karp in \(O(E\sqrt{V})\). Coding interviews rarely ask for an implementation; recognising "this is bipartite matching or min cut" is the senior signal.</p></div>
+  </div>
 </section>
 
 <section id="internals">
@@ -628,6 +689,13 @@ sequenceDiagram
     </tbody>
   </table></div>
   <p>Memory per edge in an object-based adjacency list is dominated by object headers: a <code>record Edge(int from, int to, long weight)</code> is about 32 bytes with compressed oops, plus a 4-byte reference in the <code>ArrayList</code>'s array, versus 4 bytes per edge (8 with weights) in CSR. At \(10^7\) edges that is roughly 360 MB versus 40–80 MB. <span class="tag illus">Illustrative</span> (exact sizes depend on JVM flags; measure with JOL).</p>
+  <div class="infographic">
+    <p class="ig-title">Sizing numbers to check before you code</p>
+    <div class="ig-item"><b>~32 B</b><span class="ig-unit">per <code>Edge</code> record</span><p>With compressed oops, plus a 4-byte reference in the <code>ArrayList</code>'s array, versus 4 bytes per edge (8 with weights) in CSR.</p></div>
+    <div class="ig-item"><b>360 MB</b><span class="ig-unit">vs 40–80 MB at 10<sup>7</sup> edges</span><p>Roughly what an object-based adjacency list costs against CSR (illustrative; measure with JOL).</p></div>
+    <div class="ig-item"><b>1.25 × 10<sup>8</sup></b><span class="ig-unit">Floyd-Warshall at V = 500</span><p>Inner iterations, about a tenth of a second in Java; \(V = 5{,}000\) means \(1.25 \times 10^{11}\), far too slow (§6.7).</p></div>
+    <div class="ig-item"><b>≤ 4</b><span class="ig-unit">inverse Ackermann α(n)</span><p>For any \(n\) that fits in the physical universe, so union-find with both heuristics is effectively constant time (§6.5).</p></div>
+  </div>
 </section>
 
 <section id="code">

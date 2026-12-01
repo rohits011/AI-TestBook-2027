@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> <a href="p2-02-scaling-traffic.html">Chapter 2 (load balancers, gateways)</a>, <a href="p2-06-consistency-transactions.html">Chapter 6 (sagas, idempotency, consensus)</a>, <a href="p2-07-kafka-event-driven.html">Chapter 7 (event-driven integration)</a>.</li>
     <li><strong>You will be able to:</strong> decide between a modular monolith and microservices; draw service boundaries from bounded contexts; pick sync or async integration per interaction; version APIs; compare client-side, server-side and Kubernetes discovery and decide whether you need a mesh; configure Resilience4j correctly (and explain its sliding windows and states); compute timeouts and retry budgets; design load shedding and backpressure; and implement distributed locks that remain correct under GC pauses using fencing tokens.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph EDGE["Edge"]
+    U["User request"]
+    GW["Gateway sheds load ❶"]
+  end
+  subgraph CALLER["Calling service: resilience layers"]
+    RT["Budgeted retry, jitter ❷"]
+    CB["Circuit breaker ❸"]
+    TL["Per-attempt timeout ❹"]
+    BH["Bulkhead permit ❺"]
+    FB["Fallback or fail fast"]
+  end
+  subgraph DEPS["Owner service and its data"]
+    SVC["Dependency service"]
+    LK["Lock service lease"]
+    ST[("Storage checks fencing token ❻")]
+  end
+  U --> GW
+  GW -->|"admitted"| RT
+  RT --> CB
+  CB -->|"closed or half-open"| TL
+  CB -->|"open"| FB
+  TL --> BH
+  BH -->|"permit"| SVC
+  BH -->|"full"| FB
+  SVC -->|"acquire lock"| LK
+  LK -->|"grant with token"| SVC
+  SVC -->|"write with token"| ST
+  class U client
+  class GW,LK infra
+  class RT,TL,SVC service
+  class CB,BH decision
+  class FB risk
+  class ST data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Shed early.</b> A server under overload should reject excess work early and cheaply (HTTP 503 or 429), and shedding should happen as early in the stack as possible: gateway, then service ingress (§3.14).</li>
+    <li><b>Retry with a budget.</b> Retry only idempotent operations and transient errors, with exponential backoff and jitter, at one layer, and cap retries as a fraction of normal traffic with a retry budget (§3.9, §3.10).</li>
+    <li><b>Trip the breaker.</b> When the failure or slow-call rate exceeds a threshold over a sliding window, the breaker trips OPEN and calls fail immediately or go to a fallback, turning slow failure into fast failure (§3.11, §4.2).</li>
+    <li><b>Bound each attempt.</b> In Resilience4j's default order the time limiter bounds each individual attempt, not the total; per-call timeouts come from the dependency's measured latency and must fit the caller's deadline (§3.8, §4.3).</li>
+    <li><b>Isolate with bulkheads.</b> Concurrency limits per dependency stop one saturated dependency from consuming every thread or connection (§3.12, §4.4).</li>
+    <li><b>Fence the write.</b> No lease-based lock is enough for correctness on its own; the protected resource rejects writes carrying a token older than one it has already seen (§3.16, §4.7).</li>
+  </ol>
+  <figcaption>The big picture: one request's path through the resilience toolkit, from load shedding at the edge through retries, breaker, timeout and bulkhead to a dependency whose storage only accepts fenced writes.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -156,6 +209,13 @@ timeline
 
   <h3>3.10 Retry budgets</h3>
   <p>A retry budget caps retries as a fraction of normal traffic, so that retries can never amplify an outage by more than a fixed factor. Google's SRE book describes a per-request cap (e.g., at most 3 attempts) combined with a per-client budget where retries must stay below about 10% of requests; Finagle and Linkerd implement budgets as token buckets that earn a fraction of a token per successful request and spend one per retry. When the budget is empty, fail fast. Budgets protect a recovering service from a retry storm, which per-request retry limits alone do not.</p>
+  <div class="infographic">
+    <p class="ig-title">Why synchronous chains and stacked retries hurt</p>
+    <div class="ig-item"><b>≈ 99.5%</b><span class="ig-unit">five services at 99.9%</span><p>A request that synchronously traverses five services each at 99.9% is at most \( 0.999^5 \approx 99.5\% \) available (§3.4).</p></div>
+    <div class="ig-item"><b>256</b><span class="ig-unit">attempts from one failure</span><p>If the mesh, the HTTP client, the service code and the caller's caller each retry 3 times, a single failure at depth 4 can produce \( 4^4 = 256 \) attempts (§3.9).</p></div>
+    <div class="ig-item"><b>~10%</b><span class="ig-unit">retry budget</span><p>Google's SRE book combines a per-request cap (e.g., at most 3 attempts) with a per-client budget where retries must stay below about 10% of requests (§3.10).</p></div>
+    <div class="ig-item"><b>~18%</b><span class="ig-unit">pages with a slow call</span><p>A page that calls 20 services in parallel, each with a 1% chance of a slow response, sees at least one slow call about 18% of the time, \(1 - 0.99^{20}\) (§3.19).</p></div>
+  </div>
 
   <h3>3.11 Circuit breakers</h3>
   <p>A circuit breaker wraps calls to a dependency and tracks outcomes. While the failure rate (or slow-call rate) is below a threshold, it is <strong>CLOSED</strong> and calls pass. When the threshold is exceeded over a sliding window, it trips <strong>OPEN</strong>: calls fail immediately (or go to a fallback) without touching the dependency, which frees the caller's threads and gives the dependency room to recover. After a wait duration it becomes <strong>HALF_OPEN</strong> and lets a limited number of trial calls through; if they succeed it closes, otherwise it reopens. The breaker turns slow failure into fast failure, the key to stopping cascades.</p>
@@ -188,8 +248,13 @@ timeline
 
   <h3>3.18 API gateways, backends for frontends, and queries that span services</h3>
   <p>Once a monolith is split, two questions come up quickly: who answers the outside world, and how do you answer a question whose data now lives in four services?</p>
-  <p>An <strong>API gateway</strong> is the single entry point for external clients. It handles concerns that every request needs and that no domain service should reimplement: TLS termination, authentication (validating a JWT or session and passing a trusted identity downstream), coarse rate limiting and load shedding, request routing by path or header, request size limits, and edge observability. Spring Cloud Gateway, Envoy-based gateways and managed cloud gateways all fill this role. The design rule is to keep business logic out of it. A gateway that starts orchestrating domain calls becomes a shared monolith that every team must change, and it fails for everyone at once.</p>
-  <p>A <strong>backend for frontend (BFF)</strong> is a thin service owned by a client team (web, iOS, partner API) that shapes responses for that client: it calls several domain services, aggregates and trims the results, and absorbs client-specific versioning. It exists because a mobile app on a slow network wants one round trip that returns exactly what the screen shows, while the web app wants something different. The cost is one more service per client type. The benefit is that domain services keep clean, general APIs, and client teams can change their aggregation without negotiating with five backend teams.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Shared edge, no business logic</span><h4>API gateway</h4>
+  <p>An <strong>API gateway</strong> is the single entry point for external clients. It handles concerns that every request needs and that no domain service should reimplement: TLS termination, authentication (validating a JWT or session and passing a trusted identity downstream), coarse rate limiting and load shedding, request routing by path or header, request size limits, and edge observability. Spring Cloud Gateway, Envoy-based gateways and managed cloud gateways all fill this role. The design rule is to keep business logic out of it. A gateway that starts orchestrating domain calls becomes a shared monolith that every team must change, and it fails for everyone at once.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Owned by one client team</span><h4>Backend for frontend</h4>
+  <p>A <strong>backend for frontend (BFF)</strong> is a thin service owned by a client team (web, iOS, partner API) that shapes responses for that client: it calls several domain services, aggregates and trims the results, and absorbs client-specific versioning. It exists because a mobile app on a slow network wants one round trip that returns exactly what the screen shows, while the web app wants something different. The cost is one more service per client type. The benefit is that domain services keep clean, general APIs, and client teams can change their aggregation without negotiating with five backend teams.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 flowchart LR
@@ -324,7 +389,14 @@ flowchart LR
   <p>Checking "do I still hold the lock?" before writing does not help: the pause can occur between the check and the write. The only robust fix is for the <em>storage</em> to reject A's write. With a fencing token, the lock service returns token 33 to A and token 34 to B; storage remembers it has seen 34 and rejects any write carrying 33. Redis's <code>SET NX</code> does not produce such a token; consensus systems do (etcd revisions, ZooKeeper zxids), and so does a database sequence.</p>
 
   <h3>4.8 etcd and ZooKeeper locks</h3>
-  <p><strong>etcd:</strong> the client creates a lease with a TTL and keeps it alive; it creates a key under a lock prefix attached to the lease; the key with the lowest <em>create revision</em> under the prefix holds the lock, others watch the key just before theirs. The holder's create revision is globally monotonic, so it is a valid fencing token. If the client dies, the lease expires and its key disappears. <strong>ZooKeeper:</strong> create an <em>ephemeral sequential</em> znode under <code>/locks/report-42</code>; if yours has the lowest sequence number you hold the lock; otherwise watch the next-lower node (avoiding herd effects). The ephemeral node disappears when the session expires. Both still suffer from the "paused holder" problem; both give you a monotonic token to fence with.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Lease plus create revision</span><h4>etcd</h4>
+  <p><strong>etcd:</strong> the client creates a lease with a TTL and keeps it alive; it creates a key under a lock prefix attached to the lease; the key with the lowest <em>create revision</em> under the prefix holds the lock, others watch the key just before theirs. The holder's create revision is globally monotonic, so it is a valid fencing token. If the client dies, the lease expires and its key disappears.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Ephemeral sequential znode</span><h4>ZooKeeper</h4>
+  <p><strong>ZooKeeper:</strong> create an <em>ephemeral sequential</em> znode under <code>/locks/report-42</code>; if yours has the lowest sequence number you hold the lock; otherwise watch the next-lower node (avoiding herd effects). The ephemeral node disappears when the session expires.</p></div>
+  </div>
+  <p>Both still suffer from the "paused holder" problem; both give you a monotonic token to fence with.</p>
 
   <h3>4.9 PostgreSQL advisory locks</h3>
   <p>Advisory locks are application-defined locks keyed by a 64-bit integer (or two 32-bit ones), managed by PostgreSQL's lock manager. <code>pg_try_advisory_lock(k)</code> returns immediately; <code>pg_advisory_lock(k)</code> waits; session-level locks persist until released or the connection ends; <code>pg_advisory_xact_lock(k)</code> is released automatically at transaction end, which is safer with connection pools (a session-level lock on a pooled connection can leak to the next borrower if not released). Because the lock lives in the same database as the data, you can combine it with the write in one transaction, which sidesteps the fencing problem for writes to that database: if the session dies, its transaction aborts.</p>
@@ -426,16 +498,16 @@ stateDiagram-v2
   </figure>
   <p><strong>What to try:</strong> raise the dependency's failure rate gradually and watch the moment the breaker trips relative to the threshold and window size; then shrink the window and see it react faster but also trip on short blips. Let the wait duration elapse with the dependency still failing to see HALF_OPEN fail back to OPEN, then heal the dependency and watch trial calls close it. Note how many calls actually reach the dependency while OPEN compared with a setup that has no breaker.</p>
 
-  <figure class="diagram">
+  <figure class="diagram annotated">
 <pre class="mermaid">
 flowchart LR
-  REQ[Incoming request] --> SH{"Shed? in-flight over limit or deadline passed"}
+  REQ[Incoming request] --> SH{"❶ Shed? in-flight over limit or deadline passed"}
   SH -->|yes| R503["503 / 429 fast"]
-  SH -->|no| RT["Retry (budgeted, jittered, idempotent only)"]
-  RT --> CB{"Circuit breaker"}
-  CB -->|open| FB["Fallback or fail fast"]
+  SH -->|no| RT["❷ Retry (budgeted, jittered, idempotent only)"]
+  RT --> CB{"❸ Circuit breaker"}
+  CB -->|open| FB["❺ Fallback or fail fast"]
   CB -->|"closed or half-open trial"| TL["Time limiter (per-attempt timeout)"]
-  TL --> BH{"Bulkhead permit?"}
+  TL --> BH{"❹ Bulkhead permit?"}
   BH -->|no| FB
   BH -->|yes| DEP[(Dependency)]
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
@@ -449,6 +521,13 @@ flowchart LR
   class R503,FB risk
   class DEP data
 </pre>
+  <ol class="annotations">
+    <li><b>Shed at ingress.</b> Concurrency limits and queue-time limits reject excess work early and cheaply with 503 or 429 (§3.14).</li>
+    <li><b>Retry outermost.</b> Each retry attempt passes through the circuit breaker and is recorded individually (§4.3).</li>
+    <li><b>Breaker decides.</b> When the breaker is open, <code>CallNotPermittedException</code> reaches the retry, which should be configured not to retry it (§4.3).</li>
+    <li><b>Bulkhead permit.</b> <code>SemaphoreBulkhead</code> waits up to <code>maxWaitDuration</code> (default 0) and otherwise throws <code>BulkheadFullException</code> (§4.4).</li>
+    <li><b>Cheap fallback.</b> Fallbacks must be cheap, local and well tested; a fallback that calls another remote service just moves the failure (§3.13).</li>
+  </ol>
   <figcaption>Figure 8.8 — Layered resilience on an outbound call path, in Resilience4j's default decorator order.</figcaption>
   </figure>
   <p><strong>Reading the diagram:</strong> shedding at ingress protects the service itself; the decorators protect the dependency and the service's resources from each other. Each layer converts a slow or failing situation into a fast, explicit outcome. Fallback is reached from two places (breaker open, bulkhead full), so it must be cheap and must not call the same dependency.</p>
@@ -488,6 +567,10 @@ xychart-beta
   y-axis "Downtime per month (minutes)" 0 --> 240
   bar [22, 216]
 </pre>
+  <ul class="chart-notes">
+    <li><b>22 min</b> of downtime per month for one service at 99.95%.</li>
+    <li><b>216 min</b> (about 3.6 hours) per month for ten services in series, \( 0.9995^{10} \approx 99.5\% \).</li>
+  </ul>
   <figcaption>Figure 8.10 — Serial availability from §6.1: about 22 minutes per month for one service at 99.95% versus about 3.6 hours (216 minutes) for ten in series at \( 0.9995^{10} \approx 99.5\% \).</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> a request that needs ten synchronous hops inherits roughly ten times the downtime of any one of them, even though every individual service meets the same SLO.</p>
@@ -502,6 +585,10 @@ xychart-beta
   y-axis "Calls to the bottom dependency" 0 --> 90
   bar [81, 1.46]
 </pre>
+  <ul class="chart-notes">
+    <li><b>81</b> calls for one user request with 3 attempts per layer across 4 layers, \( 3^{4} \).</li>
+    <li><b>≈ 1.46</b> calls with a 10% retry budget per layer, \( 1.1^{4} \): bounded, regardless of failure rate.</li>
+  </ul>
   <figcaption>Figure 8.11 — Retry amplification from §6.2: \( r^{d} = 3^{4} = 81 \) calls versus \( (1+\beta)^{d} = 1.1^{4} \approx 1.46 \) with a 10% retry budget.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the second bar is barely visible, which is the point. Per-attempt retry counts compound multiplicatively across layers; a ratio-based budget caps the extra load at each layer, so the product stays close to 1.</p>

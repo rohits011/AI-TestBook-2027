@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> Chapter 6.1 (means, variances, norms, conditional probability). Working pandas and NumPy.</li>
     <li><strong>You will be able to:</strong> choose and justify imputation, outlier, scaling and encoding strategies; engineer datetime, text, ratio and aggregate features; select features; handle class imbalance with weights, resampling and thresholds; split data without leakage (random, stratified, grouped, temporal); and package everything in a scikit-learn <code>Pipeline</code>/<code>ColumnTransformer</code> that serialises as one artifact.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph SRC["Raw data"]
+    RAW["Raw rows: nulls, typos, scales"]
+    EV[("Event log, as-of joins ❶")]
+  end
+  VAL["Schema validation ❷"]
+  SPL{"Split first ❸"}
+  subgraph PIPE["Pipeline fitted on train only ❹"]
+    NUM["Numeric: impute, scale"]
+    CAT["Categorical: impute, encode"]
+    CT["ColumnTransformer matrix"]
+    MOD["Estimator"]
+  end
+  ART[("One serialised artifact ❺")]
+  TEST["Test set, touched once"]
+  SRV["Serving: transform only ❻"]
+  RAW --> VAL --> SPL
+  EV -->|"point-in-time features"| SPL
+  SPL -->|"training rows"| NUM
+  SPL -->|"training rows"| CAT
+  NUM --> CT
+  CAT --> CT
+  CT --> MOD --> ART
+  SPL -.->|"held out"| TEST
+  ART -->|"score once"| TEST
+  ART --> SRV
+  class RAW client
+  class EV data
+  class VAL,SPL decision
+  class NUM,CAT,CT,MOD service
+  class ART data
+  class TEST risk
+  class SRV infra
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Point-in-time joins.</b> For each label row, take the latest feature value whose event time ≤ t<sub>0</sub>; a plain join on the latest snapshot is the most common source of temporal leakage in production ML (§4.6).</li>
+    <li><b>Validate the contract.</b> Preprocessing is an input-validation and transformation layer with a strict contract; schema validation is the Bean Validation of DataFrames (§1, §7.2).</li>
+    <li><b>Split to simulate the future.</b> The right split mirrors how production differs from training: random, stratified, grouped or temporal (§3.11).</li>
+    <li><b>Fit on training data only.</b> <code>fit</code> learns state from data and <code>transform</code> applies that frozen state; inside cross-validation the whole pipeline is refit on each training fold (§4.1, §4.2).</li>
+    <li><b>One artifact.</b> A <code>Pipeline</code> with a <code>ColumnTransformer</code> routes numeric and categorical columns through their own sub-pipelines and serialises as one artifact (§3.13).</li>
+    <li><b>Identical at serving.</b> The fitted transformer must never be recomputed at request time; it can be exported to ONNX and run from a Spring service (§4.1, §7.8).</li>
+  </ol>
+  <figcaption>The big picture: preprocessing as a leak-proof pipeline, from raw and point-in-time data through validation and an early split to a pipeline fitted on training rows only, serialised once and reused unchanged for the test set and for serving.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -94,11 +146,11 @@ timeline
 
   <h3>3.2 Missing values: mechanisms first</h3>
   <p>Why a value is missing determines what you may do about it. Rubin's three mechanisms:</p>
-  <ul>
-    <li><strong>MCAR (missing completely at random)</strong>: missingness unrelated to anything, e.g. a sensor dropping 1% of readings at random. Dropping rows loses data but does not bias.</li>
-    <li><strong>MAR (missing at random)</strong>: missingness depends on <em>observed</em> columns, e.g. income missing more often for younger users, and age is recorded. Imputation conditioned on age can remove the bias.</li>
-    <li><strong>MNAR (missing not at random)</strong>: missingness depends on the missing value itself, e.g. high earners decline to state income. No imputation from observed data fully fixes this; the fact of missingness is itself informative.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Unrelated</span><h4>MCAR</h4><p><strong>MCAR (missing completely at random)</strong>: missingness unrelated to anything, e.g. a sensor dropping 1% of readings at random. Dropping rows loses data but does not bias.</p></div>
+    <div class="sb-step"><span class="sb-tag">Depends on observed</span><h4>MAR</h4><p><strong>MAR (missing at random)</strong>: missingness depends on <em>observed</em> columns, e.g. income missing more often for younger users, and age is recorded. Imputation conditioned on age can remove the bias.</p></div>
+    <div class="sb-step"><span class="sb-tag">Depends on itself</span><h4>MNAR</h4><p><strong>MNAR (missing not at random)</strong>: missingness depends on the missing value itself, e.g. high earners decline to state income. No imputation from observed data fully fixes this; the fact of missingness is itself informative.</p></div>
+  </div>
   <p>Practical consequence: in real systems missingness is often informative ("no previous orders" for new customers), so the best default is <strong>impute plus a missing-indicator column</strong>. The model can then learn both a reasonable value and the signal "this was missing".</p>
   <p>Imputation strategies, in increasing sophistication:</p>
   <div class="table-wrap"><table>
@@ -122,12 +174,14 @@ timeline
 
   <h3>3.4 Scaling and normalisation</h3>
   <p>Scaling puts features on comparable ranges. Four common transformers, each with intuition and an example on incomes [30k, 45k, 60k, 1,000k]:</p>
-  <p><strong>Standardisation</strong> (<code>StandardScaler</code>): subtract the mean, divide by the standard deviation, so the result has mean 0 and variance 1. Intuition: express each value as "how many standard deviations from typical". With mean 283.75k and sd ≈ 414k, the values become about [−0.61, −0.57, −0.54, 1.73]. The single outlier compresses everyone else into a tiny range.</p>
-  \[ z = \frac{x - \mu_{\text{train}}}{\sigma_{\text{train}}} \]
-  <p><strong>Min-max scaling</strong> (<code>MinMaxScaler</code>): map the training minimum to 0 and maximum to 1. Same example: [0, 0.015, 0.031, 1]. Even worse with outliers, and production values outside the training range land outside [0, 1].</p>
-  \[ x' = \frac{x - x_{\min}}{x_{\max} - x_{\min}} \]
-  <p><strong>Robust scaling</strong> (<code>RobustScaler</code>): subtract the median, divide by the IQR. Median 52.5k; with linear interpolation Q1 = 41.25k and Q3 = 295k, so IQR ≈ 253.75k: values ≈ [−0.09, −0.03, 0.03, 3.73]. The bulk keeps its spread; the outlier stays visibly extreme.</p>
-  <p><strong>Power/log transforms</strong> (<code>np.log1p</code>, <code>PowerTransformer</code> with Box-Cox or Yeo-Johnson): reshape skewed distributions to look more Gaussian. log10 of the incomes gives [4.48, 4.65, 4.78, 6.0]: the 33× ratio becomes a difference of about 1.5. Income, prices, counts and latencies are almost always better on a log scale.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Mean and sd</span><p><strong>Standardisation</strong> (<code>StandardScaler</code>): subtract the mean, divide by the standard deviation, so the result has mean 0 and variance 1. Intuition: express each value as "how many standard deviations from typical". With mean 283.75k and sd ≈ 414k, the values become about [−0.61, −0.57, −0.54, 1.73]. The single outlier compresses everyone else into a tiny range.</p>
+  \[ z = \frac{x - \mu_{\text{train}}}{\sigma_{\text{train}}} \]</div>
+  <div class="sb-step"><span class="sb-tag">Min to max</span><p><strong>Min-max scaling</strong> (<code>MinMaxScaler</code>): map the training minimum to 0 and maximum to 1. Same example: [0, 0.015, 0.031, 1]. Even worse with outliers, and production values outside the training range land outside [0, 1].</p>
+  \[ x' = \frac{x - x_{\min}}{x_{\max} - x_{\min}} \]</div>
+  <div class="sb-step"><span class="sb-tag">Median and IQR</span><p><strong>Robust scaling</strong> (<code>RobustScaler</code>): subtract the median, divide by the IQR. Median 52.5k; with linear interpolation Q1 = 41.25k and Q3 = 295k, so IQR ≈ 253.75k: values ≈ [−0.09, −0.03, 0.03, 3.73]. The bulk keeps its spread; the outlier stays visibly extreme.</p></div>
+  <div class="sb-step"><span class="sb-tag">Reshape the tail</span><p><strong>Power/log transforms</strong> (<code>np.log1p</code>, <code>PowerTransformer</code> with Box-Cox or Yeo-Johnson): reshape skewed distributions to look more Gaussian. log10 of the incomes gives [4.48, 4.65, 4.78, 6.0]: the 33× ratio becomes a difference of about 1.5. Income, prices, counts and latencies are almost always better on a log scale.</p></div>
+  </div>
   <p>Separately, <strong>row normalisation</strong> (<code>Normalizer</code>) scales each <em>row</em> to unit norm; it is for vectors where direction matters (TF-IDF documents, embeddings), not for tabular features.</p>
   <div class="table-wrap"><table>
     <thead><tr><th>Transformer</th><th>Centre / scale learned on train</th><th>Incomes [30k, 45k, 60k, 1,000k] become</th><th>Effect of the 1,000k outlier</th></tr></thead>
@@ -204,12 +258,12 @@ timeline
 
   <h3>3.11 Train, validation and test splits</h3>
   <p>The purpose of splitting is to <em>simulate the future</em>: the test set stands in for data the model will see after deployment. So the right split mirrors how production differs from training:</p>
-  <ul>
-    <li><strong>Random split</strong> (e.g. 70/15/15): fine when rows are i.i.d. and the future looks like the past.</li>
-    <li><strong>Stratified split</strong>: preserves class proportions in each part. Essential for imbalanced classification; with 1% positives and a 1,000-row test set, a random split could plausibly give 4 or 16 positives.</li>
-    <li><strong>Group split</strong> (<code>GroupShuffleSplit</code>, <code>GroupKFold</code>): all rows of one user/patient/device go to the same side. Otherwise the model memorises the user and the test score measures recognition, not generalisation.</li>
-    <li><strong>Temporal split</strong>: train on the past, validate on later, test on the latest period, with a gap if labels mature slowly. Mandatory for forecasting, fraud, churn, recommendation: anything where the world drifts.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">i.i.d. rows</span><h4>Random</h4><p><strong>Random split</strong> (e.g. 70/15/15): fine when rows are i.i.d. and the future looks like the past.</p></div>
+    <div class="sb-step"><span class="sb-tag">Imbalanced classes</span><h4>Stratified</h4><p><strong>Stratified split</strong>: preserves class proportions in each part. Essential for imbalanced classification; with 1% positives and a 1,000-row test set, a random split could plausibly give 4 or 16 positives.</p></div>
+    <div class="sb-step"><span class="sb-tag">Repeated entities</span><h4>Grouped</h4><p><strong>Group split</strong> (<code>GroupShuffleSplit</code>, <code>GroupKFold</code>): all rows of one user/patient/device go to the same side. Otherwise the model memorises the user and the test score measures recognition, not generalisation.</p></div>
+    <div class="sb-step"><span class="sb-tag">Drifting world</span><h4>Temporal</h4><p><strong>Temporal split</strong>: train on the past, validate on later, test on the latest period, with a gap if labels mature slowly. Mandatory for forecasting, fraud, churn, recommendation: anything where the world drifts.</p></div>
+  </div>
   <p>Roles: the <strong>training</strong> set fits parameters, including preprocessing statistics; the <strong>validation</strong> set (or cross-validation folds) chooses hyperparameters, features and thresholds; the <strong>test</strong> set is touched once, at the end, to estimate production performance. Every time you look at test results and change something, the test set becomes a validation set and its estimate becomes optimistic.</p>
 
   <h3>3.12 Data leakage</h3>
@@ -790,14 +844,19 @@ record Applicant(Float age, float hoursPerWeek, String workclass) {}</code></pre
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Uber Michelangelo: a shared feature store</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Shared features</span><h3>9.1 Uber Michelangelo: a shared feature store</h3>
   <p><span class="tag fact">Verified</span> Uber's 2017 description of Michelangelo explains that a large part of the platform's value came from a centralised feature store, in which teams register and share features, computed in batch and near-real-time, available both for offline training and for online low-latency serving, so that the same feature definitions are used in both places. The worked example is UberEATS estimated delivery time. Source: <a href="https://www.uber.com/blog/michelangelo-machine-learning-platform/">"Meet Michelangelo: Uber's Machine Learning Platform"</a>.</p>
-  <h3>9.2 Airbnb Chronon: point-in-time correctness as a platform feature</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Point-in-time platform</span><h3>9.2 Airbnb Chronon: point-in-time correctness as a platform feature</h3>
   <p><span class="tag fact">Verified</span> Airbnb open-sourced Chronon, its feature platform, in April 2024. Its stated purpose is to let ML practitioners define features once and have the platform produce both point-in-time-correct training data and low-latency online serving values, along with monitoring of training-serving consistency. Stripe has published how it adapted Chronon for its own feature platform. Sources: <a href="https://medium.com/airbnb-engineering/chronon-airbnbs-ml-feature-platform-is-now-open-source-d9c4dba859e8">Airbnb Tech Blog announcement</a>, <a href="https://github.com/airbnb/chronon">github.com/airbnb/chronon</a>, <a href="https://stripe.com/blog/shepherd-how-stripe-adapted-chronon-to-scale-ml-feature-development">Stripe: Shepherd</a>.</p>
-  <h3>9.3 Google: technical debt and data validation</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Pipeline jungles</span><h3>9.3 Google: technical debt and data validation</h3>
   <p><span class="tag fact">Verified</span> Sculley et al. (NeurIPS 2015) describe ML-specific debt such as "pipeline jungles" (sprawling, ad-hoc preprocessing glue), unstable data dependencies, and undeclared consumers, arguing that preprocessing code accrues maintenance cost faster than model code. Google's TFX later productised schema-based data validation (TensorFlow Data Validation), which infers a schema from training data and checks new data for anomalies and training/serving skew. Sources: <a href="https://papers.nips.cc/paper/5656-hidden-technical-debt-in-machine-learning-systems">Hidden Technical Debt in Machine Learning Systems</a>; <a href="https://www.tensorflow.org/tfx/guide/tfdv">TFX guide: TensorFlow Data Validation</a>.</p>
-  <h3>9.4 A composite leakage incident</h3>
-  <p><span class="tag illus">Illustrative</span> A team builds a churn model on a customer table snapshot. Validation ROC-AUC is 0.97. In production, it is 0.66. Root cause: the snapshot's <code>plan_status</code> and <code>last_support_contact</code> columns were overwritten when customers cancelled, so for churned customers they reflected the cancellation process itself. The fix was architectural: rebuild training data from the event log with point-in-time joins at a fixed "prediction date" for each customer, and add a test asserting that every feature timestamp is strictly before the label's reference time. This pattern (a mutable table masquerading as history) is the most common leakage story the author has encountered <span class="tag opinion">Opinion</span>.</p>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Leakage</span><h3>9.4 A composite leakage incident</h3>
+  <p><span class="tag illus">Illustrative</span> A team builds a churn model on a customer table snapshot. Validation ROC-AUC is 0.97. In production, it is 0.66. Root cause: the snapshot's <code>plan_status</code> and <code>last_support_contact</code> columns were overwritten when customers cancelled, so for churned customers they reflected the cancellation process itself. The fix was architectural: rebuild training data from the event log with point-in-time joins at a fixed "prediction date" for each customer, and add a test asserting that every feature timestamp is strictly before the label's reference time. This pattern (a mutable table masquerading as history) is the most common leakage story the author has encountered <span class="tag opinion">Opinion</span>.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> Chapter 11.1; you have used <code>spring-boot-starter-oauth2-resource-server</code> or <code>oauth2Login()</code> at least once.</li>
     <li><strong>You will be able to:</strong> choose and configure password hashing; design MFA/passkey rollout; harden cookie sessions; pick the correct OAuth 2.0 grant for any client; explain RFC 9700's recommendations; validate JWTs safely in Java, Python and Go; choose between JWT and opaque tokens; design RBAC, ABAC and ReBAC authorization; run a Spring Authorization Server.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph UA["User agent"]
+    B["User's browser"]
+  end
+  subgraph CL["Client: backend-for-frontend"]
+    BFF["BFF stores verifier, state, nonce ❶"]
+    SC["HttpOnly session cookie ❹"]
+  end
+  subgraph AS["Authorization server"]
+    AZ["Authorize: login, MFA, passkey ❷"]
+    TK["Token endpoint checks PKCE ❸"]
+    J["JWKS public keys"]
+  end
+  subgraph RS["Resource server"]
+    V["Validate JWT: alg, iss, aud, exp ❺"]
+    Z["Authorize: RBAC, ABAC, ReBAC ❻"]
+    API["Protected resource"]
+  end
+  B -->|"login"| BFF
+  BFF -->|"redirect with code_challenge"| AZ
+  AZ -->|"code and state"| BFF
+  BFF -->|"code and code_verifier"| TK
+  TK -->|"access, refresh, ID tokens"| SC
+  B -.->|"cookie only"| SC
+  SC -->|"Bearer access token"| V
+  J -.->|"key by kid"| V
+  V --> Z
+  Z --> API
+  class B client
+  class BFF,SC service
+  class AZ,TK infra
+  class J data
+  class V,Z decision
+  class API service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Prepare PKCE.</b> The client generates a high-entropy <code>code_verifier</code>, computes <code>code_challenge = BASE64URL(SHA256(code_verifier))</code>, and stores it with <code>state</code> and <code>nonce</code> in the user's session (§4.1).</li>
+    <li><b>Authenticate the user.</b> The authorization server authenticates the user (password + MFA, passkey, upstream federation), checks the redirect URI by exact match, and returns a short-lived, single-use code (§4.1).</li>
+    <li><b>Redeem the code.</b> The authorization server recomputes <code>SHA256(code_verifier)</code> and compares it with the stored challenge, so an attacker who intercepted the code cannot redeem it (§4.1).</li>
+    <li><b>Keep tokens off the browser.</b> The BFF is the confidential OAuth client, holds tokens server-side, and gives the browser only an <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code> session cookie (§4.9).</li>
+    <li><b>Validate before trusting.</b> Pin the algorithm, take keys only from the issuer's JWKS, verify the signature, then check <code>iss</code>, <code>aud</code>, <code>exp</code> and <code>typ</code> (§4.3).</li>
+    <li><b>Then authorize.</b> Most real systems combine RBAC for admin functions, ownership/ReBAC for data, and ABAC conditions for context (§3.14).</li>
+  </ol>
+  <figcaption>The big picture: one login through authorization code + PKCE and a backend-for-frontend, then every API call validated and authorized at the resource server.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -41,20 +93,15 @@
 
 <section id="history">
   <h2>2. History: From /etc/passwd to Passkeys</h2>
-  <h3>2.1 Passwords and their storage</h3>
-  <p>Early Unix stored password hashes in a world-readable <code>/etc/passwd</code>. Robert Morris and Ken Thompson's 1979 paper "Password Security: A Case History" introduced salting and deliberately slow hashing (crypt based on DES iterated 25 times) — the two ideas behind every modern password hash. bcrypt followed in 1999 (Provos and Mazières, USENIX), scrypt in 2009 (Colin Percival), and Argon2 won the Password Hashing Competition in 2015 and was standardised as RFC 9106 in 2021. PBKDF2 (RFC 2898, 2000; updated in RFC 8018) remains the FIPS-approved option.</p>
-  <h3>2.2 Federated identity</h3>
-  <p>Kerberos (MIT, 1980s; v5 as RFC 1510 in 1993, later RFC 4120) introduced tickets issued by a trusted third party. In the enterprise web, SAML 2.0 (OASIS, 2005) became the standard for browser single sign-on using signed XML assertions — and still dominates B2B SSO. OAuth 1.0 emerged in 2007 from Twitter and others to stop users giving their passwords to third-party apps; it was published as RFC 5849 in 2010. OAuth 2.0 (RFC 6749, with bearer tokens in RFC 6750) followed in October 2012, simplifying OAuth 1.0 by relying on TLS instead of per-request signatures.</p>
-  <h3>2.3 Tokens and OpenID Connect</h3>
-  <p>The JOSE specifications — JWS (RFC 7515), JWE (RFC 7516), JWK (RFC 7517), JWA (RFC 7518) — and JWT (RFC 7519) were published in May 2015. OpenID Connect Core 1.0 was finalised by the OpenID Foundation in February 2014, built on OAuth 2.0 with JWT-format ID tokens. PKCE (RFC 7636, September 2015) was designed for mobile apps to protect the authorization code from interception. In 2015, a widely-read analysis by Tim McLean showed several JWT libraries accepting <code>alg: none</code> or confusing RSA and HMAC keys — leading to the JWT Best Current Practices (RFC 8725, February 2020).</p>
-  <h3>2.4 Hardening OAuth</h3>
-  <p>The Device Authorization Grant (RFC 8628, 2019) handled TVs and CLIs. Token introspection (RFC 7662, 2015) and revocation (RFC 7009, 2013) standardised token lifecycle. Mutual-TLS client authentication and certificate-bound tokens came in RFC 8705 (2020); DPoP (Demonstrating Proof of Possession, RFC 9449) in September 2023. The OAuth 2.0 Security Best Current Practice was published as <strong>RFC 9700 in January 2025</strong>, formally deprecating the implicit grant and the resource owner password credentials grant and requiring PKCE broadly. OAuth 2.1 consolidates these into a single document; <span class="tag version">Version-sensitive · checked Nov 2026</span> it is still an IETF Internet-Draft (draft-ietf-oauth-v2-1, revisions continuing through 2026), not yet an RFC.</p>
-  <h3>2.5 Phishing-resistant authentication</h3>
-  <p>The FIDO Alliance (founded 2012) produced U2F security keys; FIDO2, combining W3C Web Authentication (WebAuthn Level 1, a W3C Recommendation in March 2019) and CTAP, generalised it. In 2022 Apple, Google and Microsoft announced support for synced, multi-device FIDO credentials — "passkeys". NIST SP 800-63B Revision 4, finalised in July 2025, incorporates syncable authenticators and continues to favour phishing-resistant options.</p>
-  <h3>2.6 Authorization at scale</h3>
-  <p>Role-based access control was formalised by Ferraiolo and Kuhn at NIST (1992) and standardised as ANSI INCITS 359 (2004). XACML (OASIS, 2003) attempted standard attribute-based policies. Google's Zanzibar paper (USENIX ATC 2019) described a global relationship-based authorization system for Drive, YouTube and others, inspiring open-source ReBAC systems such as SpiceDB and OpenFGA. Open Policy Agent (2016, CNCF graduated 2021) and AWS's Cedar language (2023) popularised policy-as-code.</p>
-  <h3>2.7 In the Spring world</h3>
-  <p>Spring Security OAuth (the old <code>spring-security-oauth2</code> project with <code>@EnableAuthorizationServer</code>) was deprecated around 2019–2020 in favour of first-class OAuth2 client and resource-server support in Spring Security 5. Spring Authorization Server started in 2020 as a community-driven project, reached 1.0 in November 2022, and — as announced in September 2025 — has moved into Spring Security itself as of Spring Security 7.0 (same artifact ID, versioned with Spring Security). <span class="tag version">Version-sensitive · checked Nov 2026</span></p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Salt and slow hashing</span><h3>2.1 Passwords and their storage</h3><p>Early Unix stored password hashes in a world-readable <code>/etc/passwd</code>. Robert Morris and Ken Thompson's 1979 paper "Password Security: A Case History" introduced salting and deliberately slow hashing (crypt based on DES iterated 25 times) — the two ideas behind every modern password hash. bcrypt followed in 1999 (Provos and Mazières, USENIX), scrypt in 2009 (Colin Percival), and Argon2 won the Password Hashing Competition in 2015 and was standardised as RFC 9106 in 2021. PBKDF2 (RFC 2898, 2000; updated in RFC 8018) remains the FIPS-approved option.</p></div>
+    <div class="sb-step"><span class="sb-tag">Tickets, SAML, OAuth</span><h3>2.2 Federated identity</h3><p>Kerberos (MIT, 1980s; v5 as RFC 1510 in 1993, later RFC 4120) introduced tickets issued by a trusted third party. In the enterprise web, SAML 2.0 (OASIS, 2005) became the standard for browser single sign-on using signed XML assertions — and still dominates B2B SSO. OAuth 1.0 emerged in 2007 from Twitter and others to stop users giving their passwords to third-party apps; it was published as RFC 5849 in 2010. OAuth 2.0 (RFC 6749, with bearer tokens in RFC 6750) followed in October 2012, simplifying OAuth 1.0 by relying on TLS instead of per-request signatures.</p></div>
+    <div class="sb-step"><span class="sb-tag">JOSE, OIDC, PKCE</span><h3>2.3 Tokens and OpenID Connect</h3><p>The JOSE specifications — JWS (RFC 7515), JWE (RFC 7516), JWK (RFC 7517), JWA (RFC 7518) — and JWT (RFC 7519) were published in May 2015. OpenID Connect Core 1.0 was finalised by the OpenID Foundation in February 2014, built on OAuth 2.0 with JWT-format ID tokens. PKCE (RFC 7636, September 2015) was designed for mobile apps to protect the authorization code from interception. In 2015, a widely-read analysis by Tim McLean showed several JWT libraries accepting <code>alg: none</code> or confusing RSA and HMAC keys — leading to the JWT Best Current Practices (RFC 8725, February 2020).</p></div>
+    <div class="sb-step"><span class="sb-tag">RFC 9700 hardening</span><h3>2.4 Hardening OAuth</h3><p>The Device Authorization Grant (RFC 8628, 2019) handled TVs and CLIs. Token introspection (RFC 7662, 2015) and revocation (RFC 7009, 2013) standardised token lifecycle. Mutual-TLS client authentication and certificate-bound tokens came in RFC 8705 (2020); DPoP (Demonstrating Proof of Possession, RFC 9449) in September 2023. The OAuth 2.0 Security Best Current Practice was published as <strong>RFC 9700 in January 2025</strong>, formally deprecating the implicit grant and the resource owner password credentials grant and requiring PKCE broadly. OAuth 2.1 consolidates these into a single document; <span class="tag version">Version-sensitive · checked Nov 2026</span> it is still an IETF Internet-Draft (draft-ietf-oauth-v2-1, revisions continuing through 2026), not yet an RFC.</p></div>
+    <div class="sb-step"><span class="sb-tag">FIDO and passkeys</span><h3>2.5 Phishing-resistant authentication</h3><p>The FIDO Alliance (founded 2012) produced U2F security keys; FIDO2, combining W3C Web Authentication (WebAuthn Level 1, a W3C Recommendation in March 2019) and CTAP, generalised it. In 2022 Apple, Google and Microsoft announced support for synced, multi-device FIDO credentials — "passkeys". NIST SP 800-63B Revision 4, finalised in July 2025, incorporates syncable authenticators and continues to favour phishing-resistant options.</p></div>
+    <div class="sb-step"><span class="sb-tag">RBAC to ReBAC</span><h3>2.6 Authorization at scale</h3><p>Role-based access control was formalised by Ferraiolo and Kuhn at NIST (1992) and standardised as ANSI INCITS 359 (2004). XACML (OASIS, 2003) attempted standard attribute-based policies. Google's Zanzibar paper (USENIX ATC 2019) described a global relationship-based authorization system for Drive, YouTube and others, inspiring open-source ReBAC systems such as SpiceDB and OpenFGA. Open Policy Agent (2016, CNCF graduated 2021) and AWS's Cedar language (2023) popularised policy-as-code.</p></div>
+    <div class="sb-step"><span class="sb-tag">The Spring track</span><h3>2.7 In the Spring world</h3><p>Spring Security OAuth (the old <code>spring-security-oauth2</code> project with <code>@EnableAuthorizationServer</code>) was deprecated around 2019–2020 in favour of first-class OAuth2 client and resource-server support in Spring Security 5. Spring Authorization Server started in 2020 as a community-driven project, reached 1.0 in November 2022, and — as announced in September 2025 — has moved into Spring Security itself as of Spring Security 7.0 (same artifact ID, versioned with Spring Security). <span class="tag version">Version-sensitive · checked Nov 2026</span></p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -291,6 +338,21 @@ timeline
 
   <h3>4.6 JWT vs opaque tokens</h3>
   <p>JWTs: no per-request call to the AS, good for high-throughput microservices and cross-domain; but content is readable by any holder (privacy), revocation is delayed, and tokens grow with claims. Opaque tokens: immediately revocable, carry no data to leak, small; but every RS must introspect (latency, AS load, availability). A common hybrid is the <strong>phantom token</strong> pattern: clients receive opaque tokens; the API gateway introspects once and forwards a short-lived JWT to internal services. Spring supports both: <code>.jwt()</code> and <code>.opaqueToken()</code> on <code>oauth2ResourceServer</code>, and an <code>AuthenticationManagerResolver</code> to support both at once.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Self-contained, signed</span><h4>JWT access tokens</h4><ul>
+      <li>No per-request call to the AS</li>
+      <li>Good for high-throughput microservices and cross-domain</li>
+      <li>Content readable by any holder (privacy)</li>
+      <li>Revocation is delayed; tokens grow with claims</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Reference, introspected</span><h4>Opaque tokens</h4><ul>
+      <li>Immediately revocable</li>
+      <li>Carry no data to leak; small</li>
+      <li>Every RS must introspect: latency, AS load, availability</li>
+      <li>Phantom token hybrid: the gateway introspects once and forwards a short-lived JWT</li>
+    </ul></div>
+  </div>
 
   <h3>4.7 Refresh token rotation and reuse detection</h3>
   <p>With rotation, each refresh returns a <em>new</em> refresh token and invalidates the old one. If an old refresh token is presented again, the AS knows that either the client or an attacker holds a stolen copy, and revokes the whole token family, forcing re-authentication. Spring Authorization Server exposes <code>TokenSettings.reuseRefreshTokens(false)</code> to issue a new refresh token on every use.</p>
@@ -443,6 +505,13 @@ flowchart LR
   <p>Entropy in bits for a uniformly random string of length \( L \) from alphabet size \( A \): \( H = L \log_2 A \). A 43-character base64url PKCE verifier: \( 43 \times 6 = 258 \) bits. A 6-digit OTP: \( \log_2 10^6 \approx 19.9 \) bits — safe only because of short lifetime and attempt limits. Human passwords do not have uniform entropy; that is why breached-password checks matter more than composition rules.</p>
   <h3>6.4 Token lifetime vs exposure</h3>
   <p>If tokens are stolen at rate \( \lambda \) per day and each remains usable for lifetime \( L \) after theft (no revocation), expected attacker-usable token-time per day is \( \lambda L \). Halving lifetime halves exposure but doubles refresh traffic: refresh requests per second ≈ active sessions ÷ \( L \). <span class="tag illus">Illustrative</span> 200,000 concurrent sessions with 5-minute tokens ⇒ ≈ 667 refreshes/s at the AS; with 15-minute tokens ≈ 222/s. Pick \( L \) as a capacity and risk decision.</p>
+  <div class="infographic">
+    <p class="ig-title">The numbers behind §6.2–§6.4</p>
+    <div class="ig-item"><b>4×</b><span class="ig-unit">bcrypt cost 10 → 12</span><p>Each +1 of cost doubles the key-expansion work, so two steps make every guess four times slower.</p></div>
+    <div class="ig-item"><b>258 bits</b><span class="ig-unit">43-char PKCE verifier</span><p>43 base64url characters × 6 bits of entropy each.</p></div>
+    <div class="ig-item"><b>≈ 19.9 bits</b><span class="ig-unit">6-digit OTP</span><p>Safe only because of short lifetime and attempt limits.</p></div>
+    <div class="ig-item"><b>≈ 667/s</b><span class="ig-unit">refreshes at the AS</span><p>Illustrative: 200,000 concurrent sessions with 5-minute tokens; ≈ 222/s with 15-minute tokens.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 xychart-beta
@@ -451,6 +520,10 @@ xychart-beta
   y-axis "Refresh requests per second at the AS" 0 --> 700
   bar [667, 222]
 </pre>
+  <ul class="chart-notes">
+    <li><b>667/s</b> refresh requests at the authorization server with 5-minute access tokens for 200,000 sessions.</li>
+    <li><b>222/s</b> with 15-minute tokens: a third of the load, but three times the window in which a stolen token stays usable.</li>
+  </ul>
   <figcaption>Figure 2.7 — Illustrative: refreshes/s ≈ active sessions ÷ lifetime, using the 200,000-session example above.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> tripling the lifetime cuts authorization-server load to a third, but also triples the window in which a stolen token stays usable (\( \lambda L \)). The two bars are the two sides of the same capacity-versus-exposure decision.</p>
@@ -926,30 +999,24 @@ class TokenValidationTest {
 
 <section id="applications">
   <h2>8. Applications: Identity Architectures Teams Actually Run</h2>
-  <h3>8.1 B2C web + mobile</h3>
-  <p>One OIDC provider; web via BFF (Spring Boot or a gateway); mobile apps as public clients using authorization code + PKCE through the system browser (AppAuth libraries — never embedded web views, which let the app capture credentials); short access tokens with rotating refresh tokens; passkeys offered at sign-up and promoted at login; risk-based step-up (re-authentication or stronger factor) for payments and profile changes.</p>
-  <h3>8.2 B2B SaaS with enterprise SSO</h3>
-  <p>Customers bring their own IdP (Entra ID, Okta, Google Workspace) via OIDC or SAML; your IdP brokers federation (Keycloak identity brokering, Auth0 enterprise connections). Tokens carry a tenant/organisation claim derived from the federation connection — never from user input. SCIM (RFC 7644) provisions and deprovisions users so leavers lose access promptly. Authorization is per-tenant RBAC plus ownership/ReBAC inside the tenant.</p>
-  <h3>8.3 Microservices</h3>
-  <p>Edge validates user tokens; internal calls use either token exchange (user context preserved, narrow audience) or service identity (mTLS via a service mesh with SPIFFE IDs, or client credentials). Every service re-validates and authorizes; none trusts identity headers unless they are cryptographically bound (e.g. a signed internal JWT). The anti-pattern is a gateway that strips the token and forwards <code>X-User-Id</code>, so any internal caller can impersonate anyone.</p>
-  <h3>8.4 Machine identities and CLIs</h3>
-  <p>CI pipelines use OIDC workload identity federation (GitHub Actions OIDC tokens exchanged for cloud credentials) instead of long-lived keys. Developer CLIs use the device grant or a loopback-redirect authorization code flow with PKCE (RFC 8252 for native apps).</p>
-  <h3>8.5 Admin access</h3>
-  <p>Administrators authenticate with device-bound phishing-resistant credentials (hardware security keys), hold no standing admin rights (just-in-time elevation through an approval workflow), and their actions are audited separately. Break-glass accounts exist, are vaulted, and alert when used.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Consumers</span><h3>8.1 B2C web + mobile</h3><p>One OIDC provider; web via BFF (Spring Boot or a gateway); mobile apps as public clients using authorization code + PKCE through the system browser (AppAuth libraries — never embedded web views, which let the app capture credentials); short access tokens with rotating refresh tokens; passkeys offered at sign-up and promoted at login; risk-based step-up (re-authentication or stronger factor) for payments and profile changes.</p></div>
+    <div class="sb-step"><span class="sb-tag">Enterprise SSO</span><h3>8.2 B2B SaaS with enterprise SSO</h3><p>Customers bring their own IdP (Entra ID, Okta, Google Workspace) via OIDC or SAML; your IdP brokers federation (Keycloak identity brokering, Auth0 enterprise connections). Tokens carry a tenant/organisation claim derived from the federation connection — never from user input. SCIM (RFC 7644) provisions and deprovisions users so leavers lose access promptly. Authorization is per-tenant RBAC plus ownership/ReBAC inside the tenant.</p></div>
+    <div class="sb-step"><span class="sb-tag">Service to service</span><h3>8.3 Microservices</h3><p>Edge validates user tokens; internal calls use either token exchange (user context preserved, narrow audience) or service identity (mTLS via a service mesh with SPIFFE IDs, or client credentials). Every service re-validates and authorizes; none trusts identity headers unless they are cryptographically bound (e.g. a signed internal JWT). The anti-pattern is a gateway that strips the token and forwards <code>X-User-Id</code>, so any internal caller can impersonate anyone.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pipelines and CLIs</span><h3>8.4 Machine identities and CLIs</h3><p>CI pipelines use OIDC workload identity federation (GitHub Actions OIDC tokens exchanged for cloud credentials) instead of long-lived keys. Developer CLIs use the device grant or a loopback-redirect authorization code flow with PKCE (RFC 8252 for native apps).</p></div>
+    <div class="sb-step"><span class="sb-tag">Privileged users</span><h3>8.5 Admin access</h3><p>Administrators authenticate with device-bound phishing-resistant credentials (hardware security keys), hold no standing admin rights (just-in-time elevation through an approval workflow), and their actions are audited separately. Break-glass accounts exist, are vaulted, and alert when used.</p></div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Storm-0558 (2023): a stolen signing key and a validation gap <span class="tag fact">Verified</span></h3>
-  <p>In July 2023 Microsoft disclosed that a threat actor it tracked as Storm-0558 had used an acquired Microsoft account (MSA) <em>consumer</em> signing key to forge authentication tokens and access Outlook Web Access in Exchange Online and Outlook.com for about 25 organisations, including US government agencies. Microsoft reported that a token-validation issue allowed tokens signed with the consumer key to be accepted for enterprise (Azure AD) accounts. Its follow-up investigation concluded that the key most likely leaked into a crash dump in 2021 that later reached a debugging environment on the corporate network. The US Cyber Safety Review Board's 2024 report was sharply critical of Microsoft's security culture. Lessons for your systems: keys belong in HSM/KMS where they cannot be dumped; key scoping must be enforced by validators (which issuer, which key, which audience); and key rotation plus monitoring of token anomalies limits damage. Sources: <a href="https://msrc.microsoft.com/blog/2023/07/microsoft-mitigates-china-based-threat-actor-storm-0558-targeting-of-customer-email/">MSRC, July 2023</a>; <a href="https://msrc.microsoft.com/blog/2023/09/results-of-major-technical-investigations-for-storm-0558-key-acquisition/">MSRC, results of key-acquisition investigation</a>.</p>
-  <h3>9.2 JWT library vulnerabilities (2015) <span class="tag fact">Verified</span></h3>
-  <p>Tim McLean's 2015 write-up showed that several popular JWT libraries would accept tokens with <code>alg: none</code> and could be tricked into verifying an HS256 token using an RSA public key as the HMAC secret. Libraries were fixed, and the episode drove the "pin the algorithm, type the key" guidance later codified in RFC 8725. The lesson generalises: a security protocol whose message tells the verifier how to verify it is inviting attack. Source: <a href="https://auth0.com/blog/critical-vulnerabilities-in-json-web-token-libraries/">Auth0 blog, "Critical vulnerabilities in JSON Web Token libraries"</a>.</p>
-  <h3>9.3 Google Zanzibar (2019) <span class="tag fact">Verified</span></h3>
-  <p>Google's Zanzibar paper describes a single authorization system serving many products (Calendar, Drive, Maps, Photos, YouTube) with relation tuples, a namespace configuration language, and snapshot-consistent checks. The paper reports trillions of stored tuples and millions of authorization checks per second at low latency. It shows why ReBAC is attractive for sharing-heavy products and why consistency (avoiding the "new enemy" problem when permissions are revoked and content changes) needs explicit design. Source: <a href="https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/">Pang et al., "Zanzibar: Google's Consistent, Global Authorization System", USENIX ATC 2019</a>.</p>
-  <h3>9.4 Airbnb Himeji (2021) <span class="tag fact">Verified</span></h3>
-  <p>Airbnb described moving permission checks from duplicated logic in presentation services into a centralised, Zanzibar-inspired authorization service called from the data layer. Their write-up explains the motivations (consistency, duplicated checks, maintainability) and the operational effort required. Source: <a href="https://medium.com/airbnb-engineering/himeji-a-scalable-centralized-system-for-authorization-at-airbnb-341664924574">Airbnb Engineering, "Himeji: A Scalable Centralized System for Authorization at Airbnb"</a>.</p>
-  <h3>9.5 Spring Security removes the password grant <span class="tag fact">Verified</span></h3>
-  <p>Following RFC 9700's prohibition, Spring Security 7.0 removed client support for the resource owner password credentials grant. Teams that used it for "simple" mobile logins must migrate to authorization code + PKCE with the system browser. Source: <a href="https://docs.spring.io/spring-security/reference/whats-new.html">Spring Security "What's New"</a>.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Key theft</span><h3>9.1 Storm-0558 (2023): a stolen signing key and a validation gap <span class="tag fact">Verified</span></h3><p>In July 2023 Microsoft disclosed that a threat actor it tracked as Storm-0558 had used an acquired Microsoft account (MSA) <em>consumer</em> signing key to forge authentication tokens and access Outlook Web Access in Exchange Online and Outlook.com for about 25 organisations, including US government agencies. Microsoft reported that a token-validation issue allowed tokens signed with the consumer key to be accepted for enterprise (Azure AD) accounts. Its follow-up investigation concluded that the key most likely leaked into a crash dump in 2021 that later reached a debugging environment on the corporate network. The US Cyber Safety Review Board's 2024 report was sharply critical of Microsoft's security culture. Lessons for your systems: keys belong in HSM/KMS where they cannot be dumped; key scoping must be enforced by validators (which issuer, which key, which audience); and key rotation plus monitoring of token anomalies limits damage. Sources: <a href="https://msrc.microsoft.com/blog/2023/07/microsoft-mitigates-china-based-threat-actor-storm-0558-targeting-of-customer-email/">MSRC, July 2023</a>; <a href="https://msrc.microsoft.com/blog/2023/09/results-of-major-technical-investigations-for-storm-0558-key-acquisition/">MSRC, results of key-acquisition investigation</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Library bugs</span><h3>9.2 JWT library vulnerabilities (2015) <span class="tag fact">Verified</span></h3><p>Tim McLean's 2015 write-up showed that several popular JWT libraries would accept tokens with <code>alg: none</code> and could be tricked into verifying an HS256 token using an RSA public key as the HMAC secret. Libraries were fixed, and the episode drove the "pin the algorithm, type the key" guidance later codified in RFC 8725. The lesson generalises: a security protocol whose message tells the verifier how to verify it is inviting attack. Source: <a href="https://auth0.com/blog/critical-vulnerabilities-in-json-web-token-libraries/">Auth0 blog, "Critical vulnerabilities in JSON Web Token libraries"</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">ReBAC at Google</span><h3>9.3 Google Zanzibar (2019) <span class="tag fact">Verified</span></h3><p>Google's Zanzibar paper describes a single authorization system serving many products (Calendar, Drive, Maps, Photos, YouTube) with relation tuples, a namespace configuration language, and snapshot-consistent checks. The paper reports trillions of stored tuples and millions of authorization checks per second at low latency. It shows why ReBAC is attractive for sharing-heavy products and why consistency (avoiding the "new enemy" problem when permissions are revoked and content changes) needs explicit design. Source: <a href="https://research.google/pubs/zanzibar-googles-consistent-global-authorization-system/">Pang et al., "Zanzibar: Google's Consistent, Global Authorization System", USENIX ATC 2019</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">ReBAC at Airbnb</span><h3>9.4 Airbnb Himeji (2021) <span class="tag fact">Verified</span></h3><p>Airbnb described moving permission checks from duplicated logic in presentation services into a centralised, Zanzibar-inspired authorization service called from the data layer. Their write-up explains the motivations (consistency, duplicated checks, maintainability) and the operational effort required. Source: <a href="https://medium.com/airbnb-engineering/himeji-a-scalable-centralized-system-for-authorization-at-airbnb-341664924574">Airbnb Engineering, "Himeji: A Scalable Centralized System for Authorization at Airbnb"</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Grant removal</span><h3>9.5 Spring Security removes the password grant <span class="tag fact">Verified</span></h3><p>Following RFC 9700's prohibition, Spring Security 7.0 removed client support for the resource owner password credentials grant. Teams that used it for "simple" mobile logins must migrate to authorization code + PKCE with the system browser. Source: <a href="https://docs.spring.io/spring-security/reference/whats-new.html">Spring Security "What's New"</a>.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

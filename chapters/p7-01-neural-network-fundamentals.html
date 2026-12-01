@@ -19,6 +19,58 @@
     <li><strong>Prerequisites:</strong> <a href="p6-01-math-for-ml.html">Chapter 6.1 (Mathematics for ML)</a>, especially matrix multiplication, the chain rule, gradients and cross-entropy. Comfort reading NumPy. Helpful: <a href="p6-03-supervised-learning.html">Chapter 6.3</a> for logistic regression.</li>
     <li><strong>You will be able to:</strong> explain why a single perceptron cannot learn XOR and why one hidden layer can; compute a forward pass in matrix form and state every tensor's shape; differentiate sigmoid, tanh, ReLU, GELU and softmax; derive backpropagation for an MLP and execute it by hand; implement and gradient-check an MLP from scratch; choose between SGD, Momentum, RMSProp, Adam and AdamW and read their update equations; pick Xavier or He initialisation; diagnose vanishing and exploding gradients; and use batch norm, layer norm, dropout and weight decay correctly in PyTorch.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph FWD["Forward pass"]
+    X["Mini-batch X"]
+    L1["Linear: Z = XW + b ❶"]
+    ACT["Activation: ReLU, GELU, sigmoid"]
+    OUT["Output logits"]
+  end
+  subgraph LOSS["Measure"]
+    CE["Softmax + cross-entropy ❷"]
+  end
+  subgraph BWD["Backward pass"]
+    G["Gradient (P − Y)/B ❸"]
+    CR["Chain rule, layer by layer ❹"]
+  end
+  subgraph UPD["Update"]
+    OPT["Optimiser: SGD, Adam, AdamW ❺"]
+    W["Weights, Xavier or He init ❻"]
+  end
+  X --> L1
+  L1 --> ACT
+  ACT --> OUT
+  OUT --> CE
+  CE --> G
+  G --> CR
+  CR --> OPT
+  OPT --> W
+  W -.->|"next step"| L1
+  class X client
+  class L1,ACT,OUT service
+  class CE decision
+  class G,CR risk
+  class OPT infra
+  class W data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Forward in matrix form.</b> Each layer is a matrix multiply plus bias followed by a non-linearity; without the non-linearity, stacked layers collapse into one linear map (§3.4, §3.6).</li>
+    <li><b>Measure how wrong.</b> The loss reduces logits and labels to one scalar; cross-entropy is maximum likelihood (§3.7, §6.8).</li>
+    <li><b>The most important gradient.</b> Softmax followed by cross-entropy has the gradient (P − Y)/B with respect to the logits, never forming the softmax Jacobian (§3.8).</li>
+    <li><b>Backpropagation.</b> Each node applies its local chain-rule step, using activations saved in the forward pass; a sigmoid layer shrinks the gradient, which is vanishing gradients in miniature (§3.9, §3.10, §4.3).</li>
+    <li><b>Update.</b> The optimiser reads gradients plus its own per-parameter state (momentum buffers, Adam's m and v) and updates weights in place (§3.12, §5.2).</li>
+    <li><b>Start well.</b> Xavier or He initialisation sets the starting weights' variance so signals neither vanish nor explode through depth (§3.13, §6.6).</li>
+  </ol>
+  <figcaption>The big picture: the three-step training loop behind every model in this book: run the network forward, measure how wrong it is, and push the error backwards to nudge every weight.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -338,6 +390,14 @@ timeline
   <h3>4.4 Update and verify</h3>
   <p>With learning rate η = 0.5, every parameter moves by −0.5 × its gradient: for example W<sub>1,11</sub> goes from 0.5 to 0.5 + 0.0585 = 0.5585, and w<sub>2,2</sub> from −1.0 to −1.0 + 0.1652 = −0.8348. Re-running the forward pass with the new parameters gives p = 0.6397 and L = 0.4467: the loss dropped from 0.652 to 0.447 in one step, as it should. A <strong>numerical gradient check</strong> confirms the calculus: nudging W<sub>1,11</sub> by 10<sup>−6</sup> and measuring the loss change gives −0.117070, matching the analytic −0.1171. All numbers above were produced by <code>worked.py</code> under NumPy 2.5.3.</p>
 
+  <div class="infographic">
+    <p class="ig-title">One training step by hand, from §4.2–§4.4</p>
+    <div class="ig-item"><b>0.5211</b><span class="ig-unit">first prediction</span><p>Barely more confident than a coin flip that the label is 1.</p></div>
+    <div class="ig-item"><b>−0.4789</b><span class="ig-unit">∂L/∂z₂ = p − y</span><p>Negative means "increase z₂ to reduce the loss".</p></div>
+    <div class="ig-item"><b>4–5×</b><span class="ig-unit">shrink per sigmoid layer</span><p>The gradient crossing one sigmoid layer: vanishing gradients in miniature.</p></div>
+    <div class="ig-item"><b>0.652 → 0.447</b><span class="ig-unit">loss after one step</span><p>With η = 0.5, p rises to 0.6397.</p></div>
+  </div>
+
   <h3>4.5 What autograd actually does</h3>
   <p>PyTorch performs exactly these steps, automatically. During the forward pass, every operation on a tensor with <code>requires_grad=True</code> creates a node in a graph that records its inputs and a <code>grad_fn</code>, the function that knows that operation's local backward rule (<code>MulBackward0</code>, <code>SigmoidBackward0</code>, <code>AddmmBackward0</code> for a linear layer). The graph is built dynamically, as the Python code runs ("define-by-run"), so ordinary <code>if</code> and <code>for</code> statements work. <code>loss.backward()</code> topologically sorts the graph from the loss and calls each <code>grad_fn</code> in reverse order, accumulating results into each leaf tensor's <code>.grad</code> field. Accumulating (adding) rather than overwriting is what makes fan-out work, and it is also why you must call <code>optimizer.zero_grad()</code> before every step: otherwise this step's gradients are added to last step's. After <code>backward()</code>, the graph is freed (unless you pass <code>retain_graph=True</code>), releasing the saved activations.</p>
   <div class="callout insight"><p class="callout-title">Insight</p><p>The forward pass is not only computing the prediction; it is also <em>saving the tape</em> for the backward pass. A training step therefore needs memory for parameters, gradients, optimiser state and every saved activation. That is why <code>torch.no_grad()</code> or <code>torch.inference_mode()</code> at inference time cuts memory sharply: no tape is recorded.</p></div>
@@ -476,6 +536,14 @@ flowchart TB
 
   <h3>6.3 Memory cost of training</h3>
   <p>Inference needs the weights (4 bytes per parameter in float32). Training with Adam needs, per parameter: the weight, its gradient, and the two moment estimates m and v: 16 bytes in float32. For the MLP above that is 535,818 × 16 ≈ 8.6 MB: nothing. For 7 × 10<sup>9</sup> parameters it is 112 GB before a single activation is stored, more than one 80 GB GPU holds, which is the reason for sharded optimisers (ZeRO/FSDP), covered in Chapter 7.4. Activations add roughly (batch size) × (sum of saved layer widths) × (bytes per value), and for deep networks with large batches they often exceed the parameter memory. Techniques such as activation checkpointing trade recomputation for memory by saving only some activations and recomputing the rest during the backward pass.</p>
+
+  <div class="infographic">
+    <p class="ig-title">What training costs, from §6.2–§6.3</p>
+    <div class="ig-item"><b>535,818</b><span class="ig-unit">linear-layer parameters</span><p>The §7.5 MLP, 784 → 512 → 256 → 10.</p></div>
+    <div class="ig-item"><b>≈ 1.9 × 10¹¹</b><span class="ig-unit">FLOPs per epoch</span><p>6 × parameters × 60,000 images.</p></div>
+    <div class="ig-item"><b>16 B</b><span class="ig-unit">per parameter with Adam</span><p>Weight, gradient, m and v in float32.</p></div>
+    <div class="ig-item"><b>112 GB</b><span class="ig-unit">for 7 × 10⁹ parameters</span><p>Before a single activation is stored: more than one 80 GB GPU holds.</p></div>
+  </div>
 
   <h3>6.4 Why the learning rate has a ceiling</h3>
   <p>Take the simplest possible loss, a parabola with curvature λ: \( L(\theta) = \tfrac{\lambda}{2}\theta^2 \), gradient \( \lambda\theta \). One gradient step gives</p>
@@ -686,6 +754,11 @@ xychart-beta
   bar [0.600, 0.975, 1.000, 1.000, 1.000]
   line [0.6884, 0.0407, 0.0033, 0.0021, 0.0020]
 </pre>
+  <ul class="chart-notes">
+    <li><b>0.600 → 0.975</b> test accuracy between epoch 1 and epoch 50: almost all of the learning.</li>
+    <li><b>1.000</b> test accuracy from epoch 100 onwards.</li>
+    <li><b>0.0020</b> the training-loss floor at epoch 300, held up by the weight-decay term.</li>
+  </ul>
   <figcaption>Figure 7.1.7 — The printed training log above: test accuracy (bars: 0.600, 0.975, 1.000, 1.000, 1.000) and training loss (line: 0.6884, 0.0407, 0.0033, 0.0021, 0.0020). The epochs are the logged ones, not evenly spaced.</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> almost all of the learning happens before epoch 50; by epoch 100 test accuracy is 1.000 and the loss has flattened at about 0.002, the floor explained below.</p>
@@ -947,26 +1020,24 @@ softmax(2, 1, 0.1) = [0.659, 0.242, 0.099]
 <section id="applications">
   <h2>8. Applications: Where MLPs and This Training Machinery Show Up</h2>
   <p>A plain MLP on raw pixels is rarely the best model for anything in 2026. Yet MLPs and everything in this chapter are everywhere, usually as components:</p>
-  <ul>
-    <li><strong>Ranking and recommendation heads.</strong> Recommendation systems map sparse IDs (user, item, category) to embeddings, concatenate them with dense features, and feed the result through an MLP "tower" that outputs a click or watch probability. The case studies below are all of this shape.</li>
-    <li><strong>Classifiers on top of embeddings.</strong> A common production pattern is: compute a sentence or image embedding with a frozen pretrained model, then train a small MLP (or logistic regression) on a few thousand labelled examples for intent detection, content moderation, or routing support tickets. Training takes minutes on a CPU and the model is a few hundred kilobytes.</li>
-    <li><strong>Transformer feed-forward blocks.</strong> Every transformer layer (Chapter 7.3) contains a two-layer MLP applied to each token, typically widening by 4× with a GELU or gated variant in between. In standard designs these MLPs hold about two thirds of the non-embedding parameters.</li>
-    <li><strong>Tabular models where neural nets win.</strong> When tabular data is huge, has high-cardinality categorical features best handled with embeddings, or must be jointly trained with text/image inputs, MLP-based models compete with or beat gradient-boosted trees. On small and medium tabular datasets, trees usually still win <span class="tag opinion">Opinion</span>.</li>
-    <li><strong>Function approximation in systems.</strong> Learned index structures, learned cost models in query optimisers and compilers, and value/policy networks in reinforcement learning are MLPs approximating a function too expensive to compute exactly.</li>
-    <li><strong>Every other neural network.</strong> CNNs, RNNs, LSTMs and transformers are trained with the same backpropagation, the same optimisers, the same initialisation logic and the same normalisation and regularisation. Learning these well once pays off in every later chapter.</li>
-  </ul>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Recommendation</span><h4>Ranking and recommendation heads.</h4><p>Recommendation systems map sparse IDs (user, item, category) to embeddings, concatenate them with dense features, and feed the result through an MLP "tower" that outputs a click or watch probability. The case studies below are all of this shape.</p></div>
+    <div class="sb-step"><span class="sb-tag">Embedding heads</span><h4>Classifiers on top of embeddings.</h4><p>A common production pattern is: compute a sentence or image embedding with a frozen pretrained model, then train a small MLP (or logistic regression) on a few thousand labelled examples for intent detection, content moderation, or routing support tickets. Training takes minutes on a CPU and the model is a few hundred kilobytes.</p></div>
+    <div class="sb-step"><span class="sb-tag">Inside transformers</span><h4>Transformer feed-forward blocks.</h4><p>Every transformer layer (Chapter 7.3) contains a two-layer MLP applied to each token, typically widening by 4× with a GELU or gated variant in between. In standard designs these MLPs hold about two thirds of the non-embedding parameters.</p></div>
+    <div class="sb-step"><span class="sb-tag">Big tabular data</span><h4>Tabular models where neural nets win.</h4><p>When tabular data is huge, has high-cardinality categorical features best handled with embeddings, or must be jointly trained with text/image inputs, MLP-based models compete with or beat gradient-boosted trees. On small and medium tabular datasets, trees usually still win <span class="tag opinion">Opinion</span>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Learned systems</span><h4>Function approximation in systems.</h4><p>Learned index structures, learned cost models in query optimisers and compilers, and value/policy networks in reinforcement learning are MLPs approximating a function too expensive to compute exactly.</p></div>
+    <div class="sb-step"><span class="sb-tag">All architectures</span><h4>Every other neural network.</h4><p>CNNs, RNNs, LSTMs and transformers are trained with the same backpropagation, the same optimisers, the same initialisation logic and the same normalisation and regularisation. Learning these well once pays off in every later chapter.</p></div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 YouTube: deep networks for candidate generation and ranking <span class="tag fact">Verified</span></h3>
-  <p>Covington, Adams and Sargin, "<a href="https://research.google/pubs/pub45530">Deep Neural Networks for YouTube Recommendations</a>" (RecSys 2016), describe a two-stage system. A candidate-generation network narrows millions of videos to hundreds, framed as an extreme multi-class classification: an MLP tower of ReLU layers over averaged watch-history and search-token embeddings plus demographic features, ending in a softmax over the video corpus (trained with sampled softmax, served with nearest-neighbour search). A second, separate deep ranking network scores the candidates with richer features. Engineering lessons in the paper include feature design for freshness ("example age") and the choice of training target. <strong>Why it matters here:</strong> the core components are exactly this chapter's: embeddings feeding a ReLU MLP, softmax cross-entropy, and mini-batch SGD at scale.</p>
-  <h3>9.2 Google Play: Wide &amp; Deep <span class="tag fact">Verified</span></h3>
-  <p>Cheng et al., "<a href="https://arxiv.org/abs/1606.07792">Wide &amp; Deep Learning for Recommender Systems</a>" (2016), jointly trained a linear model over crossed features (the "wide" part, good at memorising specific co-occurrences) with an MLP over embeddings (the "deep" part, good at generalising to unseen combinations) for app recommendations in Google Play. The paper reports online experiments in which the combined model improved app acquisitions over the wide-only baseline, and it was open-sourced as a TensorFlow API. <strong>Why it matters here:</strong> a deep MLP generalises through learned representations, but pure generalisation can over-recommend; combining it with a memorising linear component is a design response to the bias-variance trade-off.</p>
-  <h3>9.3 Meta: DLRM <span class="tag fact">Verified</span></h3>
-  <p>Naumov et al., "<a href="https://arxiv.org/abs/1906.00091">Deep Learning Recommendation Model for Personalization and Recommendation Systems</a>" (2019), describe and open-source a reference architecture: a "bottom" MLP processes dense features, embedding tables process sparse categorical features, pairwise dot products model feature interactions, and a "top" MLP with a sigmoid output predicts click probability. The paper discusses the systems side: embedding tables dominate memory and are sharded (model parallelism) while MLPs are replicated (data parallelism). <strong>Why it matters here:</strong> the MLPs are small and compute-bound; the engineering challenge lies around them, which is typical of production deep learning.</p>
-  <h3>9.4 Facebook AI Research: ImageNet in one hour <span class="tag fact">Verified</span></h3>
-  <p>Goyal et al., "<a href="https://arxiv.org/abs/1706.02677">Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour</a>" (2017), trained ResNet-50 with a mini-batch of 8,192 images across 256 GPUs in about an hour, matching small-batch accuracy. The two key techniques are exactly §3.11's: the linear scaling rule for the learning rate and a gradual warm-up. They also document subtle pitfalls, such as how weight decay and momentum must be scaled consistently and how batch-norm statistics should be computed per worker. <strong>Why it matters here:</strong> it shows that optimiser hyperparameters are not independent of systems choices like batch size and parallelism.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Two-stage MLPs</span><h3>9.1 YouTube: deep networks for candidate generation and ranking <span class="tag fact">Verified</span></h3><p>Covington, Adams and Sargin, "<a href="https://research.google/pubs/pub45530">Deep Neural Networks for YouTube Recommendations</a>" (RecSys 2016), describe a two-stage system. A candidate-generation network narrows millions of videos to hundreds, framed as an extreme multi-class classification: an MLP tower of ReLU layers over averaged watch-history and search-token embeddings plus demographic features, ending in a softmax over the video corpus (trained with sampled softmax, served with nearest-neighbour search). A second, separate deep ranking network scores the candidates with richer features. Engineering lessons in the paper include feature design for freshness ("example age") and the choice of training target. <strong>Why it matters here:</strong> the core components are exactly this chapter's: embeddings feeding a ReLU MLP, softmax cross-entropy, and mini-batch SGD at scale.</p></div>
+    <div class="sb-step"><span class="sb-tag">Memorise plus generalise</span><h3>9.2 Google Play: Wide &amp; Deep <span class="tag fact">Verified</span></h3><p>Cheng et al., "<a href="https://arxiv.org/abs/1606.07792">Wide &amp; Deep Learning for Recommender Systems</a>" (2016), jointly trained a linear model over crossed features (the "wide" part, good at memorising specific co-occurrences) with an MLP over embeddings (the "deep" part, good at generalising to unseen combinations) for app recommendations in Google Play. The paper reports online experiments in which the combined model improved app acquisitions over the wide-only baseline, and it was open-sourced as a TensorFlow API. <strong>Why it matters here:</strong> a deep MLP generalises through learned representations, but pure generalisation can over-recommend; combining it with a memorising linear component is a design response to the bias-variance trade-off.</p></div>
+    <div class="sb-step"><span class="sb-tag">Embeddings plus MLPs</span><h3>9.3 Meta: DLRM <span class="tag fact">Verified</span></h3><p>Naumov et al., "<a href="https://arxiv.org/abs/1906.00091">Deep Learning Recommendation Model for Personalization and Recommendation Systems</a>" (2019), describe and open-source a reference architecture: a "bottom" MLP processes dense features, embedding tables process sparse categorical features, pairwise dot products model feature interactions, and a "top" MLP with a sigmoid output predicts click probability. The paper discusses the systems side: embedding tables dominate memory and are sharded (model parallelism) while MLPs are replicated (data parallelism). <strong>Why it matters here:</strong> the MLPs are small and compute-bound; the engineering challenge lies around them, which is typical of production deep learning.</p></div>
+    <div class="sb-step"><span class="sb-tag">Large-batch SGD</span><h3>9.4 Facebook AI Research: ImageNet in one hour <span class="tag fact">Verified</span></h3><p>Goyal et al., "<a href="https://arxiv.org/abs/1706.02677">Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour</a>" (2017), trained ResNet-50 with a mini-batch of 8,192 images across 256 GPUs in about an hour, matching small-batch accuracy. The two key techniques are exactly §3.11's: the linear scaling rule for the learning rate and a gradual warm-up. They also document subtle pitfalls, such as how weight decay and momentum must be scaled consistently and how batch-norm statistics should be computed per worker. <strong>Why it matters here:</strong> it shows that optimiser hyperparameters are not independent of systems choices like batch size and parallelism.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">
@@ -1062,16 +1133,13 @@ flowchart TD
 
 <section id="production">
   <h2>13. Production Concerns</h2>
-  <h3>13.1 Performance</h3>
-  <p>Training throughput comes from keeping the accelerator busy: large enough batches, a data loader with workers and pinned memory so the GPU never waits, mixed precision (bfloat16 autocast on modern GPUs roughly doubles matmul throughput and halves activation memory), and <code>torch.compile</code> to fuse element-wise operations. At inference, wrap calls in <code>torch.inference_mode()</code>, batch concurrent requests (micro-batching), and consider exporting to ONNX Runtime or TensorRT. For a small MLP behind a Spring Boot endpoint, ONNX Runtime's Java API on CPU typically scores a single request in well under a millisecond <span class="tag illus">Illustrative</span>; network and feature-fetch latency will dominate.</p>
-  <h3>13.2 Monitoring a training run</h3>
-  <p>Log, at minimum: training and validation loss, the learning rate (to confirm the schedule), the global gradient norm before clipping (spikes precede divergence), per-layer activation means and standard deviations (detect dying or exploding layers), the fraction of zero ReLU outputs, and throughput (examples per second). Tools such as TensorBoard, Weights &amp; Biases or MLflow make this a few lines. Alert on <code>NaN</code> immediately rather than finding out hours later.</p>
-  <h3>13.3 Reliability and reproducibility</h3>
-  <p>Checkpoint the model <em>and</em> the optimiser and scheduler state (Adam's m and v and the step count), plus the random-number generator state, so a preempted job resumes rather than restarts with a cold optimiser. Seed everything (<code>torch.manual_seed</code>, NumPy, Python's <code>random</code>, data-loader workers). Exact bit-level reproducibility on GPUs additionally requires deterministic algorithms (<code>torch.use_deterministic_algorithms(True)</code>) at some speed cost. Skip-and-log non-finite gradient steps rather than letting one poisoned batch corrupt the weights.</p>
-  <h3>13.4 Security</h3>
-  <p>A PyTorch checkpoint is a pickle-based file, and unpickling can execute arbitrary code. Recent PyTorch versions default <code>torch.load</code> to <code>weights_only=True</code>, which restricts loading to tensors and primitive containers <span class="tag version">Version-sensitive · checked Nov 2026</span>; keep it that way and never load untrusted checkpoints with <code>weights_only=False</code>. Prefer the <code>safetensors</code> format or ONNX for exchanging weights. Treat model files as supply-chain artefacts: store hashes, sign them, and scan them like container images. At serving time, validate input shapes and ranges before inference, because a malformed tensor can crash a native runtime.</p>
-  <h3>13.5 Serving and maintainability</h3>
-  <p>Version the model artefact together with its preprocessing (normalisation constants, feature order, vocabulary): the most common serving bug is a training/serving skew where the Java service standardises features differently from the Python training code. Export the preprocessing into the model graph where possible, or share one specification and test both implementations against golden examples. Monitor the input feature distributions and the output score distribution in production to detect drift, and keep a simple baseline model deployable as a fallback, the ML equivalent of a circuit breaker's fallback path.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Keep the GPU busy</span><h3>13.1 Performance</h3><p>Training throughput comes from keeping the accelerator busy: large enough batches, a data loader with workers and pinned memory so the GPU never waits, mixed precision (bfloat16 autocast on modern GPUs roughly doubles matmul throughput and halves activation memory), and <code>torch.compile</code> to fuse element-wise operations. At inference, wrap calls in <code>torch.inference_mode()</code>, batch concurrent requests (micro-batching), and consider exporting to ONNX Runtime or TensorRT. For a small MLP behind a Spring Boot endpoint, ONNX Runtime's Java API on CPU typically scores a single request in well under a millisecond <span class="tag illus">Illustrative</span>; network and feature-fetch latency will dominate.</p></div>
+    <div class="sb-step"><span class="sb-tag">What to log</span><h3>13.2 Monitoring a training run</h3><p>Log, at minimum: training and validation loss, the learning rate (to confirm the schedule), the global gradient norm before clipping (spikes precede divergence), per-layer activation means and standard deviations (detect dying or exploding layers), the fraction of zero ReLU outputs, and throughput (examples per second). Tools such as TensorBoard, Weights &amp; Biases or MLflow make this a few lines. Alert on <code>NaN</code> immediately rather than finding out hours later.</p></div>
+    <div class="sb-step"><span class="sb-tag">Resume, not restart</span><h3>13.3 Reliability and reproducibility</h3><p>Checkpoint the model <em>and</em> the optimiser and scheduler state (Adam's m and v and the step count), plus the random-number generator state, so a preempted job resumes rather than restarts with a cold optimiser. Seed everything (<code>torch.manual_seed</code>, NumPy, Python's <code>random</code>, data-loader workers). Exact bit-level reproducibility on GPUs additionally requires deterministic algorithms (<code>torch.use_deterministic_algorithms(True)</code>) at some speed cost. Skip-and-log non-finite gradient steps rather than letting one poisoned batch corrupt the weights.</p></div>
+    <div class="sb-step"><span class="sb-tag">Pickle risk</span><h3>13.4 Security</h3><p>A PyTorch checkpoint is a pickle-based file, and unpickling can execute arbitrary code. Recent PyTorch versions default <code>torch.load</code> to <code>weights_only=True</code>, which restricts loading to tensors and primitive containers <span class="tag version">Version-sensitive · checked Nov 2026</span>; keep it that way and never load untrusted checkpoints with <code>weights_only=False</code>. Prefer the <code>safetensors</code> format or ONNX for exchanging weights. Treat model files as supply-chain artefacts: store hashes, sign them, and scan them like container images. At serving time, validate input shapes and ranges before inference, because a malformed tensor can crash a native runtime.</p></div>
+    <div class="sb-step"><span class="sb-tag">Training/serving skew</span><h3>13.5 Serving and maintainability</h3><p>Version the model artefact together with its preprocessing (normalisation constants, feature order, vocabulary): the most common serving bug is a training/serving skew where the Java service standardises features differently from the Python training code. Export the preprocessing into the model graph where possible, or share one specification and test both implementations against golden examples. Monitor the input feature distributions and the output score distribution in production to detect drift, and keep a simple baseline model deployable as a fallback, the ML equivalent of a circuit breaker's fallback path.</p></div>
+  </div>
 </section>
 
 <section id="exercises">

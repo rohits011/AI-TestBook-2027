@@ -19,6 +19,57 @@
     <li><strong>Prerequisites:</strong> Comfortable on a Linux shell; have deployed a Spring Boot service somewhere; basic understanding of HTTP and REST.</li>
     <li><strong>You will be able to:</strong> explain what happens between <code>kill</code> and a clean JVM shutdown; diagnose OOM kills, file-descriptor and ephemeral-port exhaustion; read <code>vmstat</code>, <code>ss</code>, <code>strace</code>, <code>perf</code> and <code>bpftrace</code> output; trace a request through DNS, TCP, TLS and HTTP/2; and choose between L4 and L7 load balancing.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph CLI["Client side"]
+    C["Mobile client: POST /orders"]
+    LB["L4 or L7 load balancer"]
+  end
+  subgraph KRN["Kernel on the VM"]
+    SQ["SYN queue"]
+    AQ["Accept queue ❶"]
+    EP["epoll readiness ❷"]
+  end
+  subgraph APP["orders-service in its cgroup"]
+    W["Worker thread runs controller"]
+    DNS["Resolve payments hostname ❸"]
+    POOL["Pooled outbound connections ❹"]
+  end
+  subgraph DS["Downstream"]
+    PG["PostgreSQL and payments API"]
+  end
+  OOM["cgroup OOM killer: exit 137 ❺"]
+  SIG["SIGTERM and graceful drain ❻"]
+  C --> LB --> SQ
+  SQ -->|"handshake done"| AQ
+  AQ -->|"accept()"| EP
+  EP -->|"socket readable"| W
+  W --> DNS --> POOL
+  POOL -->|"ephemeral port"| PG
+  OOM -.->|"SIGKILL at memory.max"| W
+  SIG -.->|"stop accepting, finish in-flight"| W
+  class C,LB client
+  class SQ,AQ,EP infra
+  class W,DNS service
+  class POOL,PG data
+  class OOM,SIG risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Two listen queues.</b> The kernel keeps a SYN queue and an accept queue per listening socket; when the accept queue is full, the final <code>ACK</code> is dropped and clients see latency spikes of 1 s, 3 s, 7 s with no server-side log (§4.1).</li>
+    <li><b>epoll hands off work.</b> TCP places the payload in the socket's receive buffer and wakes any <code>epoll</code> waiter; Tomcat's poller hands the socket to a worker thread that parses the request and invokes your controller (§4.2).</li>
+    <li><b>DNS inside the process.</b> The JVM checks its positive cache, then glibc applies the <code>search</code>/<code>ndots</code> rules and sends parallel <code>A</code> and <code>AAAA</code> queries over UDP (§4.5, §3.11).</li>
+    <li><b>Reuse connections.</b> Each new outbound connection takes an ephemeral port and leaves a <code>TIME_WAIT</code> for 60 seconds; the fix is connection reuse, not "lower TIME_WAIT" (§4.3).</li>
+    <li><b>The OOM path.</b> At <code>memory.max</code>, after reclaim fails, the cgroup-local OOM killer sends <code>SIGKILL</code> and the runtime records exit code 137 and <code>OOMKilled</code> (§4.4).</li>
+    <li><b>Graceful shutdown.</b> On deploy the orchestrator sends <code>SIGTERM</code> to PID 1; the robust sequence deregisters, drains, stops accepting and exits before the hard-kill deadline (§4.6).</li>
+  </ol>
+  <figcaption>The big picture: one request's journey from a mobile client through a load balancer, the kernel's queues and <code>epoll</code>, a worker thread in the container's cgroup and pooled downstream connections, with the OOM and shutdown paths that end it.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -64,9 +115,11 @@
 <section id="history">
   <h2>2. History: From Unix Processes to eBPF, from ARPANET to QUIC</h2>
   <h3>2.1 The operating system side</h3>
-  <p>The process model you use every day — <code>fork()</code>, <code>exec()</code>, file descriptors, signals and "everything is a file" — comes from Unix, developed at Bell Labs from 1969 by Ken Thompson and Dennis Ritchie. Linus Torvalds announced Linux in August 1991 as a free Unix-like kernel, and the GNU userland made it a complete system. For two decades the important story for backend engineers was scalability: the O(1) scheduler (2.6, 2003), the Completely Fair Scheduler (CFS, 2.6.23, 2007), <code>epoll</code> (2.5.44/2.6, 2002) which let one thread watch tens of thousands of sockets and made Nginx, Netty and Go's netpoller possible, and in 2023 the EEVDF scheduler that replaced CFS's core algorithm in Linux 6.6.</p>
-  <p>Containers grew out of two independent kernel features. <strong>Namespaces</strong> started with the mount namespace in 2002 and gained UTS, IPC, PID, network and finally user namespaces (complete around Linux 3.8, 2013). <strong>Control groups (cgroups)</strong> were contributed by Google engineers and merged in Linux 2.6.24 (January 2008) to account for and limit the resources of process groups — the same mechanism Google's Borg used internally. LXC (2008) combined them; Docker (2013) wrapped them in a developer-friendly image format and CLI. The original cgroup design (v1) had one hierarchy per controller and confusing semantics; the <strong>unified cgroup v2</strong> hierarchy was declared stable in Linux 4.5 (2016), and by the early 2020s major distributions (Fedora 31, Ubuntu 21.10, Debian 11, RHEL 9) booted with cgroup v2 by default. Kubernetes declared cgroup v2 support GA in v1.25 (2022) and has since moved cgroup v1 into maintenance mode <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
-  <p><strong>systemd</strong> (2010, Lennart Poettering and Kay Sievers) replaced SysV init scripts on most distributions, bringing parallel startup, cgroup-based service tracking and a journal. And <strong>eBPF</strong> — the extended Berkeley Packet Filter, which landed in Linux 3.18 (2014) and grew rapidly after — turned the kernel into a programmable platform: safe, verified programs that run on kernel events. Brendan Gregg's BCC and <code>bpftrace</code> tools, Cilium's networking and Pixie/Parca-style profilers all build on it.</p>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Unix to epoll</span><p>The process model you use every day — <code>fork()</code>, <code>exec()</code>, file descriptors, signals and "everything is a file" — comes from Unix, developed at Bell Labs from 1969 by Ken Thompson and Dennis Ritchie. Linus Torvalds announced Linux in August 1991 as a free Unix-like kernel, and the GNU userland made it a complete system. For two decades the important story for backend engineers was scalability: the O(1) scheduler (2.6, 2003), the Completely Fair Scheduler (CFS, 2.6.23, 2007), <code>epoll</code> (2.5.44/2.6, 2002) which let one thread watch tens of thousands of sockets and made Nginx, Netty and Go's netpoller possible, and in 2023 the EEVDF scheduler that replaced CFS's core algorithm in Linux 6.6.</p></div>
+  <div class="sb-step"><span class="sb-tag">Namespaces and cgroups</span><p>Containers grew out of two independent kernel features. <strong>Namespaces</strong> started with the mount namespace in 2002 and gained UTS, IPC, PID, network and finally user namespaces (complete around Linux 3.8, 2013). <strong>Control groups (cgroups)</strong> were contributed by Google engineers and merged in Linux 2.6.24 (January 2008) to account for and limit the resources of process groups — the same mechanism Google's Borg used internally. LXC (2008) combined them; Docker (2013) wrapped them in a developer-friendly image format and CLI. The original cgroup design (v1) had one hierarchy per controller and confusing semantics; the <strong>unified cgroup v2</strong> hierarchy was declared stable in Linux 4.5 (2016), and by the early 2020s major distributions (Fedora 31, Ubuntu 21.10, Debian 11, RHEL 9) booted with cgroup v2 by default. Kubernetes declared cgroup v2 support GA in v1.25 (2022) and has since moved cgroup v1 into maintenance mode <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p></div>
+  <div class="sb-step"><span class="sb-tag">systemd and eBPF</span><p><strong>systemd</strong> (2010, Lennart Poettering and Kay Sievers) replaced SysV init scripts on most distributions, bringing parallel startup, cgroup-based service tracking and a journal. And <strong>eBPF</strong> — the extended Berkeley Packet Filter, which landed in Linux 3.18 (2014) and grew rapidly after — turned the kernel into a programmable platform: safe, verified programs that run on kernel events. Brendan Gregg's BCC and <code>bpftrace</code> tools, Cilium's networking and Pixie/Parca-style profilers all build on it.</p></div>
+  </div>
   <h3>2.2 The network side</h3>
   <p>TCP/IP was specified by Vint Cerf and Bob Kahn in the 1970s; TCP was standardised as RFC 793 in September 1981, and the ARPANET switched to TCP/IP on 1 January 1983. In 2022 RFC 9293 consolidated four decades of TCP updates into a single specification. Congestion control arrived after the 1986 "congestion collapse" of the early Internet; Van Jacobson's 1988 paper introduced slow start and congestion avoidance. Linux defaulted to CUBIC from 2.6.19 (2006), and Google published <strong>BBR</strong> in 2016 (ACM Queue, "BBR: Congestion-Based Congestion Control").</p>
   <p>DNS was designed by Paul Mockapetris (RFCs 882/883 in 1983, replaced by RFCs 1034/1035 in 1987). HTTP/1.0 was documented in RFC 1945 (1996), HTTP/1.1 in RFC 2068 (1997) and RFC 2616 (1999), and the modern consolidated HTTP semantics in RFC 9110 (2022). Google's SPDY experiment led to HTTP/2 (RFC 7540, 2015; revised as RFC 9113 in 2022). QUIC, again born at Google, was standardised by the IETF as RFC 9000 in May 2021, and HTTP/3 as RFC 9114 in June 2022. On the security side, SSL 3.0 (1996) gave way to TLS 1.0 (1999), TLS 1.2 (2008) and TLS 1.3 (RFC 8446, August 2018), which cut the full handshake to one round trip.</p>
@@ -238,7 +291,11 @@ timeline
   <p><strong>Network Address Translation</strong> rewrites addresses in packet headers. <em>SNAT</em> (source NAT, including "masquerade") lets many private hosts share one public IP — this is what an AWS NAT Gateway does for private subnets, and what a Kubernetes node does when a pod talks to the internet. <em>DNAT</em> rewrites the destination — this is exactly how a Kubernetes Service ClusterIP works under kube-proxy's iptables mode. Both rely on the kernel's <strong>conntrack</strong> table, which remembers each flow so reply packets can be translated back. The table has a maximum size (<code>net.netfilter.nf_conntrack_max</code>); when it fills, new connections are silently dropped and <code>dmesg</code> shows <code>nf_conntrack: table full, dropping packet</code>. A NAT device also has a finite number of source ports per destination: AWS documents a limit of 55,000 simultaneous connections per NAT gateway to each unique destination <span class="tag version">Version-sensitive · checked Nov 2026</span>.</p>
 
   <h3>3.17 Load balancing at L4 and L7</h3>
-  <p>An <strong>L4 load balancer</strong> (AWS NLB, IPVS, a Kubernetes Service, Maglev) chooses a backend per TCP connection (or per UDP flow) using a hash or table, then forwards packets — either by NAT, by tunnelling, or with direct server return. It is fast, protocol-agnostic, and preserves end-to-end TLS. But it balances <em>connections</em>, not requests: a client that holds one long-lived HTTP/2 or gRPC connection pins all its requests to one backend. An <strong>L7 load balancer</strong> (AWS ALB, Envoy, Nginx, HAProxy in HTTP mode, the Lumen Go gateway) terminates the client connection, parses each HTTP request, and picks a backend per request — enabling path/header routing, retries, per-request balancing of HTTP/2 streams, header injection and observability — at the cost of extra latency, TLS termination at the proxy and more CPU.</p>
+  <div class="compare">
+  <div class="cmp-col"><span class="cmp-tag">AWS NLB, IPVS, Kubernetes Service, Maglev</span><h4>L4 load balancer</h4><p>An <strong>L4 load balancer</strong> (AWS NLB, IPVS, a Kubernetes Service, Maglev) chooses a backend per TCP connection (or per UDP flow) using a hash or table, then forwards packets — either by NAT, by tunnelling, or with direct server return. It is fast, protocol-agnostic, and preserves end-to-end TLS. But it balances <em>connections</em>, not requests: a client that holds one long-lived HTTP/2 or gRPC connection pins all its requests to one backend.</p></div>
+  <div class="cmp-vs" aria-hidden="true">vs</div>
+  <div class="cmp-col"><span class="cmp-tag">AWS ALB, Envoy, Nginx, HAProxy</span><h4>L7 load balancer</h4><p>An <strong>L7 load balancer</strong> (AWS ALB, Envoy, Nginx, HAProxy in HTTP mode, the Lumen Go gateway) terminates the client connection, parses each HTTP request, and picks a backend per request — enabling path/header routing, retries, per-request balancing of HTTP/2 streams, header injection and observability — at the cost of extra latency, TLS termination at the proxy and more CPU.</p></div>
+  </div>
 
   <h3>3.18 Files, inodes, links and permissions</h3>
   <p>A Linux filesystem separates a file's <em>name</em> from the file itself. The file is an <strong>inode</strong>: a numbered record holding the owner, group, permission bits, size, timestamps and pointers to data blocks, but not the name. A directory is just a table mapping names to inode numbers. That one fact explains several production puzzles:</p>
@@ -260,7 +317,8 @@ timeline
   <h2>4. Internal Working: Following One Request Through the Kernel</h2>
   <p>Let us follow a single request — a mobile client calling <code>POST /orders</code> on Lumen — through the kernel of the VM running <code>orders-service</code>, then look at the failure paths.</p>
 
-  <h3>4.1 Listening: socket, bind, listen and the two queues</h3>
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Listen</span><h3>4.1 Listening: socket, bind, listen and the two queues</h3>
   <p>At startup, embedded Tomcat (or Netty, or Go's <code>net/http</code>, or Uvicorn) calls <code>socket(AF_INET6, SOCK_STREAM)</code>, <code>bind()</code> to port 8080 and <code>listen(fd, backlog)</code>. The kernel now maintains two queues for that listening socket:</p>
   <ol>
     <li>The <strong>SYN queue</strong> (incomplete connections): entries for clients that have sent <code>SYN</code> and received <code>SYN-ACK</code> but not yet sent the final <code>ACK</code>. Bounded by <code>net.ipv4.tcp_max_syn_backlog</code>; under SYN floods, SYN cookies let the kernel avoid storing state.</li>
@@ -268,25 +326,38 @@ timeline
   </ol>
   <p>When the accept queue is full, the kernel by default drops the client's final <code>ACK</code>; the client believes it is connected and sends its request, which is also dropped and retransmitted with exponential backoff. The visible symptom is latency spikes of 1 s, 3 s, 7 s with no server-side log at all. <code>ss -lnt</code> shows <code>Recv-Q</code> (current accept-queue length) against <code>Send-Q</code> (its maximum) for listening sockets, and <code>nstat -az TcpExtListenOverflows</code> counts overflows.</p>
 
-  <h3>4.2 Accepting and reading: epoll and threads</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Accept and read</span><h3>4.2 Accepting and reading: epoll and threads</h3>
   <p>Tomcat's NIO connector has an acceptor thread blocked in <code>accept()</code> and a poller thread that registers each accepted socket with an <code>epoll</code> instance. When bytes arrive, the NIC raises an interrupt (or is polled via NAPI), the driver hands a packet buffer (<code>sk_buff</code>) up the IP and TCP stacks, TCP places the payload in the socket's receive buffer and wakes any <code>epoll</code> waiter. Tomcat's poller sees the socket readable and hands it to a worker thread from its pool (<code>server.tomcat.threads.max</code>, default 200), which calls <code>read()</code>, parses the HTTP request and invokes your controller. On Java 21 with <code>spring.threads.virtual.enabled=true</code>, the worker is a virtual thread mounted on a small carrier pool; blocking I/O inside it parks the virtual thread rather than an OS thread, so thread count stops being the limiting resource — but fds, connection pools and downstream capacity still are.</p>
   <p>Go's <code>net/http</code> does the same with the runtime netpoller: every goroutine that reads a socket is parked until <code>epoll</code> reports readiness, so 10,000 concurrent connections cost 10,000 goroutines (a few KiB each) and only <code>GOMAXPROCS</code> OS threads. Uvicorn runs an <code>asyncio</code> event loop (uvloop, built on libuv) per worker process with the same <code>epoll</code> core.</p>
 
-  <h3>4.3 Calling downstream: ephemeral ports, pooling and TIME_WAIT</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Call downstream</span><h3>4.3 Calling downstream: ephemeral ports, pooling and TIME_WAIT</h3>
   <p>The controller calls PostgreSQL through HikariCP and the payments API through an HTTP client. For each <em>new</em> outbound TCP connection the kernel picks a local <strong>ephemeral port</strong> from <code>net.ipv4.ip_local_port_range</code> (default <code>32768 60999</code>, about 28,000 ports). The 4-tuple must be unique, so a single source IP can hold about 28,000 concurrent connections <em>to one destination IP and port</em>. Connections in <code>TIME_WAIT</code> still occupy their 4-tuple for 60 seconds. A service that opens a new connection per request at 500 requests/second to a single upstream accumulates \(500 \times 60 = 30{,}000\) <code>TIME_WAIT</code> sockets — exceeding the port range — and starts failing with <code>EADDRNOTAVAIL</code> (<em>Cannot assign requested address</em>). The fix is never "lower TIME_WAIT"; it is <strong>connection reuse</strong>: HTTP keep-alive with a bounded pool, HikariCP for JDBC, a single shared <code>http.Client</code> in Go, a shared <code>httpx.AsyncClient</code> in Python. <code>net.ipv4.tcp_tw_reuse=1</code> (allow reuse of TIME_WAIT sockets for <em>outgoing</em> connections when timestamps make it safe) is a reasonable secondary mitigation; the old <code>tcp_tw_recycle</code> broke clients behind NAT and was removed in Linux 4.12.</p>
   <p>Note who gets the <code>TIME_WAIT</code>: whoever sends the first <code>FIN</code>. If your server closes idle keep-alive connections, the server accumulates them (harmless for a listener — they share the listening port). If clients close, clients accumulate them.</p>
 
-  <h3>4.4 When memory runs out: the OOM path</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Out of memory</span><h3>4.4 When memory runs out: the OOM path</h3>
   <p>Suppose a burst of large requests causes <code>orders-service</code> to allocate faster than the GC can free, and the container's anonymous memory grows. When a page fault needs a new page and the cgroup is at <code>memory.max</code>, the kernel first tries reclaim within the cgroup: it evicts clean page cache, writes back dirty pages, and swaps anonymous pages if swap is enabled (it usually is not on Kubernetes nodes). If reclaim fails repeatedly, the kernel invokes the <em>cgroup-local</em> OOM killer, which selects the task with the highest badness score in that cgroup — in a single-process container, your JVM — and sends <code>SIGKILL</code>. The kernel logs <code>Memory cgroup out of memory: Killed process 4242 (java) total-vm:... anon-rss:...</code>, increments <code>memory.events: oom_kill</code>, and the container runtime records exit code 137 and reason <code>OOMKilled</code>.</p>
   <p>Contrast this with a <em>Java</em> <code>OutOfMemoryError</code>: that is the JVM refusing to grow the heap beyond <code>-Xmx</code>; it is catchable, logged, and with <code>-XX:+HeapDumpOnOutOfMemoryError</code> produces a heap dump. If you see <code>OOMKilled</code> without a Java OOME, the memory outside the heap (or a heap sized too close to the limit) is the problem.</p>
 
-  <h3>4.5 DNS lookup inside the process</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Resolve names</span><h3>4.5 DNS lookup inside the process</h3>
   <p>For the payments call, the HTTP client first resolves the hostname. On a JVM, <code>InetAddress.getAllByName</code> checks the JVM's positive cache (30 s TTL default), then calls the native resolver. glibc reads <code>/etc/resolv.conf</code>, applies the <code>search</code>/<code>ndots</code> rules, and sends parallel <code>A</code> and <code>AAAA</code> queries over UDP from the <em>same</em> source port. That last detail interacts badly with conntrack: two UDP packets from the same 4-tuple racing through DNAT on a Kubernetes node could historically cause one of them to be dropped, producing the infamous 5-second DNS delays. The mitigations — <code>single-request-reopen</code> in resolv.conf, NodeLocal DNSCache, or fully qualified names — are covered in Chapter 2.</p>
 
-  <h3>4.6 Graceful shutdown: what really happens on deploy</h3>
+  </div>
+  <div class="sb-step"><span class="sb-tag">Shut down</span><h3>4.6 Graceful shutdown: what really happens on deploy</h3>
   <p>When a new version is deployed, the orchestrator (systemd, ECS, Kubernetes) sends <code>SIGTERM</code> to PID 1 of the old instance. The JVM's signal handler starts its shutdown sequence: shutdown hooks run, and Spring's <code>SmartLifecycle</code> phases stop. With <code>server.shutdown=graceful</code>, the embedded server stops <em>accepting new connections</em> and waits up to <code>spring.lifecycle.timeout-per-shutdown-phase</code> (default 30 s) for in-flight requests to finish. Then connection pools close and the process exits 0.</p>
   <p>The race: the load balancer does not know instantly that the instance is stopping. For a few seconds after <code>SIGTERM</code>, it may still route new connections or reuse existing keep-alive connections to the instance. If the app closes its listener immediately, those requests receive connection refused or reset — 502s at the LB. The robust sequence is: (1) fail the readiness check / deregister from the LB, (2) keep serving for a short drain delay (Kubernetes users add a <code>preStop</code> sleep of 5–15 s), (3) stop accepting, finish in-flight work, (4) exit before the hard-kill deadline (<code>terminationGracePeriodSeconds</code>, default 30 s, after which <code>SIGKILL</code> arrives).</p>
-  <p>A second race concerns idle keep-alive connections: if the <em>server</em> closes an idle connection at exactly the moment the LB sends a new request on it, the request is lost. The rule is that the upstream's idle timeout must be <strong>longer</strong> than the proxy's: e.g., AWS ALB idle timeout 60 s, so set the app's keep-alive timeout above 60 s (Tomcat <code>server.tomcat.keep-alive-timeout</code>, Go <code>http.Server.IdleTimeout</code>, Uvicorn <code>--timeout-keep-alive</code>).</p>
+  <p>A second race concerns idle keep-alive connections: if the <em>server</em> closes an idle connection at exactly the moment the LB sends a new request on it, the request is lost. The rule is that the upstream's idle timeout must be <strong>longer</strong> than the proxy's: e.g., AWS ALB idle timeout 60 s, so set the app's keep-alive timeout above 60 s (Tomcat <code>server.tomcat.keep-alive-timeout</code>, Go <code>http.Server.IdleTimeout</code>, Uvicorn <code>--timeout-keep-alive</code>).</p></div>
+  </div>
+  <div class="infographic">
+    <p class="ig-title">Defaults met along one request's path</p>
+    <div class="ig-item"><b>100</b><span class="ig-unit">server.tomcat.accept-count</span><p>Tomcat's default backlog for the accept queue, bounded by <code>min(backlog, net.core.somaxconn)</code> (§4.1).</p></div>
+    <div class="ig-item"><b>200</b><span class="ig-unit">server.tomcat.threads.max</span><p>The default size of the worker pool that reads requests and invokes your controller (§4.2).</p></div>
+    <div class="ig-item"><b>~28,000</b><span class="ig-unit">ephemeral ports</span><p>The default <code>32768 60999</code> range, so one source IP holds about 28,000 concurrent connections to one destination IP and port (§4.3).</p></div>
+    <div class="ig-item"><b>60 s</b><span class="ig-unit">TIME_WAIT</span><p>How long a closed connection still occupies its 4-tuple; 500 new connections per second accumulate 30,000 (§4.3).</p></div>
+  </div>
 </section>
 
 <section id="architecture">

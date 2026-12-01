@@ -19,6 +19,59 @@
     <li><strong>Prerequisites:</strong> <a href="p2-01-system-design-foundations.html">estimation and SLOs</a>, <a href="p2-03-caching-redis.html">caching &amp; Redis</a>, <a href="p2-05-replication-sharding.html">sharding</a>, <a href="p2-06-consistency-transactions.html">idempotency and outbox</a>, <a href="p2-07-kafka-event-driven.html">Kafka</a>, <a href="p2-08-microservices-resilience.html">circuit breakers</a>.</li>
     <li><strong>You will be able to:</strong> run a full design end to end, from requirements to numbers to APIs to schemas to failure tables; pick and defend an ID-generation scheme; design a stateful WebSocket tier with routing and offline queues; explain what the Signal protocol actually guarantees; and build a notification pipeline that degrades gracefully when a provider goes down.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  M["One method: requirements to failure table"]
+  subgraph SA["A · URL shortener"]
+    A1["Range lease, Feistel, base62 ❶"]
+    A2["Links KV store"]
+    A3["Redirect via layered caches ❷"]
+  end
+  subgraph SB["B · Messaging"]
+    B1["Stateful WebSocket gateway ❸"]
+    B2["Chat service assigns conv_seq"]
+    B3["Message log and inboxes"]
+    B4["Push wake-up if offline"]
+  end
+  subgraph SC["C · Notifications"]
+    C1["Outbox to priority topics ❹"]
+    C2["Planner: prefs, caps, quiet hours"]
+    C3["Channel worker: dedup, rate limit ❺"]
+    C4["Provider adapter with failover ❻"]
+  end
+  M --> A1
+  A1 --> A2
+  A2 --> A3
+  M --> B1
+  B1 --> B2
+  B2 --> B3
+  B2 --> B4
+  M --> C1
+  C1 --> C2
+  C2 --> C3
+  C3 --> C4
+  class M decision
+  class A1,A3,B2,C2,C3 service
+  class A2,B3 data
+  class B1,B4,C1 infra
+  class C4 risk
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Collision-free codes.</b> Short-code generation combines a range lease, a Feistel permutation and base62; a counter-plus-permutation design has zero collision probability by construction (§6.4, §7.1).</li>
+    <li><b>Read-dominated path.</b> The stateless redirect service reads through a Caffeine L1 and a Redis L2 before the links KV store, with click events sent asynchronously to analytics (§5.1).</li>
+    <li><b>Long-lived connections.</b> Clients hold TLS/WebSocket connections to stateful gateways that register in a session registry, so chat services can route to the right gateway (§3.5, §5.2).</li>
+    <li><b>Priority by structure.</b> Kafka topics have no priorities, so separate topics per priority keep a marketing blast from delaying a password-reset code (§3.8).</li>
+    <li><b>Send-side dedup and limits.</b> Channel workers take a dedup marker before calling the provider and acquire a token from the provider's rate limiter (§4.3).</li>
+    <li><b>Degrade gracefully.</b> If the provider's circuit breaker is open, the adapter routes to the secondary provider (§4.3, §6.7).</li>
+  </ol>
+  <figcaption>The big picture: the same design method applied to three systems that stress different axes: key generation and caching, long-lived connections and ordering, and prioritised fan-out to unreliable providers.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -49,15 +102,11 @@
 
 <section id="history">
   <h2>2. History: How These Systems Evolved in Industry</h2>
-  <h3>2.1 URL shorteners: from convenience to infrastructure</h3>
-  <p>TinyURL launched in 2002 to solve a mundane problem: long URLs broke when wrapped in plain-text email. The idea exploded with Twitter's 140-character limit after 2006, which made every character in a link costly. bit.ly (2008) turned shortening into an analytics business: each redirect is a measurable click with a timestamp, referrer, user-agent and coarse location. Twitter later built its own wrapper, t.co, so that every outbound link could be checked against malware lists and counted. That arc — utility, then analytics, then <em>security gateway</em> — is why a modern shortener design must include abuse detection and click analytics, not just a key-value map. Shorteners have also shown how fragile link permanence is: Google shut down its goo.gl service for new links in 2019, a reminder that the hardest non-functional requirement is often "this must still redirect in ten years".</p>
-  <h3>2.2 Messaging: from XMPP to Erlang to end-to-end encryption</h3>
-  <p>Instant messaging in the late 1990s (ICQ, AIM, MSN) used proprietary protocols over long-lived TCP connections. XMPP (originally Jabber, standardised by the IETF as RFC 3920 in 2004 and revised as RFC 6120 in 2011) offered an open, federated XML protocol, and many early mobile messengers started from an XMPP server. WhatsApp, founded in 2009, began with a heavily modified ejabberd (an Erlang XMPP server) and then rewrote large parts of it; its engineers' talks at Erlang Factory between 2012 and 2014 became the canonical reference for how a handful of engineers could serve hundreds of millions of users on Erlang/FreeBSD with very high connection counts per server (see §9).</p>
-  <p>Three shifts defined the 2010s. First, mobile networks made connections <em>intermittent</em>: phones sleep, switch from Wi-Fi to cellular and lose the socket, so store-and-forward and push-notification wake-ups became core. Second, the browser gained WebSocket (RFC 6455, 2011), giving web clients a full-duplex channel instead of long-polling hacks. Third, end-to-end encryption went mainstream: Open Whisper Systems published the protocol now called the Signal protocol (X3DH key agreement plus the Double Ratchet), and WhatsApp announced it had completed rolling it out to all its users in April 2016. After that, a messaging server is increasingly a blind router of ciphertext.</p>
-  <p>In parallel, team chat (Slack, 2013; Discord, 2015) pushed a different shape: very large channels with long, searchable histories. That drove adoption of wide-column stores for message timelines — Discord's public write-ups moving from MongoDB to Cassandra (2017) and then to ScyllaDB (2023) are the best-known example.</p>
-  <h3>2.3 Notifications: from cron-and-SMTP to platforms</h3>
-  <p>For most of the 2000s "notifications" meant a cron job that ran a SQL query and called an SMTP relay. Apple introduced the Apple Push Notification service with iOS 3 in 2009; Google followed with C2DM (2010), then Google Cloud Messaging (2012), then Firebase Cloud Messaging, which replaced GCM (GCM's server APIs were shut down in 2019). Apple moved APNs to an HTTP/2-based provider API in 2015. Each transition forced companies to rewrite integrations, which is a strong argument for a provider-adapter layer.</p>
-  <p>As products added channels (push, SMS, email, in-app inbox, later WhatsApp/RCS business messaging) teams discovered that the hard problems were not "send" but "should we send, on which channel, how often, and what happens when it fails". Large companies built centralised platforms — Netflix's Rapid Event Notification System is a published example — and a SaaS market grew around the same need. Regulation tightened the requirements: anti-spam laws such as CAN-SPAM (US, 2003) and the EU's GDPR (in force 2018) made consent, unsubscribe and data-minimisation first-class design constraints.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">TinyURL to bit.ly</span><h3>2.1 URL shorteners: from convenience to infrastructure</h3><p>TinyURL launched in 2002 to solve a mundane problem: long URLs broke when wrapped in plain-text email. The idea exploded with Twitter's 140-character limit after 2006, which made every character in a link costly. bit.ly (2008) turned shortening into an analytics business: each redirect is a measurable click with a timestamp, referrer, user-agent and coarse location. Twitter later built its own wrapper, t.co, so that every outbound link could be checked against malware lists and counted. That arc — utility, then analytics, then <em>security gateway</em> — is why a modern shortener design must include abuse detection and click analytics, not just a key-value map. Shorteners have also shown how fragile link permanence is: Google shut down its goo.gl service for new links in 2019, a reminder that the hardest non-functional requirement is often "this must still redirect in ten years".</p></div>
+    <div class="sb-step"><span class="sb-tag">XMPP to Signal</span><h3>2.2 Messaging: from XMPP to Erlang to end-to-end encryption</h3><p>Instant messaging in the late 1990s (ICQ, AIM, MSN) used proprietary protocols over long-lived TCP connections. XMPP (originally Jabber, standardised by the IETF as RFC 3920 in 2004 and revised as RFC 6120 in 2011) offered an open, federated XML protocol, and many early mobile messengers started from an XMPP server. WhatsApp, founded in 2009, began with a heavily modified ejabberd (an Erlang XMPP server) and then rewrote large parts of it; its engineers' talks at Erlang Factory between 2012 and 2014 became the canonical reference for how a handful of engineers could serve hundreds of millions of users on Erlang/FreeBSD with very high connection counts per server (see §9).</p><p>Three shifts defined the 2010s. First, mobile networks made connections <em>intermittent</em>: phones sleep, switch from Wi-Fi to cellular and lose the socket, so store-and-forward and push-notification wake-ups became core. Second, the browser gained WebSocket (RFC 6455, 2011), giving web clients a full-duplex channel instead of long-polling hacks. Third, end-to-end encryption went mainstream: Open Whisper Systems published the protocol now called the Signal protocol (X3DH key agreement plus the Double Ratchet), and WhatsApp announced it had completed rolling it out to all its users in April 2016. After that, a messaging server is increasingly a blind router of ciphertext.</p><p>In parallel, team chat (Slack, 2013; Discord, 2015) pushed a different shape: very large channels with long, searchable histories. That drove adoption of wide-column stores for message timelines — Discord's public write-ups moving from MongoDB to Cassandra (2017) and then to ScyllaDB (2023) are the best-known example.</p></div>
+    <div class="sb-step"><span class="sb-tag">APNs to platforms</span><h3>2.3 Notifications: from cron-and-SMTP to platforms</h3><p>For most of the 2000s "notifications" meant a cron job that ran a SQL query and called an SMTP relay. Apple introduced the Apple Push Notification service with iOS 3 in 2009; Google followed with C2DM (2010), then Google Cloud Messaging (2012), then Firebase Cloud Messaging, which replaced GCM (GCM's server APIs were shut down in 2019). Apple moved APNs to an HTTP/2-based provider API in 2015. Each transition forced companies to rewrite integrations, which is a strong argument for a provider-adapter layer.</p><p>As products added channels (push, SMS, email, in-app inbox, later WhatsApp/RCS business messaging) teams discovered that the hard problems were not "send" but "should we send, on which channel, how often, and what happens when it fails". Large companies built centralised platforms — Netflix's Rapid Event Notification System is a published example — and a SaaS market grew around the same need. Regulation tightened the requirements: anti-spam laws such as CAN-SPAM (US, 2003) and the EU's GDPR (in force 2018) made consent, unsubscribe and data-minimisation first-class design constraints.</p></div>
+  </div>
   <figure class="diagram">
 <pre class="mermaid">
 timeline
@@ -129,6 +178,19 @@ timeline
 
   <h3>3.7 Fan-out: on write versus on read</h3>
   <p>When one event must reach many recipients you either <em>fan out on write</em> (copy or enqueue for each recipient at send time — fast reads, expensive writes, bad for huge audiences) or <em>fan out on read</em> (store once, recipients pull — cheap writes, more expensive reads). Messaging uses fan-out on write for small groups and per-recipient delivery queues; very large channels (Discord/Slack style) store once per channel and fan out only to <em>online</em> subscribers. Notifications are fan-out on write by nature, but broadcast campaigns to millions should be expanded lazily in batches rather than materialised at once.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Small groups, notifications</span><h4>Fan out on write</h4><ul>
+      <li>Copy or enqueue for each recipient at send time</li>
+      <li>Fast reads, expensive writes</li>
+      <li>Bad for huge audiences</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Very large channels</span><h4>Fan out on read</h4><ul>
+      <li>Store once, recipients pull</li>
+      <li>Cheap writes, more expensive reads</li>
+      <li>Discord/Slack style: store once per channel, fan out only to online subscribers</li>
+    </ul></div>
+  </div>
 
   <h3>3.8 Asynchronous pipelines with priorities</h3>
   <p>Kafka topics do not have priorities: a consumer reads a partition in order. Priority is therefore implemented <em>structurally</em>: separate topics (or separate clusters) for critical, normal and bulk traffic, each with its own consumer pool sized for its SLO, so a 50-million-recipient marketing blast cannot delay a password-reset code. Retries go to delay topics (e.g. <code>retry-1m</code>, <code>retry-10m</code>) and finally a dead-letter topic, rather than blocking the partition. See <a href="p2-07-kafka-event-driven.html">Chapter 2.7</a> for partitioning and consumer-group mechanics.</p>
@@ -1142,6 +1204,10 @@ xychart-beta
   y-axis "Operations per send" 0 --> 10
   bar [1, 6.4, 8.3]
 </pre>
+  <ul class="chart-notes">
+    <li><b>6.4</b> user deliveries per send when 30% of messages go to groups of 20.</li>
+    <li><b>8.3</b> device deliveries per send at 1.3 devices per user: the bar that sizes the chat and inbox tiers.</li>
+  </ul>
   <figcaption>Figure 10.15 — Fan-out amplification from §6.2: one send becomes \(D = 6.4\) user deliveries and \(D \approx 8.3\) device deliveries. <span class="tag illus">Illustrative</span></figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the chat and inbox tiers must be sized for the right-hand bar, not the left-hand one.</p>
@@ -1173,6 +1239,14 @@ xychart-beta
   <h3>6.8 Connection memory</h3>
   \[ M_{\text{host}} = C \times (b_{\text{kernel}} + b_{\text{tls}} + b_{\text{app}}) \]
   <p>With \(C = 250\text{K}\) and roughly 30 KB per connection, \(M \approx 7.5\,\text{GB}\). Shrinking per-connection application buffers from 16 KB to 4 KB saves 3 GB per host — which across 800 hosts is the difference between needing 64 GB and 32 GB instances.</p>
+
+  <div class="infographic">
+    <p class="ig-title">Estimates that decide the designs, from §6.4–§6.8</p>
+    <div class="ig-item"><b>≈ 2.2 × 10⁶</b><span class="ig-unit">keys to a 50% collision</span><p>Random codes in a 62⁷ space: collisions are certain within the first day, so inserts must be conditional.</p></div>
+    <div class="ig-item"><b>3,600</b><span class="ig-unit">concurrent provider calls</span><p>12K notifications/s × 300 ms provider latency, by Little's law.</p></div>
+    <div class="ig-item"><b>≈ 1.97</b><span class="ig-unit">attempts per request</span><p>At a 50% failure rate with up to 5 retries: nearly double load on a struggling provider.</p></div>
+    <div class="ig-item"><b>≈ 7.5 GB</b><span class="ig-unit">connection memory per host</span><p>250K connections at roughly 30 KB each.</p></div>
+  </div>
 
   <h3>6.9 A small estimation script</h3>
 <pre data-file="estimate.py"><code class="language-python">"""Back-of-envelope calculator for chapter 2.10 (Python 3.10+). All inputs illustrative."""
@@ -1873,18 +1947,14 @@ public class SmsWorker {
 
 <section id="case-studies">
   <h2>9. Case Studies: What Real Companies Did</h2>
-  <h3>9.1 WhatsApp: Erlang, FreeBSD and very dense servers <span class="tag fact">Verified</span></h3>
-  <p>WhatsApp engineers described their architecture in a series of Erlang Factory talks; Rick Reed's 2014 talk "That's 'Billion' with a 'B': Scaling to the Next Level at WhatsApp" covers how the team scaled an Erlang/FreeBSD backend, the per-server tuning they did, and their use of the Mnesia database for parts of their state. Contemporaneous summaries reported very high concurrent-connection counts per server (over two million TCP connections on a single box was reported in 2012). The lesson is not "use Erlang" but "a stateful connection tier can be extremely dense when the per-connection footprint and the kernel are tuned". Sources: <a href="https://www.erlang-factory.com/sfbay2014/rick-reed">Erlang Factory 2014 talk page</a>, <a href="https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/">High Scalability summary</a>.</p>
-  <h3>9.2 WhatsApp and Signal: end-to-end encryption at scale <span class="tag fact">Verified</span></h3>
-  <p>WhatsApp's security whitepaper documents its use of the Signal protocol, including prekey bundles, Sender Keys for groups and encrypted media with keys carried inside messages. The Signal project publishes the X3DH, Double Ratchet and PQXDH specifications. These are the primary sources for §4.2. Sources: <a href="https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf">WhatsApp Encryption Overview (whitepaper)</a>, <a href="https://signal.org/docs/specifications/x3dh/">X3DH spec</a>, <a href="https://signal.org/docs/specifications/doubleratchet/">Double Ratchet spec</a>.</p>
-  <h3>9.3 Discord: storing messages in wide-column stores <span class="tag fact">Verified</span></h3>
-  <p>Discord's 2017 post explains how it moved message storage from MongoDB to Cassandra with a partition key of <code>(channel_id, bucket)</code>, where the bucket is a time window derived from the Snowflake message ID, so partitions stay bounded. Its 2023 follow-up describes migrating to ScyllaDB and placing Rust "data services" in front of the database that coalesce identical concurrent requests — a direct answer to hot partitions in very large channels. Sources: <a href="https://discord.com/blog/how-discord-stores-billions-of-messages">How Discord Stores Billions of Messages</a>, <a href="https://discord.com/blog/how-discord-stores-trillions-of-messages">How Discord Stores Trillions of Messages</a>.</p>
-  <h3>9.4 Slack: channel servers on a consistent-hash ring <span class="tag fact">Verified</span></h3>
-  <p>Slack's engineering blog describes its real-time messaging stack: stateful, in-memory channel servers that own channels via consistent hashing, gateway servers that hold WebSocket connections and subscriptions (deployed in multiple regions near users), and presence servers. This is the same split as Figure 10.7 — edge gateways plus conversation owners. Source: <a href="https://slack.engineering/real-time-messaging/">Real-time Messaging (Slack Engineering)</a>.</p>
-  <h3>9.5 Twitter Snowflake and Instagram IDs <span class="tag fact">Verified</span></h3>
-  <p>Twitter open-sourced Snowflake in 2010 to generate roughly time-ordered 64-bit IDs without a central sequence after moving off MySQL auto-increment. Instagram's post "Sharding &amp; IDs at Instagram" describes generating IDs inside PostgreSQL schemas (41-bit timestamp, 13-bit logical shard, 10-bit sequence) using PL/pgSQL. Sources: <a href="https://github.com/twitter-archive/snowflake">twitter-archive/snowflake</a>, <a href="https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c">Sharding &amp; IDs at Instagram</a>.</p>
-  <h3>9.6 Netflix RENO: priority-separated notification fan-out <span class="tag fact">Verified</span></h3>
-  <p>Netflix's Rapid Event Notification System (2022 write-up) delivers server-initiated events to devices. It prioritises events (a member-triggered change outranks a diagnostic signal) with separate processing per priority so each can be tuned and scaled independently, and parallelises delivery per platform on a best-effort basis so one failing downstream path does not take down the rest — the same isolation principles as Figure 10.11. Source: <a href="https://netflixtechblog.com/rapid-event-notification-system-at-netflix-6deb1d2b57d1">Rapid Event Notification System at Netflix</a>.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Dense servers</span><h3>9.1 WhatsApp: Erlang, FreeBSD and very dense servers <span class="tag fact">Verified</span></h3><p>WhatsApp engineers described their architecture in a series of Erlang Factory talks; Rick Reed's 2014 talk "That's 'Billion' with a 'B': Scaling to the Next Level at WhatsApp" covers how the team scaled an Erlang/FreeBSD backend, the per-server tuning they did, and their use of the Mnesia database for parts of their state. Contemporaneous summaries reported very high concurrent-connection counts per server (over two million TCP connections on a single box was reported in 2012). The lesson is not "use Erlang" but "a stateful connection tier can be extremely dense when the per-connection footprint and the kernel are tuned". Sources: <a href="https://www.erlang-factory.com/sfbay2014/rick-reed">Erlang Factory 2014 talk page</a>, <a href="https://highscalability.com/the-whatsapp-architecture-facebook-bought-for-19-billion/">High Scalability summary</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">E2EE at scale</span><h3>9.2 WhatsApp and Signal: end-to-end encryption at scale <span class="tag fact">Verified</span></h3><p>WhatsApp's security whitepaper documents its use of the Signal protocol, including prekey bundles, Sender Keys for groups and encrypted media with keys carried inside messages. The Signal project publishes the X3DH, Double Ratchet and PQXDH specifications. These are the primary sources for §4.2. Sources: <a href="https://www.whatsapp.com/security/WhatsApp-Security-Whitepaper.pdf">WhatsApp Encryption Overview (whitepaper)</a>, <a href="https://signal.org/docs/specifications/x3dh/">X3DH spec</a>, <a href="https://signal.org/docs/specifications/doubleratchet/">Double Ratchet spec</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Bounded partitions</span><h3>9.3 Discord: storing messages in wide-column stores <span class="tag fact">Verified</span></h3><p>Discord's 2017 post explains how it moved message storage from MongoDB to Cassandra with a partition key of <code>(channel_id, bucket)</code>, where the bucket is a time window derived from the Snowflake message ID, so partitions stay bounded. Its 2023 follow-up describes migrating to ScyllaDB and placing Rust "data services" in front of the database that coalesce identical concurrent requests — a direct answer to hot partitions in very large channels. Sources: <a href="https://discord.com/blog/how-discord-stores-billions-of-messages">How Discord Stores Billions of Messages</a>, <a href="https://discord.com/blog/how-discord-stores-trillions-of-messages">How Discord Stores Trillions of Messages</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Channel servers</span><h3>9.4 Slack: channel servers on a consistent-hash ring <span class="tag fact">Verified</span></h3><p>Slack's engineering blog describes its real-time messaging stack: stateful, in-memory channel servers that own channels via consistent hashing, gateway servers that hold WebSocket connections and subscriptions (deployed in multiple regions near users), and presence servers. This is the same split as Figure 10.7 — edge gateways plus conversation owners. Source: <a href="https://slack.engineering/real-time-messaging/">Real-time Messaging (Slack Engineering)</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Time-ordered IDs</span><h3>9.5 Twitter Snowflake and Instagram IDs <span class="tag fact">Verified</span></h3><p>Twitter open-sourced Snowflake in 2010 to generate roughly time-ordered 64-bit IDs without a central sequence after moving off MySQL auto-increment. Instagram's post "Sharding &amp; IDs at Instagram" describes generating IDs inside PostgreSQL schemas (41-bit timestamp, 13-bit logical shard, 10-bit sequence) using PL/pgSQL. Sources: <a href="https://github.com/twitter-archive/snowflake">twitter-archive/snowflake</a>, <a href="https://instagram-engineering.com/sharding-ids-at-instagram-1cf5a71e5a5c">Sharding &amp; IDs at Instagram</a>.</p></div>
+    <div class="sb-step"><span class="sb-tag">Priority fan-out</span><h3>9.6 Netflix RENO: priority-separated notification fan-out <span class="tag fact">Verified</span></h3><p>Netflix's Rapid Event Notification System (2022 write-up) delivers server-initiated events to devices. It prioritises events (a member-triggered change outranks a diagnostic signal) with separate processing per priority so each can be tuned and scaled independently, and parallelises delivery per platform on a best-effort basis so one failing downstream path does not take down the rest — the same isolation principles as Figure 10.11. Source: <a href="https://netflixtechblog.com/rapid-event-notification-system-at-netflix-6deb1d2b57d1">Rapid Event Notification System at Netflix</a>.</p></div>
+  </div>
 </section>
 
 <section id="tradeoffs-limits">

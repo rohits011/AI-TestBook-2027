@@ -19,6 +19,54 @@
     <li><strong>Prerequisites:</strong> Chapter 9.2 (columnar storage, table formats); Kafka fundamentals (topics, partitions, consumer groups, offsets) from Part 2; you have written or operated a Spring Batch job.</li>
     <li><strong>You will be able to:</strong> choose ETL or ELT; set up log-based CDC with Debezium and the outbox pattern; read a Spark UI and explain stages, shuffles and skew; tune joins and AQE; write a PySpark batch job with idempotent partitioned writes; build a Structured Streaming job with event-time windows, watermarks and exactly-once sinks; compare Lambda and Kappa; and design backfills that do not corrupt data.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph SRC["Operational source"]
+    DB[("Postgres tables and outbox")]
+  end
+  subgraph CAP["Capture and transport"]
+    DBZ["Debezium log-based CDC ❶"]
+    K[("Kafka: replayable log ❷")]
+  end
+  subgraph PROC["Process"]
+    CAT["Catalyst plan to stages ❸"]
+    SH["Shuffle at stage boundaries"]
+    WM["Event-time windows, watermark ❹"]
+  end
+  subgraph LAKE["Lakehouse tables"]
+    BR[("Bronze: raw changes")]
+    SV[("Silver and gold via MERGE ❺")]
+  end
+  BF["Backfill by logical date ❻"]
+  DB -->|"WAL"| DBZ
+  DBZ --> K
+  K -->|"sink connector"| BR
+  K -->|"micro-batches"| WM
+  BR -->|"batch job"| CAT
+  CAT --> SH
+  SH -->|"idempotent write"| SV
+  WM -->|"exactly-once sink"| SV
+  BF -.->|"rerun one slice"| CAT
+  class DB,BR,SV data
+  class DBZ,K infra
+  class CAT,SH,WM service
+  class BF client
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Capture from the log.</b> Debezium reads the database's replication log and captures every insert, update and delete in commit order with minimal source overhead; the outbox turns events into an explicit contract (§3.2, §4.7).</li>
+    <li><b>Buffer and replay.</b> In data pipelines Kafka is durable transport and a replayable log, retained from days to forever for reprocessing (§3.8).</li>
+    <li><b>Plan, then shuffle.</b> Catalyst compiles a DataFrame query into a physical plan; stages pipeline narrow transformations and are separated by shuffles (§3.3, §4.1, §4.4).</li>
+    <li><b>Event time, not arrival.</b> The watermark is the maximum event time seen minus a delay threshold; when it passes the end of a window, the window is finalized (§3.11, §3.12).</li>
+    <li><b>Idempotent sinks.</b> A replayable source plus an idempotent sink (Delta, Iceberg or a <code>foreachBatch</code> MERGE) yields end-to-end exactly-once (§3.9, §4.6).</li>
+    <li><b>Safe backfills.</b> Parameterize jobs by logical date, never <code>now()</code>, and write idempotently so reruns replace exactly their slice (§3.15).</li>
+  </ol>
+  <figcaption>The big picture: a change travels from the database log through Debezium and Kafka into the lakehouse, by a Spark batch job planned into stages and shuffles or by a streaming job driven by event time and watermarks, with idempotent writes making retries and backfills safe.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -85,16 +133,21 @@ timeline
   <h2>3. Fundamentals</h2>
 
   <h3>3.1 ETL versus ELT</h3>
-  <p>In <strong>ETL</strong>, data is transformed in a separate processing tier (an ETL server, a Spark cluster) and only the result is loaded into the target. In <strong>ELT</strong>, raw data is loaded first and transformed inside the target (warehouse or lakehouse) using its own engine, typically SQL via dbt. ELT wins on flexibility (raw data is always available to re-transform when logic changes), simplicity (one engine) and speed of iteration. ETL still wins when data must be filtered or masked before it lands (PII that may not enter the warehouse at all), when transformations are not expressible in SQL (parsing binary formats, ML inference, complex sessionization at huge scale), or when the target is not a query engine (a search index, a key-value feature store). In practice lakehouses blur the line: Spark jobs load raw bronze tables (EL) and then transform them into silver and gold (T), all within the same storage.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Transform, then load</span><h4>ETL</h4><p>In <strong>ETL</strong>, data is transformed in a separate processing tier (an ETL server, a Spark cluster) and only the result is loaded into the target.</p><p>ETL still wins when data must be filtered or masked before it lands (PII that may not enter the warehouse at all), when transformations are not expressible in SQL (parsing binary formats, ML inference, complex sessionization at huge scale), or when the target is not a query engine (a search index, a key-value feature store).</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Load, then transform</span><h4>ELT</h4><p>In <strong>ELT</strong>, raw data is loaded first and transformed inside the target (warehouse or lakehouse) using its own engine, typically SQL via dbt. ELT wins on flexibility (raw data is always available to re-transform when logic changes), simplicity (one engine) and speed of iteration.</p></div>
+  </div>
+  <p>In practice lakehouses blur the line: Spark jobs load raw bronze tables (EL) and then transform them into silver and gold (T), all within the same storage.</p>
 
   <h3>3.2 Change data capture</h3>
   <p>CDC turns changes in an operational database into a stream of change events. Approaches, from worst to best for most uses:</p>
-  <ul>
-    <li><strong>Full snapshot dumps</strong>: export the whole table nightly. Simple, but heavy, slow, and blind to intermediate changes and hard deletes.</li>
-    <li><strong>Query-based (incremental) extraction</strong>: <code>SELECT * WHERE updated_at &gt; :last_watermark</code>. Misses hard deletes, depends on every writer maintaining <code>updated_at</code> correctly, can miss rows committed late with earlier timestamps, and loads the source.</li>
-    <li><strong>Trigger-based</strong>: database triggers write to an audit table. Captures everything but adds write latency and couples to the schema.</li>
-    <li><strong>Log-based CDC</strong>: read the database's replication log (Postgres WAL via logical decoding, MySQL binlog, Oracle redo, SQL Server CDC tables, MongoDB change streams). Captures every insert, update and delete in commit order with minimal source overhead. This is what <strong>Debezium</strong> does.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Worst · nightly</span><h4>Full snapshot dumps</h4><p><strong>Full snapshot dumps</strong>: export the whole table nightly. Simple, but heavy, slow, and blind to intermediate changes and hard deletes.</p></div>
+    <div class="sb-step"><span class="sb-tag">Timestamp polling</span><h4>Query-based extraction</h4><p><strong>Query-based (incremental) extraction</strong>: <code>SELECT * WHERE updated_at &gt; :last_watermark</code>. Misses hard deletes, depends on every writer maintaining <code>updated_at</code> correctly, can miss rows committed late with earlier timestamps, and loads the source.</p></div>
+    <div class="sb-step"><span class="sb-tag">Audit table</span><h4>Trigger-based</h4><p><strong>Trigger-based</strong>: database triggers write to an audit table. Captures everything but adds write latency and couples to the schema.</p></div>
+    <div class="sb-step"><span class="sb-tag">Best · commit order</span><h4>Log-based CDC</h4><p><strong>Log-based CDC</strong>: read the database's replication log (Postgres WAL via logical decoding, MySQL binlog, Oracle redo, SQL Server CDC tables, MongoDB change streams). Captures every insert, update and delete in commit order with minimal source overhead. This is what <strong>Debezium</strong> does.</p></div>
+  </div>
   <p>A Debezium change event carries <code>before</code> and <code>after</code> row images, an <code>op</code> code (<code>c</code> create, <code>u</code> update, <code>d</code> delete, <code>r</code> snapshot read), and a <code>source</code> block with the log position (Postgres LSN), transaction id and commit timestamp. On first start, Debezium takes a consistent <strong>initial snapshot</strong> of existing rows, then streams from the log position recorded at the snapshot, so nothing is missed or duplicated across the boundary (incremental snapshots allow re-snapshotting tables without stopping the stream).</p>
   <p><strong>Raw-table CDC versus the outbox pattern.</strong> Capturing your <code>orders</code> table directly exposes the internal schema as a public contract: rename a column and downstream pipelines break. The <strong>transactional outbox</strong> pattern writes an explicit domain event to an <code>outbox</code> table in the same transaction as the business change; Debezium captures only the outbox and routes events to topics (the outbox event router transform). The event schema becomes a deliberate, versioned contract. Use raw-table CDC for analytics replication of the full state; use the outbox for domain events consumed by other services and by pipelines that need business semantics.</p>
 
@@ -124,6 +177,13 @@ timeline
     <li><strong>Storage-partitioned / bucketed joins</strong>: if both tables are already bucketed or partitioned compatibly on the join key (Hive bucketing, or Iceberg storage-partitioned joins), the shuffle can be skipped.</li>
   </ul>
 
+  <div class="infographic">
+    <p class="ig-title">Spark defaults that shape partitions and joins</p>
+    <div class="ig-item"><b>128 MB</b><span class="ig-unit">spark.sql.files.maxPartitionBytes</span><p>Input partitions come from file splits, with a default maximum of 128 MB (§3.3).</p></div>
+    <div class="ig-item"><b>200</b><span class="ig-unit">spark.sql.shuffle.partitions</span><p>The default post-shuffle partition count, adjusted by AQE (§3.3).</p></div>
+    <div class="ig-item"><b>10 MB</b><span class="ig-unit">spark.sql.autoBroadcastJoinThreshold</span><p>Below this estimated size a side is broadcast to every executor and the large side is not shuffled (§3.5).</p></div>
+  </div>
+
   <h3>3.6 Skew</h3>
   <p>Data skew means a few keys hold a disproportionate share of rows (a hot merchant, a <code>null</code> key, the JFK airport zone). After a shuffle, the task holding the hot key processes far more data than others, and the stage waits for that straggler. Mitigations: let AQE split skewed partitions in sort-merge joins; broadcast the small side; filter or separately process <code>null</code> keys; <strong>salt</strong> the hot keys (append a random suffix 0..N−1 on the large side, replicate the matching rows N times on the other side, join, then aggregate away the salt); and two-phase aggregation (pre-aggregate by key plus salt, then by key).</p>
 
@@ -151,16 +211,22 @@ timeline
   <p>"Exactly-once" in streaming means <em>effectively once</em>: each input event affects the output state exactly once, even though processing may be retried. Kafka provides it within Kafka: an <strong>idempotent producer</strong> (producer id plus per-partition sequence numbers lets brokers drop duplicate retries) and <strong>transactions</strong> that atomically write output records <em>and</em> consumer offsets across partitions; consumers with <code>isolation.level=read_committed</code> never see aborted writes. End-to-end exactly-once to an external system requires either a transactional sink coordinated with the source offsets (Flink's two-phase-commit sinks; Spark's checkpointed sources with idempotent or transactional sinks such as Delta/Iceberg commits keyed by batch id) or idempotent writes (upserts by primary key). Side effects that cannot be made idempotent (sending an email) cannot be exactly-once.</p>
 
   <h3>3.10 Batch versus streaming, and Lambda versus Kappa</h3>
-  <p>Batch processes bounded data with full knowledge: every event for the day is present (assuming you wait long enough). Streaming processes unbounded data incrementally and must decide when results are "complete enough" to emit. The <strong>Lambda architecture</strong> runs both: a batch layer recomputes accurate views periodically, a speed layer covers the gap with streaming, and a serving layer merges them. It is robust but duplicates logic in two systems that must agree. The <strong>Kappa architecture</strong> uses a single streaming pipeline; reprocessing means replaying the retained log through a new version of the job and switching consumers over. It requires a replayable log with long retention and a stream processor capable of handling historical volume. The modern lakehouse version: one engine (Spark or Flink) with the same code running in batch and streaming modes over the same tables.</p>
+  <p>Batch processes bounded data with full knowledge: every event for the day is present (assuming you wait long enough). Streaming processes unbounded data incrementally and must decide when results are "complete enough" to emit.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Two paths, merged</span><h4>Lambda</h4><p>The <strong>Lambda architecture</strong> runs both: a batch layer recomputes accurate views periodically, a speed layer covers the gap with streaming, and a serving layer merges them. It is robust but duplicates logic in two systems that must agree.</p></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">One path, replayed</span><h4>Kappa</h4><p>The <strong>Kappa architecture</strong> uses a single streaming pipeline; reprocessing means replaying the retained log through a new version of the job and switching consumers over. It requires a replayable log with long retention and a stream processor capable of handling historical volume.</p></div>
+  </div>
+  <p>The modern lakehouse version: one engine (Spark or Flink) with the same code running in batch and streaming modes over the same tables.</p>
 
   <h3>3.11 Event time, processing time, and windows</h3>
   <p><strong>Event time</strong> is when something happened (the trip ended at 08:59:58). <strong>Processing time</strong> is when the pipeline sees it (08:59:58 if the phone had signal; 09:14 if it was in a tunnel). Aggregating by processing time gives results that depend on network conditions and pipeline lag; aggregating by event time gives correct business answers but requires handling out-of-order and late data. Window types:</p>
-  <ul>
-    <li><strong>Tumbling</strong>: fixed, non-overlapping (trips per 5-minute bucket).</li>
-    <li><strong>Sliding (hopping)</strong>: fixed size, overlapping, advancing by a slide (last 30 minutes, every 5 minutes); each event belongs to size/slide windows.</li>
-    <li><strong>Session</strong>: dynamic, per key, closed after a gap of inactivity (a rider's app session ends after 30 idle minutes).</li>
-    <li><strong>Global with custom triggers</strong>: one window per key, emitted on custom conditions.</li>
-  </ul>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Fixed, disjoint</span><h4>Tumbling</h4><p><strong>Tumbling</strong>: fixed, non-overlapping (trips per 5-minute bucket).</p></div>
+    <div class="sb-step"><span class="sb-tag">Fixed, overlapping</span><h4>Sliding (hopping)</h4><p><strong>Sliding (hopping)</strong>: fixed size, overlapping, advancing by a slide (last 30 minutes, every 5 minutes); each event belongs to size/slide windows.</p></div>
+    <div class="sb-step"><span class="sb-tag">Gap-based, per key</span><h4>Session</h4><p><strong>Session</strong>: dynamic, per key, closed after a gap of inactivity (a rider's app session ends after 30 idle minutes).</p></div>
+    <div class="sb-step"><span class="sb-tag">Custom emission</span><h4>Global with custom triggers</h4><p><strong>Global with custom triggers</strong>: one window per key, emitted on custom conditions.</p></div>
+  </div>
 
   <h3>3.12 Watermarks and late data</h3>
   <p>A <strong>watermark</strong> is the system's assertion that "no more events with event time earlier than W are expected". In Spark it is computed as the maximum event time seen minus a user-specified delay threshold; in Flink, watermark strategies (bounded out-of-orderness, idle-source handling) generate them at the sources and they flow through the graph. When the watermark passes the end of a window, the window can be finalized: emitted (in append mode) and its state dropped. Events arriving with timestamps older than the watermark are <strong>late</strong> and are dropped (Spark) or routed to a side output or allowed-lateness update (Flink).</p>
@@ -504,6 +570,10 @@ xychart-beta
   y-axis "Catch-up time (hours)" 0 --> 10
   bar [2.5, 9]
 </pre>
+<ul class="chart-notes">
+  <li><b>2.5 h</b> to catch up with 70,000 events/s of capacity: \( 50{,}000 \times 3600 / 20{,}000 = 9{,}000 \) s.</li>
+  <li><b>~9 h</b> at 90% utilization (\( \mu = 55{,}600 \)): headroom for catch-up is a capacity requirement, not waste.</li>
+</ul>
 <figcaption>Figure 9.25 — Illustrative: the same outage takes 2.5 hours to absorb with 40% headroom and about 9 hours at 90% utilization.</figcaption>
 </figure>
 <p><strong>Reading the chart:</strong> catch-up time is inversely proportional to spare capacity \( \mu - \lambda \): cutting headroom from 20,000 to 5,600 events/s multiplies recovery time by more than three. The values are the <span class="tag illus">Illustrative</span> numbers from the calculation above.</p>

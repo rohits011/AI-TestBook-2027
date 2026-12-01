@@ -227,9 +227,11 @@ flowchart LR
 </figure>
 ```
 
+Check legibility with `node tools/diagram_scale.js <chapter-id>`: the hero must report scale ≥ 0.72. Prefer `flowchart TB` with 2–4 stacked `subgraph` bands (`direction LR`, 2–4 nodes each) and 8–12 nodes in total. Body diagrams that are wider than that scroll sideways instead of shrinking.
+
 `annotated` + `ol.annotations` also works on any ordinary numbered figure in the body (keep the "Reading the diagram" paragraph after it).
 
-**Storyboard** (connected, numbered panels). Use for a sequence of named stages, patterns, eras or steps that were written as `h4` + `p` runs. Each `.sb-step` keeps its original heading and paragraph word for word; `.sb-tag` is a 2–4 word label. Add `vertical` (`<div class="storyboard vertical">`) when each panel holds more than about 120 words.
+**Storyboard** (connected, numbered panels). Use for a sequence of named stages, patterns, eras or steps that were written as `h4` + `p` runs. Each `.sb-step` keeps its original heading and paragraph word for word. Keep an original `h3` as `h3` (it stays in the in-page navigation and keeps its anchor); use `h4` only for labels you add; `.sb-tag` is a 2–4 word label. Add `vertical` (`<div class="storyboard vertical">`) when each panel holds more than about 120 words.
 
 ```html
 <div class="storyboard">

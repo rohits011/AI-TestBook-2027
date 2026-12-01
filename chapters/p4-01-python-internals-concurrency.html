@@ -19,6 +19,60 @@
     <li><strong>Prerequisites:</strong> Comfortable writing Python; solid JVM knowledge (bytecode, JIT, GC, Java Memory Model, <code>ExecutorService</code>, <code>CompletableFuture</code>, virtual threads); basic Go goroutines.</li>
     <li><strong>You will be able to:</strong> read CPython bytecode with <code>dis</code>; predict memory behaviour of long-running Python services; explain the GIL handoff precisely; pick threads vs processes vs asyncio vs free-threading for a given workload; write correct structured-concurrency code with <code>TaskGroup</code>, timeouts and cancellation; and avoid the blocking-call and fork-safety bugs that take Python services down in production.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  subgraph CMP["Compile on import"]
+    direction TB
+    SRC["Module source"]
+    PEG["Tokenizer, PEG parser, AST"]
+    CO["Code object: bytecode ❶"]
+  end
+  subgraph RUN["Execute"]
+    direction TB
+    EV["Specialising eval loop ❷"]
+    OBJ["PyObjects with refcounts ❸"]
+    GC["Cyclic garbage collector ❹"]
+  end
+  subgraph CON["Concurrency models"]
+    direction TB
+    GIL{"GIL: one thread runs bytecode ❺"}
+    TH["Threads for blocking I/O"]
+    PR["Processes for CPU work"]
+    AS["asyncio event loop ❻"]
+  end
+  SRC --> PEG
+  PEG --> CO
+  CO --> EV
+  EV --> OBJ
+  OBJ -->|"cycles"| GC
+  EV --> GIL
+  GIL --> TH
+  GIL --> PR
+  GIL --> AS
+  class SRC client
+  class PEG,CO data
+  class EV,OBJ service
+  class GC infra
+  class GIL decision
+  class TH,PR,AS service
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Compile to code objects.</b> On import CPython runs tokenizer, PEG parser, AST, symbol table, compiler and assembler to produce a code object holding the bytecode (§3.1, §4.1).</li>
+    <li><b>Dispatch dynamically.</b> Every operation is resolved at runtime from the operand types; the specialising adaptive interpreter replaces hot instructions with specialised variants based on observed types (§4.2).</li>
+    <li><b>Everything is a PyObject.</b> Every reference increments <code>ob_refcnt</code>, and when the count reaches zero the object is deallocated immediately (§3.2, §3.5).</li>
+    <li><b>Collect the cycles.</b> Reference counting cannot free cycles, so a generational cycle collector finds unreachable groups (§3.6, §4.5).</li>
+    <li><b>The GIL serialises bytecode.</b> A thread must hold it to execute bytecode, so threads overlap while waiting on I/O or in native code that releases it, but not in pure-Python work; that is why Python services scale with processes (§3.8, §6.1).</li>
+    <li><b>One loop, many coroutines.</b> An event loop is a single-threaded scheduler of ready callbacks, timers and an I/O selector (§3.11, §4.8).</li>
+  </ol>
+  <figcaption>The big picture: CPython's engine room, from compiling a module to bytecode, through the evaluation loop and the object memory model, to the GIL that decides which concurrency model fits a workload.</figcaption>
+  </figure>
 </header>
 
 <section id="introduction">
@@ -170,14 +224,14 @@ Requests &gt; 512 bytes go straight to the system malloc (or mimalloc in free-th
     </tbody>
   </table></div>
 
-  <h3>3.10 Coroutines, tasks and futures</h3>
-  <p>A <em>coroutine</em> is the object returned by calling an <code>async def</code> function; nothing runs until it is awaited or wrapped in a task. A <em>Task</em> is a coroutine scheduled on the event loop: the loop repeatedly calls its <code>send()</code> method, and each time the coroutine hits an <code>await</code> on something not yet ready it suspends, yielding a <em>Future</em> back to the loop. A Future is a placeholder for a result with callbacks, the direct analogue of <code>CompletableFuture</code>, except that it is not thread-safe and belongs to one loop. <code>concurrent.futures.Future</code> is a different, thread-safe class used by executors; <code>asyncio.wrap_future</code> bridges them.</p>
-
-  <h3>3.11 The event loop</h3>
-  <p>An event loop is a single-threaded scheduler: a ready queue of callbacks, a heap of timers, and a selector (epoll/kqueue/IOCP) for I/O readiness. Each iteration runs all ready callbacks, computes the timeout until the next timer, blocks in <code>epoll_wait</code> for at most that long, and then queues callbacks for sockets that became ready. Netty's <code>NioEventLoop</code> is the same design. The consequence you must internalise: <strong>any callback that runs for 100 ms blocks every other connection in that process for 100 ms.</strong></p>
-
-  <h3>3.12 Structured concurrency</h3>
-  <p>Structured concurrency means that concurrent tasks have a lexical scope: they start inside a block and are guaranteed finished (completed, failed or cancelled) when the block exits. Python's <code>asyncio.TaskGroup</code> (3.11), Trio's nurseries, Java's <code>StructuredTaskScope</code> (preview since JDK 21) and Go's <code>errgroup</code> all express this. It solves the "orphaned background task" bug class: a task that keeps running after the request that spawned it has failed.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">Units of work</span><h3>3.10 Coroutines, tasks and futures</h3>
+      <p>A <em>coroutine</em> is the object returned by calling an <code>async def</code> function; nothing runs until it is awaited or wrapped in a task. A <em>Task</em> is a coroutine scheduled on the event loop: the loop repeatedly calls its <code>send()</code> method, and each time the coroutine hits an <code>await</code> on something not yet ready it suspends, yielding a <em>Future</em> back to the loop. A Future is a placeholder for a result with callbacks, the direct analogue of <code>CompletableFuture</code>, except that it is not thread-safe and belongs to one loop. <code>concurrent.futures.Future</code> is a different, thread-safe class used by executors; <code>asyncio.wrap_future</code> bridges them.</p></div>
+    <div class="sb-step"><span class="sb-tag">The scheduler</span><h3>3.11 The event loop</h3>
+      <p>An event loop is a single-threaded scheduler: a ready queue of callbacks, a heap of timers, and a selector (epoll/kqueue/IOCP) for I/O readiness. Each iteration runs all ready callbacks, computes the timeout until the next timer, blocks in <code>epoll_wait</code> for at most that long, and then queues callbacks for sockets that became ready. Netty's <code>NioEventLoop</code> is the same design. The consequence you must internalise: <strong>any callback that runs for 100 ms blocks every other connection in that process for 100 ms.</strong></p></div>
+    <div class="sb-step"><span class="sb-tag">Scoped lifetimes</span><h3>3.12 Structured concurrency</h3>
+      <p>Structured concurrency means that concurrent tasks have a lexical scope: they start inside a block and are guaranteed finished (completed, failed or cancelled) when the block exits. Python's <code>asyncio.TaskGroup</code> (3.11), Trio's nurseries, Java's <code>StructuredTaskScope</code> (preview since JDK 21) and Go's <code>errgroup</code> all express this. It solves the "orphaned background task" bug class: a task that keeps running after the request that spawned it has failed.</p></div>
+  </div>
 
   <h3>3.13 The object-model mechanics interviewers probe</h3>
   <p>Python interviews at every level spend time on a handful of language mechanics: generators, closures, decorators, default arguments, descriptors, the method resolution order and metaclasses. They look like syntax trivia, but each one follows from the runtime model above: functions are objects, names are bindings, and a frame is a heap object that can outlive a single call. </p>
@@ -701,6 +755,13 @@ flowchart TD
   <h3>6.2 Little's Law for sizing workers and concurrency</h3>
   <p>Little's Law relates average concurrency \( L \), throughput \( \lambda \) and latency \( W \): \( L = \lambda W \). For an async service handling 2,000 requests per second where each request awaits an upstream for 150 ms, you need \( L = 2000 \times 0.15 = 300 \) in-flight requests. With asyncio, 300 suspended coroutines are trivial (a few hundred KB). With a thread-per-request model you need 300 threads; feasible in Python, but each has an 8 MB virtual stack reservation and contends for the GIL on every wakeup.</p>
   <p>The CPU side is different: if each request needs 2 ms of Python CPU, one process can sustain at most \( 1 / 0.002 = 500 \) requests/s regardless of concurrency model. 2,000 req/s therefore needs at least 4 worker processes, and with a safe target utilisation of about 60–70%, six. This two-sided calculation (concurrency from Little's Law, process count from CPU per request) is the core of Python capacity planning.</p>
+  <div class="infographic">
+    <p class="ig-title">Capacity numbers from §6.1 and §6.2</p>
+    <div class="ig-item"><b>10x</b><span class="ig-unit">thread speed-up ceiling</span><p>A request that is 90% waiting and 10% Python (\( p = 0.9 \)) can get at most this from threads in one process; at 50% Python the ceiling is 2x.</p></div>
+    <div class="ig-item"><b>300</b><span class="ig-unit">in-flight requests</span><p>2,000 requests per second, each awaiting an upstream for 150 ms: \( L = 2000 \times 0.15 \).</p></div>
+    <div class="ig-item"><b>500 req/s</b><span class="ig-unit">per process</span><p>The most one process can sustain when each request needs 2 ms of Python CPU.</p></div>
+    <div class="ig-item"><b>6</b><span class="ig-unit">worker processes</span><p>At least 4 for 2,000 req/s, and six at a safe target utilisation of about 60–70%.</p></div>
+  </div>
 
   <h3>6.3 Memory arithmetic</h3>
   <div class="table-wrap"><table>
@@ -726,6 +787,10 @@ xychart-beta
   y-axis "Memory (MB)" 0 --&gt; 1200
   bar [1160, 120, 120]
 </pre>
+  <ul class="chart-notes">
+    <li><b>1,160 MB</b> for a list of tuples of boxed CPython <code>int</code> and <code>float</code> objects.</li>
+    <li><b>120 MB</b> for two NumPy arrays, identical to Java's <code>long[]</code> plus <code>float[]</code>.</li>
+  </ul>
   <figcaption>Figure 4.1.9 — Back-of-envelope memory for 10 million pairs, from the calculation above (1.16 GB = 1,160 MB).</figcaption>
   </figure>
   <p><strong>Reading the chart:</strong> the bar for boxed Python objects is almost ten times the other two, and the NumPy and Java bars are identical because both store raw 8-byte and 4-byte values contiguously. The gap is object headers and pointers, not the numbers themselves.</p>
@@ -1072,29 +1137,33 @@ def safe_work():
 
 <section id="applications">
   <h2>8. Applications: How Engineering Teams Use These Models</h2>
-  <h3>8.1 LLM gateways and RAG services: asyncio all the way down</h3>
-  <p>A retrieval-augmented generation endpoint spends almost all of its wall time waiting: on a vector database, on a reranker, on an LLM provider that streams tokens for several seconds. Teams build these on FastAPI or Starlette with async clients (httpx, the async variants of provider SDKs, asyncpg/psycopg 3) so that one process can hold hundreds or thousands of concurrent streams. The CPU-heavy parts (tokenisation via Rust-based <code>tokenizers</code>, JSON parsing with <code>orjson</code>, embedding math in NumPy) are native and short. This is the sweet spot for Python concurrency.</p>
-  <h3>8.2 Model inference servers: threads around native kernels</h3>
-  <p>PyTorch, ONNX Runtime and TensorFlow release the GIL inside their kernels and run their own intra-op thread pools. Inference servers therefore typically use a small number of threads or a dedicated executor for <code>model(batch)</code>, and an asyncio front end that batches requests (dynamic batching) before handing them over. Tools like NVIDIA Triton, Ray Serve and vLLM separate the Python orchestration from C++/CUDA execution engines for the same reason.</p>
-  <h3>8.3 Data pipelines: processes and vectorisation</h3>
-  <p>ETL and feature-engineering jobs use processes (multiprocessing, Dask, Ray, Spark's Python workers) or move to columnar engines (Polars, DuckDB, Arrow) whose Rust/C++ cores are multi-threaded internally. Pure-Python row-by-row loops are the first thing a performance review eliminates.</p>
-  <h3>8.4 Background workers: prefork pools</h3>
-  <p>Celery's default <code>prefork</code> pool is a multiprocessing pool: N child processes, each executing one task at a time. That gives CPU parallelism and isolation (a segfaulting C extension kills one child, not the worker). For I/O-heavy tasks, teams switch to <code>gevent</code>/<code>eventlet</code> pools or to async-native queues such as arq; Chapter 4.3 covers this in depth.</p>
-  <h3>8.5 Pre-fork web servers</h3>
-  <p>Gunicorn loads the application in a master process and forks workers. With <code>preload_app = True</code> the imported code and data are shared copy-on-write, saving memory, until refcount writes and GC traversal dirty the pages. This is exactly the context of Instagram's GC work described next.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">I/O-bound</span><h3>8.1 LLM gateways and RAG services: asyncio all the way down</h3>
+      <p>A retrieval-augmented generation endpoint spends almost all of its wall time waiting: on a vector database, on a reranker, on an LLM provider that streams tokens for several seconds. Teams build these on FastAPI or Starlette with async clients (httpx, the async variants of provider SDKs, asyncpg/psycopg 3) so that one process can hold hundreds or thousands of concurrent streams. The CPU-heavy parts (tokenisation via Rust-based <code>tokenizers</code>, JSON parsing with <code>orjson</code>, embedding math in NumPy) are native and short. This is the sweet spot for Python concurrency.</p></div>
+    <div class="sb-step"><span class="sb-tag">Native kernels</span><h3>8.2 Model inference servers: threads around native kernels</h3>
+      <p>PyTorch, ONNX Runtime and TensorFlow release the GIL inside their kernels and run their own intra-op thread pools. Inference servers therefore typically use a small number of threads or a dedicated executor for <code>model(batch)</code>, and an asyncio front end that batches requests (dynamic batching) before handing them over. Tools like NVIDIA Triton, Ray Serve and vLLM separate the Python orchestration from C++/CUDA execution engines for the same reason.</p></div>
+    <div class="sb-step"><span class="sb-tag">CPU-bound</span><h3>8.3 Data pipelines: processes and vectorisation</h3>
+      <p>ETL and feature-engineering jobs use processes (multiprocessing, Dask, Ray, Spark's Python workers) or move to columnar engines (Polars, DuckDB, Arrow) whose Rust/C++ cores are multi-threaded internally. Pure-Python row-by-row loops are the first thing a performance review eliminates.</p></div>
+    <div class="sb-step"><span class="sb-tag">Task queues</span><h3>8.4 Background workers: prefork pools</h3>
+      <p>Celery's default <code>prefork</code> pool is a multiprocessing pool: N child processes, each executing one task at a time. That gives CPU parallelism and isolation (a segfaulting C extension kills one child, not the worker). For I/O-heavy tasks, teams switch to <code>gevent</code>/<code>eventlet</code> pools or to async-native queues such as arq; Chapter 4.3 covers this in depth.</p></div>
+    <div class="sb-step"><span class="sb-tag">Copy-on-write</span><h3>8.5 Pre-fork web servers</h3>
+      <p>Gunicorn loads the application in a master process and forks workers. With <code>preload_app = True</code> the imported code and data are shared copy-on-write, saving memory, until refcount writes and GC traversal dirty the pages. This is exactly the context of Instagram's GC work described next.</p></div>
+  </div>
 </section>
 
 <section id="case-studies">
   <h2>9. Case Studies</h2>
-  <h3>9.1 Instagram: disabling, then taming, the cycle collector</h3>
-  <p><span class="tag fact">Verified</span> Instagram's engineering team reported in 2017 that its Django web tier, which ran as uWSGI pre-forked workers, lost shared memory as soon as workers started handling requests. The cause was that refcount updates and GC traversals wrote to object headers in shared pages, triggering copy-on-write. Disabling the cycle collector reduced memory and let them run with about 10% more efficiency. A follow-up post described a more principled solution, contributed upstream as <code>gc.freeze()</code> in Python 3.7, letting them re-enable GC while keeping startup objects out of collection. Later, Meta's work on immortal objects (PEP 683, Python 3.12) went further by preventing refcount writes to shared objects entirely.</p>
-  <p><strong>Lesson for Java engineers:</strong> in the JVM, sharing memory between processes is rare (CDS archives aside). In Python, pre-fork sharing is a mainstream memory optimisation, and the runtime's write-heavy memory management fights it.</p>
-  <h3>9.2 Meta's Cinder and the Faster CPython effort</h3>
-  <p><span class="tag fact">Verified</span> Meta open-sourced Cinder, its performance-oriented CPython fork used for Instagram, which included a method-at-a-time JIT, "Static Python" that uses type annotations for faster code, and eager evaluation of coroutines. Several ideas flowed upstream: eager task factories in asyncio (<code>asyncio.eager_task_factory</code>, 3.12) and immortal objects. In parallel, the Faster CPython project (initially funded by Microsoft, 2021) delivered the specialising adaptive interpreter in 3.11.</p>
-  <h3>9.3 Dropbox: type checking at scale (and why it matters for concurrency)</h3>
-  <p><span class="tag fact">Verified</span> Dropbox's 2019 post describes type checking 4 million lines of Python with mypy. Large async codebases especially benefit: forgetting an <code>await</code> produces a coroutine object instead of a value, a bug that type checkers catch immediately (pyright and mypy flag unused coroutines). Chapter 4.2 explores typing in depth.</p>
-  <h3>9.4 Netflix: Python where it is strong</h3>
-  <p><span class="tag fact">Verified</span> Netflix's 2019 "Python at Netflix" post on its technology blog describes Python across security automation, operations tooling, ML and notebooks, alongside a predominantly JVM service tier. That division (JVM for high-throughput online services, Python for data, ML and automation) is common and is the architecture this book recommends for Spring Boot shops adopting AI.</p>
+  <div class="storyboard vertical">
+    <div class="sb-step"><span class="sb-tag">Pre-fork memory</span><h3>9.1 Instagram: disabling, then taming, the cycle collector</h3>
+      <p><span class="tag fact">Verified</span> Instagram's engineering team reported in 2017 that its Django web tier, which ran as uWSGI pre-forked workers, lost shared memory as soon as workers started handling requests. The cause was that refcount updates and GC traversals wrote to object headers in shared pages, triggering copy-on-write. Disabling the cycle collector reduced memory and let them run with about 10% more efficiency. A follow-up post described a more principled solution, contributed upstream as <code>gc.freeze()</code> in Python 3.7, letting them re-enable GC while keeping startup objects out of collection. Later, Meta's work on immortal objects (PEP 683, Python 3.12) went further by preventing refcount writes to shared objects entirely.</p>
+      <p><strong>Lesson for Java engineers:</strong> in the JVM, sharing memory between processes is rare (CDS archives aside). In Python, pre-fork sharing is a mainstream memory optimisation, and the runtime's write-heavy memory management fights it.</p></div>
+    <div class="sb-step"><span class="sb-tag">Faster runtimes</span><h3>9.2 Meta's Cinder and the Faster CPython effort</h3>
+      <p><span class="tag fact">Verified</span> Meta open-sourced Cinder, its performance-oriented CPython fork used for Instagram, which included a method-at-a-time JIT, "Static Python" that uses type annotations for faster code, and eager evaluation of coroutines. Several ideas flowed upstream: eager task factories in asyncio (<code>asyncio.eager_task_factory</code>, 3.12) and immortal objects. In parallel, the Faster CPython project (initially funded by Microsoft, 2021) delivered the specialising adaptive interpreter in 3.11.</p></div>
+    <div class="sb-step"><span class="sb-tag">Types at scale</span><h3>9.3 Dropbox: type checking at scale (and why it matters for concurrency)</h3>
+      <p><span class="tag fact">Verified</span> Dropbox's 2019 post describes type checking 4 million lines of Python with mypy. Large async codebases especially benefit: forgetting an <code>await</code> produces a coroutine object instead of a value, a bug that type checkers catch immediately (pyright and mypy flag unused coroutines). Chapter 4.2 explores typing in depth.</p></div>
+    <div class="sb-step"><span class="sb-tag">Right tool</span><h3>9.4 Netflix: Python where it is strong</h3>
+      <p><span class="tag fact">Verified</span> Netflix's 2019 "Python at Netflix" post on its technology blog describes Python across security automation, operations tooling, ML and notebooks, alongside a predominantly JVM service tier. That division (JVM for high-throughput online services, Python for data, ML and automation) is common and is the architecture this book recommends for Spring Boot shops adopting AI.</p></div>
+  </div>
   <div class="callout warn"><p class="callout-title">What we did not include</p><p>Many blog posts claim "we got 10x by switching to asyncio" or "Python is 100x slower than Go". Without the original workload these are anecdotes. Measure your own service with the tools in Chapter 4.4.</p></div>
 </section>
 

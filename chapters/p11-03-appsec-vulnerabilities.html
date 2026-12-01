@@ -19,6 +19,53 @@
     <li><strong>Prerequisites:</strong> Chapters 11.1 (OWASP Top 10, threat modeling) and 11.2 (tokens, sessions); Spring MVC, Spring Data JPA, Jackson.</li>
     <li><strong>You will be able to:</strong> recognise and fix every OWASP API Security Top 10 2023 risk; implement rate limiting and strict input binding; eliminate SQL/JPQL/NoSQL injection; apply contextual output encoding, CSP and Trusted Types; decide when CSRF protection is needed; defend against SSRF including cloud metadata; avoid deserialization and path-traversal bugs; integrate SAST/DAST; run a structured secure code review.</li>
   </ul>
+  <figure class="diagram hero-figure annotated">
+<pre class="mermaid">
+flowchart LR
+  U["Untrusted request ❶"]
+  subgraph EDGE["Edge: volume, shape, identity"]
+    RL["Gateway rate limits ❷"]
+  end
+  subgraph SVC["Service: decisions on server-held facts"]
+    VAL["Validate and bind DTOs"]
+    AZ["Object, property, function authorization ❸"]
+  end
+  subgraph SINKS["Interpreters: keep code and data apart"]
+    SQL["SQL: parameter binding ❹"]
+    BR["Browser: encoding and CSP ❺"]
+    URL["URL fetcher: SSRF checks ❻"]
+    DES["Deserializer: class allow-list"]
+    FS["File system: normalised path"]
+  end
+  CI["SAST and DAST in CI"]
+  U --> RL --> VAL --> AZ
+  AZ --> SQL
+  AZ --> BR
+  AZ --> URL
+  AZ --> DES
+  AZ --> FS
+  CI -.->|"catches regressions"| VAL
+  class U risk
+  class RL,CI infra
+  class VAL,AZ service
+  class SQL,BR,URL,DES,FS data
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
+  classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
+</pre>
+  <ol class="annotations">
+    <li><b>Two shapes of bug.</b> Either untrusted data reaches an interpreter where it is treated as code or as a target, or a security decision is made on the wrong basis (§1).</li>
+    <li><b>Constrain consumption.</b> Gateway limits, service per-user limits and business-flow limits layer together; a token bucket allows bursts up to <em>B</em> while enforcing the long-run rate <em>r</em> (§3.4, §4.9).</li>
+    <li><b>Authorize at three levels.</b> Function, object and property level; BOLA is the API list's #1 because every endpoint that takes an ID is a candidate (§3.2).</li>
+    <li><b>Separate code from data.</b> Prepared statements send values in a separate field, so a value can never change the query's structure (§4.1).</li>
+    <li><b>Encode for the context.</b> Contextual output encoding is the core XSS defence, and a nonce-based strict CSP turns many XSS bugs from "full compromise" into "blocked and reported" (§3.7, §3.8).</li>
+    <li><b>Cut the SSRF chain.</b> Resolve the hostname yourself, reject private and link-local ranges, disable redirects, and enforce IMDSv2 (§4.6).</li>
+  </ol>
+  <figcaption>The big picture: every vulnerability class in this chapter sits on one request path, from untrusted input through rate limits and authorization to the interpreters where data must never become code, with tests in CI catching regressions.</figcaption>
+  </figure>
 </header>
 
 <div class="callout warn"><p class="callout-title">Authorization and safety</p><p>Example payloads in this chapter are the classic, harmless textbook illustrations (such as <code>' OR '1'='1</code> or <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>) used to show <em>why</em> a pattern is vulnerable. Practise only against intentionally vulnerable applications that you run locally (OWASP Juice Shop, WebGoat, or your own test app bound to 127.0.0.1). Scanning or probing systems you do not own or lack written permission to test is unlawful in most jurisdictions.</p></div>
@@ -107,6 +154,11 @@ timeline
 
   <h3>3.2 BOLA, BOPLA and BFLA — three levels of authorization</h3>
   <p>Think of authorization at three granularities. <strong>Function level</strong>: may this caller invoke <code>DELETE /users/{id}</code> at all? <strong>Object level</strong>: may this caller act on user 42? <strong>Property level</strong>: may this caller read <code>user.ssn</code> or write <code>user.role</code>? Frameworks help with the first; the second and third are business logic in your service and DTO design. BOLA is the API list's #1 because every endpoint that takes an ID is a candidate, and automated scanners rarely detect it — they do not know who should own what.</p>
+  <div class="storyboard">
+    <div class="sb-step"><span class="sb-tag">BFLA</span><h4>Function level</h4><p>May this caller invoke <code>DELETE /users/{id}</code> at all? Frameworks help with this level.</p></div>
+    <div class="sb-step"><span class="sb-tag">BOLA</span><h4>Object level</h4><p>May this caller act on user 42? This is business logic in your service; every endpoint that takes an ID is a candidate, and automated scanners rarely detect it.</p></div>
+    <div class="sb-step"><span class="sb-tag">BOPLA</span><h4>Property level</h4><p>May this caller read <code>user.ssn</code> or write <code>user.role</code>? This is business logic in your service and DTO design.</p></div>
+  </div>
 
   <h3>3.3 Mass assignment</h3>
   <p>Mass assignment happens when a framework binds all request fields onto an object that has fields the client must not control. In Spring, the classic form is accepting a JPA entity as <code>@RequestBody</code>: a client adds <code>"role":"ADMIN"</code> or <code>"accountBalance":1000000</code> and Jackson happily sets it, then <code>save()</code> persists it. The fix is structural: request DTOs (Java records) containing only client-settable fields, explicit mapping to the entity, and <code>FAIL_ON_UNKNOWN_PROPERTIES</code> so unexpected fields are rejected rather than silently ignored. For form binding with <code>@ModelAttribute</code>, use <code>WebDataBinder.setAllowedFields</code> (Spring Framework 6.1 also added <code>setDeclarativeBinding</code> to bind only via constructor).</p>
@@ -163,6 +215,18 @@ timeline
     <li><strong>Never change state on GET.</strong></li>
   </ul>
   <p><strong>When do stateless APIs need CSRF protection?</strong> If and only if the browser attaches credentials automatically. An API authenticated solely by an <code>Authorization: Bearer</code> header that JavaScript sets explicitly is not CSRF-able, because a cross-site page cannot make the browser add that header. The moment you move tokens into cookies (a BFF, or "JWT in a cookie"), CSRF protection is required again. CORS is not a CSRF defence by itself: simple requests (form-encoded POSTs) are sent cross-origin without preflight; CORS only controls whether the attacker can <em>read</em> the response.</p>
+  <div class="compare">
+    <div class="cmp-col"><span class="cmp-tag">Authorization: Bearer set by JavaScript</span><h4>Explicit credentials</h4><ul>
+      <li>A cross-site page cannot make the browser add the header</li>
+      <li>Not CSRF-able, so no CSRF token is needed</li>
+    </ul></div>
+    <div class="cmp-vs" aria-hidden="true">vs</div>
+    <div class="cmp-col"><span class="cmp-tag">Session cookie, BFF, "JWT in a cookie"</span><h4>Ambient credentials</h4><ul>
+      <li>The browser attaches cookies automatically, even to requests another site initiates</li>
+      <li>CSRF protection is required: tokens, SameSite cookies, fetch metadata</li>
+      <li>CORS alone does not help: it only controls whether the attacker can read the response</li>
+    </ul></div>
+  </div>
 
   <h3>3.11 Server-side request forgery (SSRF)</h3>
   <p>SSRF occurs when the server makes a network request to a destination influenced by the attacker — webhooks, URL previews, PDF/image renderers fetching remote assets, "import from URL", XML external entities, redirects followed by HTTP clients. The server usually sits inside the trust boundary, so it can reach things the attacker cannot: internal admin services, databases with HTTP interfaces, Kubernetes APIs, and especially <strong>cloud instance metadata services</strong> (<code>169.254.169.254</code> on AWS, Azure, GCP), which hand out temporary credentials for the instance's role. Variants include <em>blind SSRF</em> (attacker sees no response but can scan or trigger side effects) and bypasses via redirects, alternative IP encodings, IPv6, and DNS rebinding (a hostname that resolves to a public IP at validation time and a private IP at fetch time).</p>
@@ -234,21 +298,34 @@ couponRepo.save(c);</code></pre>
 <section id="internals">
   <h2>4. Internal Working: Why the Defences Work</h2>
 
+  <div class="storyboard vertical">
+  <div class="sb-step"><span class="sb-tag">Code and data apart</span>
   <h3>4.1 How parameter binding separates code from data</h3>
   <p>With PostgreSQL's extended query protocol (used by pgJDBC for <code>PreparedStatement</code>), the driver sends a <em>Parse</em> message containing the SQL text with placeholders (<code>$1</code>), then a <em>Bind</em> message with parameter values in a separate field, then <em>Execute</em>. The server parses the SQL before it ever sees the values, so a value can never change the query's structure; it is only ever a literal of the declared type. Some drivers (MySQL Connector/J by default) emulate prepared statements client-side by escaping values into the SQL text; that is also safe because the driver escapes according to the server's exact lexical rules and connection character set — unlike application code doing ad-hoc escaping.</p>
   <p>Hibernate and Spring Data do the same: <code>:email</code> in JPQL becomes a JDBC <code>?</code> in generated SQL, bound via <code>PreparedStatement.setString</code>. Criteria API and Querydsl build an abstract syntax tree, not strings. Placeholders cannot stand for identifiers (table/column names), keywords (<code>ASC</code>/<code>DESC</code>) or SQL fragments — which is why dynamic <code>ORDER BY</code> is the most common place injection survives in otherwise clean Spring code. Spring Data's <code>Sort</code> and <code>Pageable</code> pass property names through Hibernate's path resolution, which rejects unknown properties for derived queries; with native queries or <code>JpaSort.unsafe</code> you must allow-list yourself.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">One response, many parsers</span>
   <h3>4.2 Browser parsing contexts</h3>
   <p>A browser runs several parsers over one response: the HTML tokenizer, then attribute value parsing, then URL parsing for <code>href</code>/<code>src</code>, the JavaScript parser for <code>&lt;script&gt;</code> blocks and event-handler attributes, and the CSS parser for <code>style</code>. Each has its own metacharacters. HTML-encoding <code>&lt;</code> stops a new tag in element content, but inside a JavaScript string literal the dangerous characters are quotes, backslashes and the sequence <code>&lt;/script</code>; inside an unquoted attribute, a space ends the value; inside an <code>href</code>, the danger is the <code>javascript:</code> scheme, which no HTML encoding neutralises. Context-aware template engines (Go's <code>html/template</code>, Thymeleaf's attribute processors like <code>th:href</code> with URL handling) track which parser will see each insertion point and pick the right encoder. Generic "escape HTML everywhere" helpers fail in the non-HTML contexts.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Unpredictable nonce</span>
   <h3>4.3 How a nonce-based CSP blocks injected script</h3>
   <p>The server generates a fresh random nonce (≥128 bits) per response, puts it in the CSP header and in the <code>nonce</code> attribute of each legitimate script tag. When the browser encounters a <code>&lt;script&gt;</code>, it checks whether the element's nonce matches the policy. An injected <code>&lt;script&gt;alert(1)&lt;/script&gt;</code> has no nonce (the attacker cannot predict it), so it does not execute; inline event handlers like <code>onerror=</code> are blocked because <code>'unsafe-inline'</code> is absent (and <code>'unsafe-hashes'</code> is not set). With <code>'strict-dynamic'</code>, a nonced script that calls <code>document.createElement('script')</code> passes trust to the created script, so modern bundlers and tag managers keep working. Browsers also hide the nonce attribute from the DOM-reading API to make exfiltration harder. A nonce reused across responses (cached HTML with a static nonce) defeats the scheme.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Constant-time token check</span>
   <h3>4.4 Inside Spring Security's CSRF protection</h3>
   <p><code>CsrfFilter</code> runs early in the chain. For every request it loads (lazily, since 6.0, through a <code>DeferredCsrfToken</code>) the expected token from a <code>CsrfTokenRepository</code> — <code>HttpSessionCsrfTokenRepository</code> by default or <code>CookieCsrfTokenRepository</code> for SPAs. Requests with "safe" methods (GET, HEAD, TRACE, OPTIONS) pass. For others, it reads the actual token from the <code>X-CSRF-TOKEN</code> header (or <code>X-XSRF-TOKEN</code> with the cookie repository) or the <code>_csrf</code> parameter, and compares it in constant time with the expected value. The <code>XorCsrfTokenRequestAttributeHandler</code> (default since 6.0) XORs the token with fresh randomness each time it is rendered, protecting against BREACH-style compression side channels; SPAs that read the raw cookie value need the documented <code>SpaCsrfTokenRequestHandler</code> so both raw and masked forms validate. On mismatch, an <code>AccessDeniedHandler</code> returns 403. Logout is POST-only by default when CSRF is enabled, preventing forced-logout attacks.</p>
 
+  </div>
+  <div class="sb-step"><span class="sb-tag">Same-site or cross-site</span>
   <h3>4.5 How the browser decides whether to send a SameSite cookie</h3>
   <p>For each request, the browser computes whether the request's initiator is same-site with the target (comparing scheme and registrable domain, using the Public Suffix List). If same-site, all cookies are sent. If cross-site: <code>SameSite=Strict</code> cookies are withheld; <code>Lax</code> cookies are sent only for top-level navigations with safe methods (clicking a link, GET form); <code>None</code> cookies (which must be <code>Secure</code>) are always sent. Cookies with no attribute are treated as <code>Lax</code> in Chromium-based browsers (with a short grace period for top-level POSTs on very new cookies) — but do not rely on defaults; set the attribute explicitly.</p>
+
+  </div>
+  </div>
 
   <h3>4.6 How an SSRF reaches cloud credentials — and where it is cut</h3>
   <p>Defender's walkthrough of the chain, so you can see each place to break it:</p>
@@ -439,6 +516,13 @@ flowchart LR
   <p>Sequential IDs make enumeration trivial: \( S \approx \) number of records. Random UUIDv4 (122 random bits) makes blind enumeration infeasible: \( 2^{122} \approx 5.3\times10^{36} \). But this only defeats <em>guessing</em>; leaked IDs (URLs, logs, shared links, other API responses) are still exploitable without an authorization check. Treat ID randomness as defence in depth, never as access control.</p>
   <h3>6.4 Capacity math for limits</h3>
   <p>Set limits from capacity, not intuition. If a search endpoint costs about 40 ms of database time and the database pool supports roughly 200 concurrent queries, throughput is about \( 200 / 0.04 = 5{,}000 \) queries/s. Reserving half for other endpoints and supporting 1,000 concurrent active users suggests a per-user limit around \( 2{,}500/1{,}000 = 2.5 \) req/s sustained, with a small burst. <span class="tag illus">Illustrative</span></p>
+  <div class="infographic">
+    <p class="ig-title">The numbers behind the limits (illustrative, from §6.2 to §6.4)</p>
+    <div class="ig-item"><b>~1 in 67,000</b><span class="ig-unit">reset-code success per hour</span><p>A 6-digit code behind 5 attempts per code and 3 codes per hour per account gives at most 15 guesses per hour.</p></div>
+    <div class="ig-item"><b>500 s</b><span class="ig-unit">without limits</span><p>Expected time to guess the same code at 1,000 req/s.</p></div>
+    <div class="ig-item"><b>2<sup>122</sup></b><span class="ig-unit">UUIDv4 identifier space</span><p>About 5.3×10<sup>36</sup>: blind enumeration is infeasible, but leaked IDs still need an authorization check.</p></div>
+    <div class="ig-item"><b>2.5 req/s</b><span class="ig-unit">per-user sustained limit</span><p>Derived from about 5,000 queries/s of database capacity, half reserved, across 1,000 concurrent active users.</p></div>
+  </div>
   <h3>6.5 Cost amplification</h3>
   <p>API4 includes downstream cost: an endpoint that sends an SMS costing \( c \) per message with no per-number limit lets an attacker spend \( c \times q \times t \) of your money ("SMS pumping"); an LLM-backed endpoint with no token budget does the same with model costs. Limit by the resource that costs money (per destination number, per tenant token budget), not just by request count.</p>
 </section>

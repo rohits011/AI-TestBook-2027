@@ -21,28 +21,27 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: A request's journey through Uvicorn, Starlette and FastAPI
+  accDescr: Uvicorn builds the ASGI scope and passes the request through Starlette's middleware stack and router, where the first match wins. FastAPI resolves the Depends graph and runs Pydantic validation, sending a valid request to the endpoint and an invalid one to a 422 response with all errors. The endpoint's return value goes through the response model to the JSON response, and mypy or pyright checks the annotations before runtime.
+  subgraph SRV["Uvicorn and Starlette"]
+    direction LR
+    UV["Uvicorn builds the scope ❶"] --> MW["Middleware stack"] --> RT["Router: first match wins"]
+  end
   CHK["mypy or pyright, before runtime ❻"]
-  subgraph SRV["ASGI server"]
-    UV["Uvicorn builds the scope ❶"]
-  end
-  subgraph STL["Starlette layer"]
-    MW["Middleware stack"]
-    RT["Router: first match wins"]
-  end
   subgraph FA["FastAPI layer"]
-    DEP["Resolve Depends graph ❷"]
-    VAL{"Pydantic validation ❸"}
-    EP["Endpoint ❹"]
-    RM["Response model ❺"]
+    direction LR
+    DEP["Resolve Depends graph ❷"] --> VAL{"Pydantic validation ❸"}
+    VAL -->|"valid"| EP["Endpoint ❹"]
+    VAL -->|"invalid"| E422["422 with all errors"]
   end
-  E422["422 with all errors"]
-  OUT["JSON response"]
-  UV --> MW --> RT --> DEP --> VAL
-  VAL -->|"valid"| EP
-  VAL -->|"invalid"| E422
-  EP -->|"return value"| RM --> OUT
-  CHK -.->|"checks annotations"| EP
+  subgraph RESP["Response"]
+    direction LR
+    RM["Response model ❺"] --> OUT["JSON response"]
+  end
+  SRV --> FA
+  CHK -.->|"checks annotations"| FA
+  FA -->|"return value"| RESP
   class UV infra
   class MW,RT service
   class DEP,EP service

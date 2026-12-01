@@ -21,33 +21,25 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph FWD["Forward pass"]
-    X["Mini-batch X"]
-    L1["Linear: Z = XW + b ❶"]
-    ACT["Activation: ReLU, GELU, sigmoid"]
-    OUT["Output logits"]
-  end
-  subgraph LOSS["Measure"]
-    CE["Softmax + cross-entropy ❷"]
-  end
-  subgraph BWD["Backward pass"]
-    G["Gradient (P − Y)/B ❸"]
-    CR["Chain rule, layer by layer ❹"]
-  end
+flowchart TB
+  accTitle: The three-step training loop
+  accDescr: A mini-batch X flows forward through a linear layer Z = XW + b, an activation such as ReLU, GELU or sigmoid, and out as logits. Softmax with cross-entropy measures the loss, its gradient (P − Y)/B starts the backward pass, and the chain rule carries it layer by layer. An optimiser such as SGD, Adam or AdamW updates the weights, which start from Xavier or He initialisation, and the next step runs forward again.
   subgraph UPD["Update"]
-    OPT["Optimiser: SGD, Adam, AdamW ❺"]
-    W["Weights, Xavier or He init ❻"]
+    direction LR
+    OPT["Optimiser: SGD, Adam, AdamW ❺"] --> W["Weights, Xavier or He init ❻"]
   end
-  X --> L1
-  L1 --> ACT
-  ACT --> OUT
-  OUT --> CE
-  CE --> G
-  G --> CR
-  CR --> OPT
-  OPT --> W
-  W -.->|"next step"| L1
+  subgraph BWD["Loss and backward pass"]
+    direction LR
+    CE["Softmax + cross-entropy ❷"] --> G["Gradient (P − Y)/B ❸"] --> CR["Chain rule, layer by layer ❹"]
+  end
+  subgraph FWD["Forward pass"]
+    direction LR
+    L1["Linear: Z = XW + b ❶"] --> ACT["Activation: ReLU, GELU, sigmoid"] --> OUT["Output logits"]
+  end
+  X["Mini-batch X"] --> FWD
+  FWD -->|"logits"| BWD
+  BWD -->|"gradients"| UPD
+  UPD -.->|"next step"| FWD
   class X client
   class L1,ACT,OUT service
   class CE decision

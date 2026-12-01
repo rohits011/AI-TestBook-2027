@@ -21,40 +21,34 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph ASK["Ask precisely"]
-    P["Vague prompt"]
-    FR["Functional requirements ❶"]
-    NFR["Non-functional requirements as numbers"]
+flowchart TB
+  accTitle: The system design method
+  accDescr: A vague prompt becomes functional requirements and non-functional requirements stated as numbers. Estimates of QPS, storage and bandwidth shape the simplest architecture that meets the numbers, followed by deep dives on the tight spots. Those deep dives quantify percentiles and fan-out, series and parallel availability, and pool sizes from Little's Law, and latency and availability are held to SLIs, SLOs and an error budget with burn-rate alerts, which feed back to evolve the design.
+  subgraph RUN["Operate"]
+    direction LR
+    SLO["SLIs, SLOs, error budget ❺"] --> BR["Burn-rate alerts"]
   end
-  subgraph QUANT["Quantify"]
-    EST["Estimate QPS, storage, bandwidth ❷"]
+  subgraph ASK["Ask precisely"]
+    direction LR
+    P["Vague prompt"] --> FR["Functional requirements ❶"] --> NFR["NFRs as numbers"]
+  end
+  subgraph DES["Estimate and design"]
+    direction LR
+    EST["Estimate QPS, storage, bandwidth ❷"] --> HLD["Simplest fitting architecture"] --> DD["Deep dives on tight spots"]
+  end
+  subgraph QNT["Quantify the tight spots"]
     LAT["Percentiles and fan-out ❸"]
     AV["Series and parallel availability ❹"]
     LL["Little's Law sizes pools ❻"]
   end
-  subgraph BUILD["Design"]
-    HLD["Simplest architecture meeting the numbers"]
-    DD["Deep dives on tight spots"]
-  end
-  subgraph RUN["Operate"]
-    SLO["SLIs, SLOs, error budget ❺"]
-    BR["Burn-rate alerts"]
-  end
-  P --> FR
-  FR --> NFR
-  NFR --> EST
-  EST --> HLD
-  HLD --> DD
-  DD --> LAT
-  DD --> AV
-  DD --> LL
-  LAT --> SLO
-  AV --> SLO
-  SLO --> BR
-  BR -.->|"evolve the design"| HLD
-  class P client
-  class FR,NFR client
+  ASK --> DES
+  DES --> LAT
+  DES --> AV
+  DES --> LL
+  LAT --> RUN
+  AV --> RUN
+  RUN -.->|"evolve the design"| DES
+  class P,FR,NFR client
   class EST,LAT,AV,LL data
   class HLD,DD service
   class SLO,BR infra
@@ -62,6 +56,8 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Frame, then require.</b> Restate the prompt, list the three to six capabilities that define the product, then quantify scale, latency as percentiles, availability, durability and cost (§3.1, §3.2).</li>

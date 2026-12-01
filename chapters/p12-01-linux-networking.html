@@ -21,34 +21,31 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: One request's journey through the kernel and the container
+  accDescr: A mobile client sends POST /orders through an L4 or L7 load balancer to the SYN queue. After the handshake is done the connection waits in the accept queue, accept() hands it to epoll, and when the socket is readable a worker thread runs the controller, resolves the payments hostname and uses pooled outbound connections, each new one taking an ephemeral port, to PostgreSQL and the payments API. The cgroup OOM killer sends SIGKILL at memory.max with exit code 137, and SIGTERM starts a graceful drain that stops accepting and finishes in-flight work.
+  OOM["OOM SIGKILL: exit 137 ❺"]
+  SIG["SIGTERM: graceful drain ❻"]
   subgraph CLI["Client side"]
-    C["Mobile client: POST /orders"]
-    LB["L4 or L7 load balancer"]
+    direction LR
+    C["Mobile client: POST /orders"] --> LB["L4 or L7 load balancer"]
   end
   subgraph KRN["Kernel on the VM"]
-    SQ["SYN queue"]
-    AQ["Accept queue ❶"]
-    EP["epoll readiness ❷"]
+    direction LR
+    SQ["SYN queue"] -->|"handshake done"| AQ["Accept queue ❶"] -->|"accept()"| EP["epoll readiness ❷"]
   end
   subgraph APP["orders-service in its cgroup"]
-    W["Worker thread runs controller"]
-    DNS["Resolve payments hostname ❸"]
-    POOL["Pooled outbound connections ❹"]
+    direction LR
+    W["Worker runs controller"] --> DNS["Resolve payments host ❸"] --> POOL["Pooled connections ❹"]
   end
-  subgraph DS["Downstream"]
-    PG["PostgreSQL and payments API"]
-  end
-  OOM["cgroup OOM killer: exit 137 ❺"]
-  SIG["SIGTERM and graceful drain ❻"]
-  C --> LB --> SQ
-  SQ -->|"handshake done"| AQ
-  AQ -->|"accept()"| EP
-  EP -->|"socket readable"| W
-  W --> DNS --> POOL
-  POOL -->|"ephemeral port"| PG
-  OOM -.->|"SIGKILL at memory.max"| W
-  SIG -.->|"stop accepting, finish in-flight"| W
+  PG["PostgreSQL, payments API"]
+  CLI --> KRN
+  APP --> PG
+  KRN -->|"socket readable"| APP
+  OOM -.-> APP
+  SIG -.-> APP
+  APP ~~~ OOM
+  APP ~~~ SIG
   class C,LB client
   class SQ,AQ,EP infra
   class W,DNS service
@@ -59,6 +56,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Two listen queues.</b> The kernel keeps a SYN queue and an accept queue per listening socket; when the accept queue is full, the final <code>ACK</code> is dropped and clients see latency spikes of 1 s, 3 s, 7 s with no server-side log (§4.1).</li>

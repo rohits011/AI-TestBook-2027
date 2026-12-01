@@ -21,25 +21,24 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: How an analytical table works on object storage
+  accDescr: Postgres OLTP data flows out through CDC to an ingestion writer, which writes Parquet data files and commits with an atomic swap of the catalog pointer. An analytical SQL query runs on a columnar engine that reads the current snapshot from the catalog, follows the snapshot, manifest list and manifests to prune files by stats, and reads only the needed column chunks to produce the result.
+  subgraph QRY["Analytical query"]
+    direction LR
+    SQL["Analytical SQL ❺"] --> ENG["Columnar engine"] --> RES["Result"]
+  end
   subgraph SRC["Operational source"]
+    direction LR
     PG[("Postgres OLTP ❶")] -->|"CDC"| ING["Ingestion writer"]
   end
   subgraph TF["Table format on object storage"]
-    CAT["Catalog pointer ❸"]
-    META["Snapshot, manifest list, manifests ❹"]
-    PQ[("Parquet files: column chunks ❷")]
+    direction LR
+    CAT["Catalog pointer ❸"] --> META["Snapshot, manifest list, manifests ❹"] -->|"prune files by stats"| PQ[("Parquet files: column chunks ❷")]
   end
-  subgraph QRY["Analytical query"]
-    SQL["Analytical SQL ❺"] --> ENG["Columnar engine"]
-    ENG --> RES["Result"]
-  end
-  ING -->|"write data files"| PQ
-  ING -->|"commit: atomic swap"| CAT
-  ENG -->|"read current snapshot"| CAT
-  CAT --> META
-  META -->|"prune files by stats"| PQ
-  PQ -->|"only needed columns"| ENG
+  SRC -->|"write files, atomic swap"| TF
+  TF -->|"only needed columns"| QRY
+  QRY -.->|"read current snapshot"| TF
   class PG,PQ data
   class ING,ENG service
   class CAT,META infra

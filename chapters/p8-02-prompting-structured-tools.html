@@ -21,28 +21,28 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: One LLM request as an engineering contract
+  accDescr: A versioned prompt template feeds a resilient LLM client, which sends messages, tools and a schema to the LLM API. The API checks whether the prefix is cached, with a cache read on a hit and a cache write on a miss, and generates with constrained decoding. If it stops with stop_reason tool_use, your code executes the tool calls and returns tool_result blocks to the client. On end_turn the output is validated against the schema and business rules, giving a typed result, a bounded repair through the client when it is invalid, or a closed failure when it is still invalid.
+  TOOL["Execute tool calls ❺"]
+  VAL["Valid: schema and rules? ❻"]
+  OUT["Typed result"]
+  FAIL["Fail closed"]
+  subgraph API["LLM API"]
+    direction LR
+    CACHE["Prefix cached? ❸"] -->|"hit: cache read"| GEN["Generate with constrained decoding ❹"]
+    CACHE -->|"miss: cache write"| GEN
+  end
   subgraph APP["Spring Boot service"]
+    direction LR
     PR["Versioned prompt template ❶"] --> CL["Resilient LLM client ❷"]
   end
-  subgraph API["LLM API"]
-    CACHE{"Prefix cached? ❸"}
-    GEN["Generate with constrained decoding ❹"]
-  end
-  subgraph CODE["Your code"]
-    TOOL["Execute tool calls ❺"]
-    VAL{"Valid against schema and rules? ❻"}
-    OUT["Typed result"]
-    FAIL["Fail closed"]
-  end
-  CL -->|"messages, tools, schema"| CACHE
-  CACHE -->|"hit: cache read"| GEN
-  CACHE -->|"miss: cache write"| GEN
-  GEN -->|"stop_reason tool_use"| TOOL
-  TOOL -->|"tool_result blocks"| CL
-  GEN -->|"end_turn"| VAL
+  APP -->|"messages, tools, schema"| API
+  API -->|"stop_reason tool_use"| TOOL
+  API -->|"end_turn"| VAL
+  TOOL -.->|"tool_result blocks"| APP
+  VAL -.->|"no: repair"| APP
   VAL -->|"yes"| OUT
-  VAL -->|"no: repair"| CL
   VAL -->|"still invalid"| FAIL
   class PR client
   class CL service

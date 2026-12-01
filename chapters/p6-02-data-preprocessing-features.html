@@ -21,32 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph SRC["Raw data"]
-    RAW["Raw rows: nulls, typos, scales"]
-    EV[("Event log, as-of joins ❶")]
+flowchart TB
+  accTitle: Preprocessing as a leak-proof pipeline
+  accDescr: Raw rows, with their nulls, typos and scales, pass schema validation, and an event log supplies point-in-time features through as-of joins, before the data is split first. Training rows go into a pipeline fitted on training data only, where numeric columns are imputed and scaled and categorical columns imputed and encoded, combined by a ColumnTransformer into a matrix for the estimator, and saved as one serialised artifact. The held-out test set is touched once to score the artifact, and serving reuses it to transform only.
+  subgraph SRC["Raw data to split"]
+    direction LR
+    RAW["Raw rows: nulls, typos, scales"] --> VAL["Schema validation ❷"] --> SPL["Split first ❸"]
+    EV[("Event log, as-of joins ❶")] --> SPL
   end
-  VAL["Schema validation ❷"]
-  SPL{"Split first ❸"}
   subgraph PIPE["Pipeline fitted on train only ❹"]
-    NUM["Numeric: impute, scale"]
-    CAT["Categorical: impute, encode"]
-    CT["ColumnTransformer matrix"]
-    MOD["Estimator"]
+    direction LR
+    NUM["Numeric: impute, scale"] --> CT["ColumnTransformer"]
+    CAT["Categorical: impute, encode"] --> CT
+    CT --> MOD["Estimator"] --> ART[("One serialised artifact ❺")]
   end
-  ART[("One serialised artifact ❺")]
   TEST["Test set, touched once"]
   SRV["Serving: transform only ❻"]
-  RAW --> VAL --> SPL
-  EV -->|"point-in-time features"| SPL
-  SPL -->|"training rows"| NUM
-  SPL -->|"training rows"| CAT
-  NUM --> CT
-  CAT --> CT
-  CT --> MOD --> ART
-  SPL -.->|"held out"| TEST
-  ART -->|"score once"| TEST
-  ART --> SRV
+  SRC -->|"training rows"| PIPE
+  SRC -.->|"held out"| TEST
+  PIPE -->|"score once"| TEST
+  PIPE --> SRV
   class RAW client
   class EV data
   class VAL,SPL decision

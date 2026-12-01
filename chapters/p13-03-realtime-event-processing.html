@@ -21,35 +21,32 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: A payment's path through the Sentinel streaming job
+  accDescr: The authorization service writes events to the payments.authorized Kafka topic. The Flink Sentinel job reads them through a source with watermarks, keys by merchant to enrich, keys by card into per-card keyed state, and scores with rules from the broadcast rules.sentinel topic plus an ONNX model. Scored payments go to payments.scored exactly-once, alerts to fraud.alerts at-least-once, aggregates to olap.merchant_minute and on to ClickHouse exactly-once, late events to payments.late, and operator state with source offsets to checkpoints in S3.
   subgraph ING["Ingest: Kafka and schema registry"]
-    AUTH["authorization service"]
-    T1[("payments.authorized ❶")]
-    RL[("rules.sentinel")]
+    direction LR
+    AUTH["Authorization service"] --> T1[("payments.authorized ❶")]
   end
+  RL[("rules.sentinel")]
   subgraph FL["Flink Sentinel job"]
-    SP["Source with watermarks ❷"]
-    EN["Enrich with merchant"]
-    CV["Per-card keyed state ❸"]
-    SC["Rules plus ONNX model ❹"]
+    direction LR
+    SP["Source with watermarks ❷"] --> EN["keyBy merchant, enrich"] --> CV["keyBy card: keyed state ❸"] --> SC["Rules plus ONNX model ❹"]
   end
-  CKP[("Checkpoints in S3 ❺")]
   subgraph OUT["Sinks ❻"]
-    S1[("payments.scored, exactly-once")]
-    S2[("fraud.alerts, at-least-once")]
-    S4[("olap.merchant_minute to ClickHouse")]
+    S1[("payments.scored")]
+    S2[("fraud.alerts")]
+    S4[("olap.merchant_minute")]
     LATE[("payments.late")]
   end
-  AUTH --> T1 --> SP
-  SP -->|"keyBy merchant"| EN
-  EN -->|"keyBy card"| CV
-  CV --> SC
-  RL -->|"broadcast"| SC
-  CV -. "late" .-> LATE
-  SC --> S1
-  SC --> S2
-  SC --> S4
-  FL -.-|"state and offsets"| CKP
+  CKP[("Checkpoints in S3 ❺")]
+  ING --> FL
+  RL -->|"broadcast"| FL
+  FL -->|"exactly-once"| S1
+  FL -->|"at-least-once"| S2
+  FL -->|"exactly-once"| S4
+  FL -.->|"late"| LATE
+  FL -.-|"state, offsets"| CKP
   class AUTH client
   class T1,RL,S1,S4,CKP data
   class SP infra
@@ -61,6 +58,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Schemas at the door.</b> Producers register Avro schemas in the schema registry with <code>BACKWARD_TRANSITIVE</code> compatibility, so every new schema can read data written with all previous schemas (§4.10).</li>

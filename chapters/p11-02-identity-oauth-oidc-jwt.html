@@ -21,44 +21,37 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph UA["User agent"]
-    B["User's browser"]
-  end
-  subgraph CL["Client: backend-for-frontend"]
-    BFF["BFF stores verifier, state, nonce ❶"]
-    SC["HttpOnly session cookie ❹"]
+flowchart TB
+  accTitle: One login through authorization code plus PKCE and a backend-for-frontend
+  accDescr: The user's browser logs in through the backend-for-frontend, which stores the code verifier, state and nonce and redirects with the code challenge to the authorization server. The server authenticates the user with login, MFA or a passkey and returns a code, which the BFF redeems with the code verifier at the token endpoint that checks PKCE. The access, refresh and ID tokens stay at the BFF, the browser holds only an HttpOnly session cookie, and the BFF calls the resource server with a Bearer access token, which is validated with JWKS public keys found by kid and then authorized with RBAC, ABAC or ReBAC before the protected resource is served.
+  J["JWKS public keys"]
+  subgraph RS["Resource server API"]
+    direction LR
+    V["Validate JWT: alg, iss, aud, exp ❺"] --> Z["Authorize: RBAC, ABAC, ReBAC ❻"]
   end
   subgraph AS["Authorization server"]
-    AZ["Authorize: login, MFA, passkey ❷"]
-    TK["Token endpoint checks PKCE ❸"]
-    J["JWKS public keys"]
+    direction LR
+    AZ["Authorize: login, MFA, passkey ❷"] -->|"code via BFF"| TK["Token endpoint checks PKCE ❸"]
   end
-  subgraph RS["Resource server"]
-    V["Validate JWT: alg, iss, aud, exp ❺"]
-    Z["Authorize: RBAC, ABAC, ReBAC ❻"]
-    API["Protected resource"]
+  subgraph CL["Client: backend-for-frontend"]
+    direction LR
+    B["User's browser"] -->|"login"| BFF["BFF stores verifier, state, nonce ❶"] --> SC["HttpOnly session cookie ❹"]
   end
-  B -->|"login"| BFF
-  BFF -->|"redirect with code_challenge"| AZ
-  AZ -->|"code and state"| BFF
-  BFF -->|"code and code_verifier"| TK
-  TK -->|"access, refresh, ID tokens"| SC
-  B -.->|"cookie only"| SC
-  SC -->|"Bearer access token"| V
-  J -.->|"key by kid"| V
-  V --> Z
-  Z --> API
+  CL -->|"redirect, code_challenge"| AS
+  AS -.->|"access, refresh, ID tokens"| CL
+  AS ~~~ RS
+  CL -->|"Bearer access token"| RS
+  J -.->|"key by kid"| RS
   class B client
   class BFF,SC service
   class AZ,TK infra
   class J data
   class V,Z decision
-  class API service
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

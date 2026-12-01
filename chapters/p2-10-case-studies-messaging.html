@@ -21,41 +21,33 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: One design method applied to three systems
+  accDescr: The same method, from requirements to a failure table, is applied three times. The URL shortener generates codes with a range lease, a Feistel permutation and base62, stores them in a links KV store and serves redirects through layered caches. Messaging connects clients to a stateful WebSocket gateway, where the chat service assigns conv_seq, writes the message log and inboxes, and sends a push wake-up if the recipient is offline. Notifications go from an outbox to priority topics, through a planner that applies preferences, caps and quiet hours, to a channel worker with dedup and rate limits and a provider adapter with failover.
   M["One method: requirements to failure table"]
   subgraph SA["A · URL shortener"]
-    A1["Range lease, Feistel, base62 ❶"]
-    A2["Links KV store"]
-    A3["Redirect via layered caches ❷"]
+    direction TB
+    A1["Range lease, Feistel, base62 ❶"] --> A2["Links KV store"] --> A3["Redirect via layered caches ❷"]
   end
   subgraph SB["B · Messaging"]
-    B1["Stateful WebSocket gateway ❸"]
-    B2["Chat service assigns conv_seq"]
-    B3["Message log and inboxes"]
-    B4["Push wake-up if offline"]
+    direction TB
+    B1["Stateful WebSocket gateway ❸"] --> B2["Chat service assigns conv_seq"]
+    B2 --> B3["Message log, inboxes"]
+    B2 --> B4["Push if offline"]
   end
   subgraph SC["C · Notifications"]
-    C1["Outbox to priority topics ❹"]
-    C2["Planner: prefs, caps, quiet hours"]
-    C3["Channel worker: dedup, rate limit ❺"]
-    C4["Provider adapter with failover ❻"]
+    direction TB
+    C1["Outbox to priority topics ❹"] --> C2["Planner: prefs, caps, quiet hours"] --> C3["Channel worker: dedup, rate limit ❺"] --> C4["Provider adapter with failover ❻"]
   end
-  M --> A1
-  A1 --> A2
-  A2 --> A3
-  M --> B1
-  B1 --> B2
-  B2 --> B3
-  B2 --> B4
-  M --> C1
-  C1 --> C2
-  C2 --> C3
-  C3 --> C4
+  M --> SA
+  M --> SB
+  M --> SC
   class M decision
   class A1,A3,B2,C2,C3 service
   class A2,B3 data
   class B1,B4,C1 infra
   class C4 risk
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e

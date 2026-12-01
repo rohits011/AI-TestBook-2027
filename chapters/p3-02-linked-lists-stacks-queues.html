@@ -21,27 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: From linked nodes to the three orders of processing
+  accDescr: A singly linked list with a dummy head becomes doubly linked with two sentinels once each node holds prev, and serves as the recency list of an LRU cache built from a HashMap plus the list. Linked nodes, one per element, back the choice of processing order. Last in, first out gives a stack that powers the call stack, expression parsing and the monotonic stack. First in, first out gives a queue as a ring buffer for BFS and schedulers, and a deque works at both ends and powers the monotonic deque for window maximum queries.
   subgraph LISTS["Linked lists"]
-    SL["Singly linked, dummy head ❶"]
-    DL["Doubly linked, two sentinels ❷"]
-    LRU["LRU: HashMap plus list ❸"]
+    direction LR
+    SL["Singly linked, dummy head ❶"] -->|"add prev"| DL["Doubly linked, two sentinels ❷"] -->|"recency list"| LRU["LRU: HashMap plus list ❸"]
   end
-  ORD{"Order of processing?"}
+  ORD["Order of processing?"]
   subgraph ORDERS["Stacks, queues, deques"]
     ST["Stack: LIFO ❹"]
     QU["Queue: FIFO ring buffer"]
     DQ["Deque: both ends ❺"]
   end
   subgraph USES["What the order powers"]
-    EXP["Call stack and expression parsing"]
-    BFS["BFS and schedulers"]
+    EXP["Call stack, expression parsing"]
     MS["Monotonic stack ❻"]
+    BFS["BFS and schedulers"]
     MQ["Monotonic deque: window maximum"]
   end
-  SL -->|"add prev"| DL
-  DL -->|"recency list"| LRU
-  SL -.->|"node per element"| ORD
+  LISTS -.->|"node per element"| ORD
   ORD -->|"last in, first out"| ST
   ORD -->|"first in, first out"| QU
   ORD -->|"either end"| DQ
@@ -59,6 +58,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

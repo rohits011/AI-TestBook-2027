@@ -22,25 +22,30 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart TB
-  G["User goal"] --> CTX["Context: system prompt, tools, goal"]
-  CTX --> M["Model call ❶"]
-  M --> D{"Tool calls requested?"}
-  D -->|"no"| ANS["Final answer"]
-  D -->|"yes"| POL["Policy check in your code ❷"]
-  POL -->|"approval needed"| H["Human approval"]
-  POL -->|"allowed"| MC["MCP client in the host"]
-  H --> MC
-  subgraph SRV["MCP server ❸"]
-    T["Tools, resources, prompts"]
+  accTitle: One agent run
+  accDescr: The user goal joins the system prompt and tools in the context for a model call. When no tool calls are requested the model gives the final answer. Otherwise a policy check in your code allows the call or asks for human approval, and the MCP client in the host calls the MCP server's tools, resources and prompts with an OAuth access token. The result is appended so the context grows, untrusted pages, emails or tool output can inject instructions indirectly, and the loop repeats within budgets.
+  subgraph RES["Results flow back"]
+    direction LR
+    subgraph SRV["MCP server ❸"]
+      T["Tools, resources, prompts"]
+    end
+    T --> OBS["Result appended: context grows ❺"]
+    UN["Untrusted page, email, tool output ❻"] -.->|"indirect injection"| OBS
   end
-  MC -->|"OAuth access token ❹"| T
-  T --> OBS["Result appended: context grows ❺"]
-  UN["Untrusted page, email, tool output ❻"] -.->|"indirect injection"| OBS
-  OBS -->|"within budgets"| M
-  class G client
+  subgraph CODE["Your code decides"]
+    direction LR
+    POL["Policy check in your code ❷"] -->|"approval needed"| H["Human approval"] --> MC["MCP client in the host"]
+    POL -->|"allowed"| MC
+  end
+  subgraph LOOP["Agent loop"]
+    direction LR
+    CTX["Context: system prompt, tools, user goal"] --> M["Model call ❶"] -->|"no tool calls"| ANS["Final answer"]
+  end
+  LOOP -->|"tool calls requested"| CODE
+  CODE -->|"OAuth access token ❹"| RES
+  RES -.->|"within budgets"| LOOP
   class CTX,OBS data
   class M,MC,T service
-  class D decision
   class POL,H,ANS infra
   class UN risk
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e

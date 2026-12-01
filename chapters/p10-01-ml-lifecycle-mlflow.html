@@ -21,32 +21,24 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph DATA["Data"]
-    PF["Problem framing"]
-    DC["Data collection &amp; labelling"]
-    DP["Versioned data splits ❶"]
-    FE["Feature engineering"]
-  end
-  subgraph EXP["Experimentation"]
-    TR["Tracked training runs ❷"]
-    EV["Evaluation gate ❸"]
-  end
-  subgraph REL["Release"]
-    REG["Registry version and alias ❹"]
-    DEP["Deployment"]
-  end
+flowchart TB
+  accTitle: The ML lifecycle as a loop
+  accDescr: Problem framing, data collection and labelling, versioned data splits and feature engineering feed tracked training runs. A run that passes the evaluation gate becomes a registry version whose champion alias drives deployment. Monitoring in production produces the data and signals for continuous training, which sends a new candidate back to tracked training runs.
   subgraph PRD["Production"]
-    MON["Monitoring ❺"]
-    CT["Continuous training ❻"]
+    direction LR
+    MON["Monitoring ❺"] -->|"data, signals"| CT["Continuous training ❻"]
   end
-  PF --> DC --> DP --> FE --> TR
-  TR --> EV
-  EV -->|"passes"| REG
-  REG -->|"@champion"| DEP
-  DEP --> MON
-  MON -->|"data and signals"| CT
-  CT -->|"new candidate"| TR
+  subgraph DATA["Data"]
+    direction LR
+    PF["Problem framing"] --> DC["Collect and label data"] --> DP["Versioned data splits ❶"] --> FE["Feature engineering"]
+  end
+  subgraph EXP["Experiment and release"]
+    direction LR
+    TR["Tracked training runs ❷"] --> EV["Evaluation gate ❸"] -->|"passes"| REG["Registry alias ❹"] -->|"@champion"| DEP["Deployment"]
+  end
+  PRD -.->|"new candidate"| EXP
+  DATA -->|"features"| EXP
+  EXP -->|"serve"| PRD
   class PF,DC client
   class DP,FE data
   class TR,CT service

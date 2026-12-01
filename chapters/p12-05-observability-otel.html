@@ -21,39 +21,25 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: How one Lumen request's signals reach the on-call engineer
+  accDescr: The request passes from edge-gateway in Go to orders-service in Java to assist-service in Python, with traceparent carried on each hop. Prometheus scrapes the services, evaluates rules and remote-writes to Mimir, while the services push OTLP spans and JSON logs to the otel-agent DaemonSet, which sends spans keyed by trace ID to the otel-gateway for tail sampling into Tempo and sends logs to Loki. Prometheus alerts go to Alertmanager, which routes the page, and Grafana links metrics, traces and logs to take the engineer from the alert to the line of code.
   subgraph APP["Lumen request path"]
-    GW["edge-gateway (Go) ❶"]
-    ORD["orders-service (Java)"]
-    AS["assist-service (Python)"]
+    direction LR
+    GW["edge-gateway (Go) ❶"] --> ORD["orders-service (Java)"] --> AS["assist-service (Python)"]
   end
-  subgraph COL["Collection"]
-    AG["otel-agent DaemonSet ❸"]
-    TS["otel-gateway tail sampling"]
-    PR["Prometheus scrape and rules ❷"]
+  subgraph COL["Collection: pull and push"]
+    direction LR
+    PR["Prometheus scrape, rules ❷"] -->|"remote write"| MI["Mimir metrics"]
+    AG["otel-agent DaemonSet ❸"] -->|"by trace ID"| TS["Tail-sampling gateway"] --> TE["Tempo traces"]
+    AG --> LO["Loki logs ❹"]
   end
-  subgraph STORE["Backends"]
-    MI["Mimir metrics"]
-    TE["Tempo traces"]
-    LO["Loki logs ❹"]
+  subgraph DIAG["From alert to cause"]
+    direction LR
+    AM["Alertmanager routing ❺"] --> GR["Grafana: alert to cause ❻"]
   end
-  AM["Alertmanager routes the page ❺"]
-  GR["Grafana: alert to line of code ❻"]
-  GW -->|"traceparent"| ORD
-  ORD -->|"traceparent"| AS
-  GW -->|"OTLP spans"| AG
-  ORD -->|"OTLP spans, JSON logs"| AG
-  AS -->|"OTLP spans"| AG
-  PR -->|"scrape"| ORD
-  AG -->|"keyed by trace ID"| TS
-  TS --> TE
-  AG --> LO
-  PR -->|"remote write"| MI
-  PR -->|"alerts"| AM
-  AM --> GR
-  MI --> GR
-  TE --> GR
-  LO --> GR
+  APP --> COL
+  COL --> DIAG
   class GW,ORD,AS service
   class AG,TS,PR infra
   class MI,TE,LO data
@@ -64,6 +50,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>One trace, three languages.</b> W3C trace context is carried through Go, Java and Python; each hop's CLIENT span ID becomes the next service's parent ID (§4.9, §5.2).</li>

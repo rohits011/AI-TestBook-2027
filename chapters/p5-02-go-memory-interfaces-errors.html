@@ -21,32 +21,26 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph COMPILE["Build time"]
-    V["A value in Go code"]
-    EA{"Escape analysis ❶"}
-  end
-  subgraph MEM["Run time: memory"]
-    ST["Goroutine stack: free"]
-    AL["mallocgc: mcache, mcentral, mheap ❷"]
-    MK["Concurrent tri-colour mark ❸"]
-    PC["Pacer: GOGC and GOMEMLIMIT ❹"]
-    SW["Lazy sweep, slots reused"]
+flowchart TB
+  accTitle: Where a Go value lives and how the collector reclaims it
+  accDescr: At build time, escape analysis keeps a value whose lifetime is bounded by its frame on the goroutine stack, where it is free, and sends a value that escapes to mallocgc, served from mcache, mcentral and mheap. The concurrent tri-colour mark, started by the pacer under GOGC and GOMEMLIMIT, is followed by a lazy sweep whose free slots are reused for allocation. A value converted to an interface becomes a two-word interface value whose non-pointer-shaped data is allocated on the heap, and an error chain built by wrapping and walked by errors.Is is itself an interface.
+  subgraph COMPILE["Build time: escape analysis"]
+    direction LR
+    V["A value in Go code"] --> EA["Escape analysis ❶"] -->|"bounded by frame"| ST["Goroutine stack: free"]
   end
   subgraph TYPES["Abstraction"]
-    IF["Interface value: type word, data ❺"]
-    ER["error chain: wrap, errors.Is ❻"]
+    direction LR
+    ER["error chain: wrap, errors.Is ❻"] -->|"error is an interface"| IF["Interface value: type word, data ❺"]
   end
-  V --> EA
-  EA -->|"lifetime bounded by frame"| ST
-  EA -->|"escapes"| AL
-  AL --> MK
-  PC -.->|"starts the cycle"| MK
-  MK --> SW
-  SW -->|"free slots"| AL
-  V -->|"converted to interface"| IF
-  IF -->|"non-pointer-shaped data"| AL
-  ER -->|"error is an interface"| IF
+  subgraph MEM["Run time: heap and collector"]
+    direction LR
+    AL["mallocgc: mcache, mcentral, mheap ❷"] --> MK["Concurrent tri-colour mark ❸"] --> SW["Lazy sweep, slots reused"]
+    PC["Pacer: GOGC and GOMEMLIMIT ❹"] -.->|"starts the cycle"| MK
+    SW -->|"free slots"| AL
+  end
+  COMPILE -->|"converted to interface"| TYPES
+  COMPILE -->|"escapes"| MEM
+  TYPES -->|"non-pointer-shaped data"| MEM
   class V client
   class EA decision
   class ST service
@@ -57,6 +51,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

@@ -22,32 +22,25 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart LR
-  P["Problem as a sequence of decisions"]
+  accTitle: Three ways of attacking a problem made of decisions
+  accDescr: A problem viewed as a sequence of decisions can be attacked three ways. Recursion states a contract and base cases, trusts the calls on smaller inputs and pays for JVM stack frames limited by -Xss. Backtracking chooses, prunes dead branches, explores the subtree only if the partial solution can still succeed, un-chooses exactly and moves to the next choice. Greedy takes the locally best choice once, never revisits it, and must be proved correct or broken with a counterexample.
+  P["Problem as decisions"]
   subgraph REC["Recursion: decide once"]
-    C["Contract, base cases ❶"]
-    T["Trust smaller calls"]
-    S["JVM stack frames, -Xss ❷"]
+    direction LR
+    C["Contract, base cases ❶"] --> T["Trust smaller calls"] --> S["JVM stack frames, -Xss ❷"]
   end
   subgraph BT["Backtracking: decide everything"]
-    CH["Choose"]
-    EX["Explore the subtree"]
-    UN["Un-choose exactly ❸"]
-    PR["Prune dead branches ❹"]
+    direction LR
+    CH["Choose"] --> PR["Prune dead ends ❹"] --> EX["Explore if viable"] --> UN["Un-choose exactly ❸"]
+    UN -.-> CH
   end
   subgraph GR["Greedy: decide once, never revisit"]
-    G["Take locally best choice ❺"]
-    PF["Prove or find counterexample ❻"]
+    direction LR
+    G["Take locally best choice ❺"] --> PF["Prove or find counterexample ❻"]
   end
-  P --> C
-  C --> T
-  T --> S
-  P --> CH
-  CH --> PR
-  PR -->|"can still succeed"| EX
-  EX --> UN
-  UN -->|"next choice"| CH
-  P --> G
-  G --> PF
+  P --> REC
+  P --> BT
+  P --> GR
   class P decision
   class C,T service
   class S infra
@@ -55,7 +48,9 @@ flowchart LR
   class PR risk
   class G service
   class PF decision
+  classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e

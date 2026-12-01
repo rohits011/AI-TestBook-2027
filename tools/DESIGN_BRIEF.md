@@ -87,7 +87,7 @@ Keep every sentence's meaning. Moving and reformatting text is fine; deleting su
 - Run `python3 tools/build.py chapters/<file>.html` and fix every error.
 - Render-check your chapters (the server may already be running):
   ```
-  cd /home/user/rohits011/ai-engineering-textbook && (curl -s -o /dev/null localhost:8765 || (nohup python3 -m http.server 8765 >/dev/null 2>&1 &))
+  cd the repository root && (curl -s -o /dev/null localhost:8765 || (nohup python3 -m http.server 8765 >/dev/null 2>&1 &))
   node /tmp/claude-0/-home-user-rohits011/154aedb6-2577-5bc8-beb2-b5c96324087a/scratchpad/check_all.js <chapter-id-prefix> ...
   ```
   This reports Mermaid render failures. Fix every one until it says "0 with problems".

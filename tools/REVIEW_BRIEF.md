@@ -1,6 +1,6 @@
 # Content review brief (coverage audit against real interview questions)
 
-You are a reviewer for the interactive textbook in this folder (`/home/user/rohits011/ai-engineering-textbook/`). The reader is a backend engineer with 5 years of Java/Spring Boot experience who wants to reach senior, staff and principal level. Your job: prove the chapters assigned to you answer the questions real interviewers ask, at every level, and fix them where they don't.
+You are a reviewer for the interactive textbook in this folder (`the repository root/`). The reader is a backend engineer with 5 years of Java/Spring Boot experience who wants to reach senior, staff and principal level. Your job: prove the chapters assigned to you answer the questions real interviewers ask, at every level, and fix them where they don't.
 
 ## Step 1: Collect real questions (research)
 

@@ -17,7 +17,7 @@ The book is a fully static site: plain HTML, CSS, JavaScript and font files, wit
 | A Google account | Used to sign in to Firebase. |
 | A Firebase project | Create one at <https://console.firebase.google.com/>, then **Add project**. Google Analytics is optional and not needed. |
 | Node.js 20 or later | Needed for the Firebase CLI. Check with `node --version`. Recent CLI releases dropped older Node versions; see the [CLI install page](https://firebase.google.com/docs/cli). |
-| This repository | The book lives in the `ai-engineering-textbook/` folder. |
+| This repository | The book is at the top level of `rohits011/AI-TestBook-2027`. |
 
 Hosting is available on the free **Spark** plan, so a billing account is not required to get started.
 
@@ -36,11 +36,11 @@ On a machine without a browser (for example a remote server), use `firebase logi
 ## 3. Get the book and connect it to your project
 
 ```bash
-git clone --branch claude/sleepy-babbage-hs8ztl https://github.com/rohits011/rohits011.git
+git clone https://github.com/rohits011/AI-TestBook-2027.git
 ```
 
 ```bash
-cd rohits011/ai-engineering-textbook
+cd AI-TestBook-2027
 ```
 
 Link the folder to your Firebase project. Pick your project from the list and give it the alias `default`:
@@ -130,16 +130,15 @@ In the Firebase console, open **Hosting → Release history**, choose an earlier
 
 ## 11. Automatic deploys from GitHub (optional)
 
-To deploy every time the branch changes, run this from the `ai-engineering-textbook` folder:
+To deploy every time `main` changes, run this from the repository folder:
 
 ```bash
 firebase init hosting:github
 ```
 
-It creates a GitHub Actions workflow and stores a deploy key as a repository secret. Two adjustments are needed:
+It creates a GitHub Actions workflow in `.github/workflows/` and stores a deploy key as a repository secret. The book is at the top level of the repository, so the generated workflow works as is.
 
-- **Folder:** the book is in a subfolder, so the generated workflow must run from it. In the generated `.github/workflows/*.yml`, set `entryPoint: ./ai-engineering-textbook` on the `FirebaseExtended/action-hosting-deploy` step.
-- **Workflow location:** the workflow file must sit in the repository's top-level `.github/workflows/` folder, not inside `ai-engineering-textbook/`.
+When the wizard asks for a build script, leave it empty: the book has no build step. If you want CI to refresh the search index before deploying, use `python3 tools/build.py` as the build command.
 
 See [GitHub integration](https://firebase.google.com/docs/hosting/github-integration).
 
@@ -149,7 +148,7 @@ See [GitHub integration](https://firebase.google.com/docs/hosting/github-integra
 
 | Setting | Why |
 |---|---|
-| `"public": "."` | Serves the `ai-engineering-textbook` folder itself. `index.html` is the home page. |
+| `"public": "."` | Serves the repository root. `index.html` is the home page. |
 | `ignore` | Keeps `tools/`, `reviews/`, the Markdown files and `firebase.json` itself off the public site. |
 | `cleanUrls: false` | Chapters stay at `/chapters/<id>.html`, matching every link inside the book. |
 | No `rewrites` | The book is a multi-page site, not a single-page app. A catch-all rewrite would hide broken links. |
@@ -177,7 +176,7 @@ See [GitHub integration](https://firebase.google.com/docs/hosting/github-integra
 | Symptom | Fix |
 |---|---|
 | `Error: Failed to get Firebase project` | Run `firebase use --add` and choose your project, or check `.firebaserc`. |
-| `Error: Not in a Firebase app directory` | Run commands from inside `ai-engineering-textbook/`, where `firebase.json` lives. |
+| `Error: Not in a Firebase app directory` | Run commands from the repository root, where `firebase.json` lives. |
 | The home page shows "Firebase Hosting Setup Complete" | `firebase init` overwrote `index.html`. Restore it with `git checkout -- index.html` and redeploy. |
 | Every URL shows the home page | A catch-all `rewrites` rule was added. Remove it from `firebase.json`. |
 | Search finds nothing or misses new content | Run `python3 tools/build.py` and redeploy. |

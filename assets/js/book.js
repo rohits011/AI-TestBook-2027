@@ -135,6 +135,7 @@
         var o = store.get("book-open-parts", {}); o[p.getAttribute("data-pi")] = open; store.set("book-open-parts", o);
       });
     });
+    if (typeof sidebarSections === "function" && CURRENT) sidebarSections();
     var cur = sidebar.querySelector("a.current");
     if (cur) cur.scrollIntoView({ block: "center" });
   }
@@ -172,72 +173,166 @@
 
   function stageSections() {
     if (!content) return;
-    content.querySelectorAll("section[id] > h2:first-child").forEach(function (h) {
+    var lastStage = null;
+    var heads = content.querySelectorAll("section[id] > h2:first-child");
+    heads.forEach(function (h) { h.setAttribute("data-title", h.textContent.trim()); });
+    heads.forEach(function (h) {
       var sec = h.parentNode, st = STAGES[sec.id];
-      var raw = h.textContent.trim();
+      var raw = h.getAttribute("data-title");
       var m = /^(\d+)\.\s*(.*)$/.exec(raw);
-      h.setAttribute("data-title", raw);
-      if (st) { sec.setAttribute("data-stage", st); }
+      if (st) sec.setAttribute("data-stage", st);
       if (!m) return;
       var num = m[1].length < 2 ? "0" + m[1] : m[1];
       var rest = h.innerHTML.replace(/^\s*\d+\.\s*/, "");
-      h.innerHTML = '<span class="sec-num" aria-hidden="true">' + num + '</span><span class="sec-title">' +
-        (st ? '<span class="sec-stage">' + STAGE_LABEL[st] + "</span>" : "") + rest + "</span>";
+      h.innerHTML = (st ? '<span class="sec-stage">' + STAGE_LABEL[st] + "</span>" : "") +
+        '<span class="sec-num" aria-hidden="true">' + num + '</span><span class="sec-title">' + rest + "</span>";
+      // a full-width divider opens each new learning stage (from the second stage on)
+      if (st && st !== lastStage && lastStage !== null) {
+        var members = Array.prototype.filter.call(content.querySelectorAll("section[id]"), function (s) { return STAGES[s.id] === st; });
+        var list = members.map(function (s) {
+          var t = (s.querySelector("h2") && s.querySelector("h2").getAttribute("data-title")) || s.id;
+          var mm = /^(\d+)\.\s*(.*)$/.exec(t) || [, "", t];
+          return '<a href="#' + s.id + '"><b>' + mm[1] + "</b>" + esc(mm[2].split(":")[0]) + "</a>";
+        }).join("");
+        var div = el("div", { class: "stage-divider", "data-stage": st, role: "presentation" },
+          '<span class="sd-label">' + STAGE_LABEL[st] + '</span><span class="sd-sub">' + STAGE_SUB[st] + '</span><nav class="sd-list" aria-label="' + STAGE_LABEL[st] + ' sections">' + list + "</nav>");
+        sec.parentNode.insertBefore(div, sec);
+      }
+      if (st) lastStage = st;
     });
   }
+  var STAGE_SUB = {
+    understand: "What it is, where it came from, how it works inside",
+    build: "The mathematics and the code",
+    apply: "How real teams use it, the trade-offs, and running it in production",
+    practice: "Exercises, interview questions and a knowledge check",
+    explore: "Where to go deeper"
+  };
 
   function chapterOpener() {
     var head = content && content.querySelector(".chapter-head");
     if (!head || !meta) return;
     var h1 = head.querySelector("h1");
-    if (h1 && partNo) {
-      var num = el("div", { class: "ch-number" }, "<b>" + (chapterNo < 10 ? "0" : "") + chapterNo + "</b><span>Part " + partNo + " · Chapter " + chapterNo + "</span>");
-      head.insertBefore(num, h1);
-    }
-    // KPI row: counts taken from the chapter itself
     var count = function (sel) { return content.querySelectorAll(sel).length; };
+    // left column: kicker, title, lede, meta, figures counted from the chapter itself
+    var left = el("div", { class: "ch-left" });
+    if (partNo) left.appendChild(el("div", { class: "ch-kicker" }, "<b>" + (chapterNo < 10 ? "0" : "") + chapterNo + "</b><span>Part " + partNo + " · Chapter " + chapterNo + "<br>" + esc(meta.part.part.replace(/^Part \d+ — /, "")) + "</span>"));
+    Array.prototype.slice.call(head.childNodes).forEach(function (n) { left.appendChild(n); });
     var kpis = [
       [meta.mins ? "~" + meta.mins : "–", "min read"],
-      [count("section[id] > h2"), "sections"],
-      [count("pre.mermaid") + count(".widget"), "diagrams & simulations"],
+      [count("pre.mermaid") + count(".widget"), "figures"],
       [count(".exercise"), "exercises"],
       [count("details.qa"), "interview Q&As"],
-      [count(".quiz"), "quiz questions"]
+      [count(".quiz"), "quiz"]
     ].filter(function (k) { return k[0] !== 0; });
-    var row = el("div", { class: "kpi-row" }, kpis.map(function (k) { return '<div class="kpi"><b>' + k[0] + "</b><span>" + k[1] + "</span></div>"; }).join(""));
-    var metaList = head.querySelector(".chapter-meta");
-    head.insertBefore(row, metaList ? metaList.nextSibling : null);
-    // At a glance: the chapter's own key takeaways + a staged map of its sections
-    var tk = content.querySelector("#knowledge-check ul.takeaways");
+    left.appendChild(el("div", { class: "kpi-row" }, kpis.map(function (k) { return '<div class="kpi"><b>' + k[0] + "</b><span>" + k[1] + "</span></div>"; }).join("")));
+    // right column: the chapter's route, a connected map of its sections by stage
     var secs = content.querySelectorAll("section[id] > h2:first-child");
-    if (!secs.length) return;
-    var glance = el("div", { class: "glance" });
+    var route = el("nav", { class: "ch-route", "aria-label": "Chapter route" });
+    var r = "<h2>Chapter route</h2><ol>", prev = null;
+    secs.forEach(function (hh) {
+      var sec = hh.parentNode, st = sec.getAttribute("data-stage") || "";
+      var t = (hh.getAttribute("data-title") || "").replace(/^\d+\.\s*/, "").split(":")[0];
+      var n = (/^(\d+)\./.exec(hh.getAttribute("data-title") || "") || [, ""])[1];
+      if (st !== prev) r += '<li data-stage="' + st + '"><span class="stage-tag">' + (STAGE_LABEL[st] || "") + "</span></li>";
+      prev = st;
+      r += '<li data-stage="' + st + '"><a href="#' + sec.id + '"><i>' + n + "</i><span>" + esc(t) + "</span></a></li>";
+    });
+    route.innerHTML = r + "</ol>";
+    var spread = el("div", { class: "ch-spread" });
+    spread.appendChild(left);
+    if (secs.length) spread.appendChild(route);
+    head.appendChild(spread);
+    // takeaway band: the chapter's own first five key takeaways
+    var tk = content.querySelector("#knowledge-check ul.takeaways");
     if (tk) {
       var items = Array.prototype.slice.call(tk.querySelectorAll(":scope > li"), 0, 5).map(function (li) { return "<li>" + li.innerHTML + "</li>"; }).join("");
-      glance.appendChild(el("div", null, "<h2>At a glance · key takeaways</h2><ul>" + items + '</ul><a class="more" href="#knowledge-check">All takeaways and the quiz →</a>'));
+      head.appendChild(el("div", { class: "glance-band" }, '<h2>At a glance <a href="#knowledge-check">All takeaways and the quiz →</a></h2><ol>' + items + "</ol>"));
     }
-    var map = '<h2>In this chapter</h2><ol class="section-map">';
-    secs.forEach(function (h) {
-      var sec = h.parentNode, st = sec.getAttribute("data-stage");
-      var t = (h.getAttribute("data-title") || h.textContent).replace(/^\d+\.\s*/, "");
-      var n = (/^(\d+)\./.exec(h.getAttribute("data-title") || "") || [, ""])[1];
-      map += '<li><a href="#' + sec.id + '" data-stage="' + (st || "") + '"><i>' + n + "</i><span>" + esc(t) + "</span></a></li>";
-    });
-    map += '</ol><div class="stage-legend">' + Object.keys(STAGE_LABEL).map(function (k) { return '<span data-stage="' + k + '">' + STAGE_LABEL[k] + "</span>"; }).join("") + "</div>";
-    glance.appendChild(el("div", null, map));
-    head.appendChild(glance);
   }
 
-  function partBand() {
+  function partOpener() {
     if (!meta || !content || partChapters[0].id !== CURRENT || !partNo) return;
-    var html = '<div class="pb-num">Part ' + partNo + "</div><div class=\"pb-title\">" + esc(meta.part.part.replace(/^Part \d+ — /, "")) + "</div><ol>";
+    var html = '<div class="po-num" aria-hidden="true">' + (partNo.length < 2 ? "0" : "") + partNo + '</div><div class="po-kicker">Part ' + partNo + '</div><div class="po-title">' + esc(meta.part.part.replace(/^Part \d+ — /, "")) + "</div><ol>";
     partChapters.forEach(function (c) { html += "<li" + (c.id === CURRENT ? ' class="here"' : "") + '><a href="' + chapterHref(c.id) + '">' + esc(c.title) + "</a></li>"; });
-    content.insertBefore(el("div", { class: "part-band" }, html + "</ol>"), content.firstChild);
+    content.insertBefore(el("div", { class: "part-opener" }, html + "</ol>"), content.firstChild);
+  }
+
+  function bridgeSplit() {
+    content.querySelectorAll(".bridge").forEach(function (b) {
+      var dl = b.querySelector("dl");
+      if (!dl) return;
+      var pairs = [], dt = null;
+      Array.prototype.slice.call(dl.children).forEach(function (n) {
+        if (n.tagName === "DT") { dt = n; pairs.push([n]); } else if (n.tagName === "DD" && dt) pairs[pairs.length - 1].push(n);
+      });
+      if (pairs.length < 3) return;
+      var split = el("div", { class: "bridge-split" });
+      var from = el("div", { class: "bs-from" }, '<div class="bs-head">Where you are</div>');
+      var to = el("div", { class: "bs-to" }, '<div class="bs-head">Where you are going</div>');
+      var dlFrom = el("dl"), dlTo = el("dl");
+      pairs.forEach(function (p, i) { p.forEach(function (n) { (i < 2 ? dlFrom : dlTo).appendChild(n); }); });
+      from.appendChild(dlFrom); to.appendChild(dlTo);
+      split.appendChild(from); split.appendChild(to);
+      dl.parentNode.replaceChild(split, dl);
+    });
+  }
+
+  function editorialFigures() {
+    content.querySelectorAll("figure.diagram").forEach(function (f) {
+      var src = (f.querySelector("pre.mermaid") || {}).textContent || "";
+      var first = src.trim().split(/\s+/)[0] || "";
+      var kind = f.querySelector(".widget") ? "Interactive" :
+        /^xychart/.test(first) ? "Chart" : first === "pie" ? "Chart" : first === "timeline" ? "Timeline" :
+        first === "sequenceDiagram" ? "Sequence" : /^stateDiagram/.test(first) ? "Lifecycle" : first === "erDiagram" ? "Data model" :
+        first === "gantt" ? "Schedule" : /^(flowchart|graph)/.test(first) ? (/\{[^}]*\?/.test(src) ? "Decision" : /subgraph/.test(src) ? "Architecture" : "Flow") : "";
+      if (kind) f.setAttribute("data-kind", kind);
+      if (kind === "Chart") f.classList.add("fig-chart");
+      var cap = f.querySelector("figcaption");
+      if (cap && !cap.querySelector(".fig-no")) {
+        var m = /^\s*(Figure\s+[\d.]+)\s*[—–-]\s*/.exec(cap.innerHTML);
+        if (m) cap.innerHTML = '<span class="fig-no">' + m[1] + "</span>" + cap.innerHTML.slice(m[0].length);
+      }
+      // the explanatory "Reading the diagram" paragraph(s) become the figure's annotation panel
+      var nxt = f.nextElementSibling, read = null;
+      if (nxt && nxt.tagName === "P" && /^\s*Reading the (diagram|figure|chart|timeline|table)/i.test((nxt.querySelector("strong") || {}).textContent || "")) {
+        read = el("div", { class: "fig-read" });
+        f.appendChild(read);
+        read.appendChild(nxt);
+      }
+    });
+  }
+
+  function editorialBlocks() {
+    // process lists become connected step sequences
+    content.querySelectorAll("section ol").forEach(function (ol) {
+      if (ol.className || ol.closest(".quiz, nav, .ch-route, .glance-band, .part-opener, figure, table, .bridge")) return;
+      if (ol.children.length < 2) return;
+      ol.classList.add("steps");
+    });
+    // short notes and tips move into the margin column
+    content.querySelectorAll(".callout.note, .callout.tip").forEach(function (c) {
+      if (c.textContent.length < 520 && !c.querySelector("pre, table, ul, ol, figure")) c.classList.add("sidenote");
+    });
+    // the chapter's first paragraph opens with a drop cap
+    var intro = content.querySelector("#introduction > p");
+    if (intro && /^[A-Za-z]/.test(intro.textContent.trim())) intro.classList.add("dropcap");
+    // exercise difficulty badges
+    // the difficulty already written in the title ("Exercise 3 · Intermediate") becomes a badge
+    var LEVEL = [[/foundation|beginner|basic|easy|warm/i, 1], [/intermediate|medium|moderate/i, 2], [/advanced|hard|challenge|senior/i, 3], [/expert|staff|principal|stretch|capstone|design/i, 4]];
+    content.querySelectorAll(".exercise-title").forEach(function (t) {
+      var m = /^([\s\S]*?)\s*[·•|—–-]\s*([^·•|]+)$/.exec(t.innerHTML);
+      if (!m) return;
+      for (var i = 0; i < LEVEL.length; i++) if (LEVEL[i][0].test(m[2])) { t.innerHTML = m[1] + ' <span class="level level-' + LEVEL[i][1] + '">' + m[2].trim() + "</span>"; break; }
+    });
+    content.querySelectorAll(".qa-kind").forEach(function (k) { k.setAttribute("data-kind", k.textContent.trim()); });
+    content.querySelectorAll("ul.refs > li").forEach(function (li) { var k = li.querySelector(".ref-kind"); if (k) li.setAttribute("data-ref", k.textContent.trim()); });
   }
 
   function editorialTables() {
-    if (!content) return;
     content.querySelectorAll("table").forEach(function (t) {
+      var cols = t.querySelector("tr") ? t.querySelector("tr").children.length : 0;
+      if (cols >= 3) t.classList.add("matrix");
       t.querySelectorAll("tbody td").forEach(function (td) {
         var txt = td.textContent.trim();
         if (/^[~≈<>]?\s*[-+]?[$€£]?\d[\d,.\s]*(%|ms|s|µs|ns|x|×|GB|MB|KB|TB|k|M|B|K)?$/.test(txt) && txt.length < 24) td.classList.add("num");
@@ -246,9 +341,24 @@
   }
 
   function folio() {
-    if (!content || !meta) return;
+    if (!meta) return;
     var total = flat.length, idx = curIdx + 1;
-    content.appendChild(el("div", { class: "folio" }, "<span><b>" + esc(meta.part.part) + "</b></span><span>Chapter " + idx + " of " + total + ' · <a class="noprint" href="#top" onclick="window.scrollTo(0,0);return false">Back to top ↑</a></span>'));
+    content.appendChild(el("div", { class: "folio" }, "<span><b>" + esc(meta.part.part) + "</b></span><span>Page " + idx + " of " + total + ' · <a class="noprint" href="#top" onclick="window.scrollTo(0,0);return false">Back to top ↑</a></span>'));
+  }
+
+  // the current chapter's sections, listed under it in the sidebar
+  function sidebarSections() {
+    var cur = sidebar.querySelector("a.current");
+    if (!cur || !content || cur.parentNode.querySelector(".toc-sections")) return;
+    var secs = content.querySelectorAll("section[id] > h2:first-child");
+    if (!secs.length || !secs[0].getAttribute("data-title")) return;
+    var html = '<ol class="toc-sections">';
+    secs.forEach(function (h) {
+      var sec = h.parentNode, t = (h.getAttribute("data-title") || "").replace(/^\d+\.\s*/, "").split(":")[0];
+      var n = (/^(\d+)\./.exec(h.getAttribute("data-title") || "") || [, ""])[1];
+      html += '<li><a href="#' + sec.id + '" data-id="' + sec.id + '" data-stage="' + (sec.getAttribute("data-stage") || "") + '"><i>' + n + "</i><span>" + esc(t) + "</span></a></li>";
+    });
+    cur.parentNode.insertAdjacentHTML("beforeend", html + "</ol>");
   }
 
   var runningHead = header.querySelector(".running-head");
@@ -260,9 +370,13 @@
   if (CURRENT && content) {
     stageSections();
     chapterOpener();
-    partBand();
+    partOpener();
+    bridgeSplit();
+    editorialFigures();
+    editorialBlocks();
     editorialTables();
     folio();
+    sidebarSections();
     setRunningHead("");
   }
 
@@ -335,6 +449,7 @@
     if (id === activeSec) return;
     activeSec = id;
     onpage.querySelectorAll("a").forEach(function (a) { a.classList.toggle("active", a.getAttribute("data-id") === id); });
+    sidebar.querySelectorAll(".toc-sections a").forEach(function (a) { a.classList.toggle("active", a.getAttribute("data-id") === id); });
     if (typeof setRunningHead === "function") setRunningHead(cur ? cur.title.replace(/^\d+\.\s*/, "") : "");
   }
 
@@ -395,8 +510,8 @@
     var prBtn = el("button", { class: "chip-btn", type: "button" }, ICON.print + "Print / PDF");
     prBtn.addEventListener("click", function () { window.print(); });
     [doneBtn, bmBtn, expBtn, prBtn].forEach(function (b) { tools.appendChild(b); });
-    var glanceEl = head.querySelector(".glance");
-    head.insertBefore(tools, glanceEl || null);
+    var leftCol = head.querySelector(".ch-left");
+    (leftCol || head).appendChild(tools);
   }
 
   // ------------------------------------------------------------- prev / next
@@ -571,41 +686,41 @@
     var dark = effectiveTheme() === "dark";
     var font = '"Inter Var", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
     var v = dark ? {
-      background: "#161e28", primaryColor: "#15303a", primaryBorderColor: "#4fb8bf", primaryTextColor: "#f2f5f8",
-      secondaryColor: "#18263a", secondaryBorderColor: "#7ea6e0", secondaryTextColor: "#f2f5f8",
-      tertiaryColor: "#2b2314", tertiaryBorderColor: "#e3b45c", tertiaryTextColor: "#f2f5f8",
-      lineColor: "#9aa5b3", textColor: "#dde3ea", mainBkg: "#15303a", nodeBorder: "#4fb8bf",
-      clusterBkg: "#121a23", clusterBorder: "#364356", titleColor: "#f2f5f8", edgeLabelBackground: "#161e28",
-      actorBkg: "#18263a", actorBorder: "#7ea6e0", actorTextColor: "#f2f5f8", actorLineColor: "#364356",
-      signalColor: "#dde3ea", signalTextColor: "#dde3ea", labelBoxBkgColor: "#15303a", labelBoxBorderColor: "#4fb8bf",
-      labelTextColor: "#f2f5f8", loopTextColor: "#dde3ea", noteBkgColor: "#2b2314", noteBorderColor: "#e3b45c", noteTextColor: "#f2f5f8",
-      activationBkgColor: "#15303a", activationBorderColor: "#4fb8bf", sequenceNumberColor: "#071318"
+      background: "#151d28", primaryColor: "#15303a", primaryBorderColor: "#4cb6bd", primaryTextColor: "#f2f5f8",
+      secondaryColor: "#18263a", secondaryBorderColor: "#86a6d6", secondaryTextColor: "#f2f5f8",
+      tertiaryColor: "#2b2314", tertiaryBorderColor: "#e2ad52", tertiaryTextColor: "#f2f5f8",
+      lineColor: "#9aa5b3", textColor: "#dde3ea", mainBkg: "#15303a", nodeBorder: "#4cb6bd",
+      clusterBkg: "#121a23", clusterBorder: "#364356", titleColor: "#f2f5f8", edgeLabelBackground: "#151d28",
+      actorBkg: "#18263a", actorBorder: "#86a6d6", actorTextColor: "#f2f5f8", actorLineColor: "#364356",
+      signalColor: "#dde3ea", signalTextColor: "#dde3ea", labelBoxBkgColor: "#15303a", labelBoxBorderColor: "#4cb6bd",
+      labelTextColor: "#f2f5f8", loopTextColor: "#dde3ea", noteBkgColor: "#2b2314", noteBorderColor: "#e2ad52", noteTextColor: "#f2f5f8",
+      activationBkgColor: "#15303a", activationBorderColor: "#4cb6bd", sequenceNumberColor: "#071318"
     } : {
-      background: "#ffffff", primaryColor: "#e3f1f2", primaryBorderColor: "#0e7c86", primaryTextColor: "#0f1c2e",
-      secondaryColor: "#e8eef8", secondaryBorderColor: "#2b5ba8", secondaryTextColor: "#0f1c2e",
-      tertiaryColor: "#fbf0dc", tertiaryBorderColor: "#a9690e", tertiaryTextColor: "#0f1c2e",
-      lineColor: "#3d4b5c", textColor: "#1f2733", mainBkg: "#e3f1f2", nodeBorder: "#0e7c86",
-      clusterBkg: "#f8f6f1", clusterBorder: "#cdc6b8", titleColor: "#0f1c2e", edgeLabelBackground: "#ffffff",
-      actorBkg: "#0f1c2e", actorBorder: "#0f1c2e", actorTextColor: "#ffffff", actorLineColor: "#b9c1cc",
-      signalColor: "#1f2733", signalTextColor: "#1f2733", labelBoxBkgColor: "#e3f1f2", labelBoxBorderColor: "#0e7c86",
-      labelTextColor: "#0f1c2e", loopTextColor: "#1f2733", noteBkgColor: "#fbf0dc", noteBorderColor: "#a9690e", noteTextColor: "#0f1c2e",
-      activationBkgColor: "#e3f1f2", activationBorderColor: "#0e7c86", sequenceNumberColor: "#ffffff"
+      background: "#ffffff", primaryColor: "#e2f0f0", primaryBorderColor: "#0f7c86", primaryTextColor: "#0b1a2c",
+      secondaryColor: "#e7edf6", secondaryBorderColor: "#4a6fa5", secondaryTextColor: "#0b1a2c",
+      tertiaryColor: "#f8eedb", tertiaryBorderColor: "#c98a1b", tertiaryTextColor: "#0b1a2c",
+      lineColor: "#3a4656", textColor: "#262b33", mainBkg: "#e2f0f0", nodeBorder: "#0f7c86",
+      clusterBkg: "#fbf8f3", clusterBorder: "#cbc3b4", titleColor: "#0b1a2c", edgeLabelBackground: "#ffffff",
+      actorBkg: "#0b1a2c", actorBorder: "#0b1a2c", actorTextColor: "#ffffff", actorLineColor: "#b9c1cc",
+      signalColor: "#262b33", signalTextColor: "#262b33", labelBoxBkgColor: "#e2f0f0", labelBoxBorderColor: "#0f7c86",
+      labelTextColor: "#0b1a2c", loopTextColor: "#262b33", noteBkgColor: "#f8eedb", noteBorderColor: "#c98a1b", noteTextColor: "#0b1a2c",
+      activationBkgColor: "#e2f0f0", activationBorderColor: "#0f7c86", sequenceNumberColor: "#ffffff"
     };
     v.fontFamily = font;
     v.fontSize = "14px";
     // Book palette for charts (bars/lines, then pie slices) so default charts never fall back to pale tints
-    var series = dark ? ["#4fb8bf", "#7ea6e0", "#e3a35c", "#b1a2ee", "#9cc287", "#f08a80"] : ["#0e7c86", "#2b5ba8", "#c07a2c", "#5b4a9e", "#6f8f5b", "#b03a32"];
+    var series = dark ? ["#4cb6bd", "#86a6d6", "#e2ad52", "#b1a2ee", "#9cc287", "#f08a80"] : ["#0f7c86", "#4a6fa5", "#c98a1b", "#6a57a8", "#6f8f5b", "#b03a32"];
     v.xyChart = {
       plotColorPalette: series.join(","),
-      backgroundColor: dark ? "#161e28" : "#ffffff",
-      titleColor: dark ? "#f2f5f8" : "#0f1c2e",
+      backgroundColor: dark ? "#151d28" : "#ffffff",
+      titleColor: dark ? "#f2f5f8" : "#0b1a2c",
       xAxisLabelColor: v.textColor, yAxisLabelColor: v.textColor, xAxisTitleColor: v.textColor, yAxisTitleColor: v.textColor,
       xAxisLineColor: v.lineColor, yAxisLineColor: v.lineColor, xAxisTickColor: v.lineColor, yAxisTickColor: v.lineColor
     };
-    series.concat(dark ? ["#5b8fa8", "#c98f6a", "#8a7fc4", "#6fa58a", "#d4b25c", "#9aa5b3"] : ["#4a8fa8", "#a4522a", "#7d6bb8", "#3f8f6a", "#a9690e", "#586273"]).forEach(function (c, i) { v["pie" + (i + 1)] = c; });
-    v.pieStrokeColor = dark ? "#161e28" : "#ffffff";
-    v.pieOuterStrokeColor = dark ? "#364356" : "#cdc6b8";
-    v.pieTitleTextColor = dark ? "#f2f5f8" : "#0f1c2e";
+    series.concat(dark ? ["#5b8fa8", "#c98f6a", "#8a7fc4", "#6fa58a", "#d4b25c", "#9aa5b3"] : ["#4a8fa8", "#a4522a", "#7d6bb8", "#3f8f6a", "#c98a1b", "#586273"]).forEach(function (c, i) { v["pie" + (i + 1)] = c; });
+    v.pieStrokeColor = dark ? "#151d28" : "#ffffff";
+    v.pieOuterStrokeColor = dark ? "#364356" : "#cbc3b4";
+    v.pieTitleTextColor = dark ? "#f2f5f8" : "#0b1a2c";
     v.pieSectionTextColor = "#ffffff";
     v.pieLegendTextColor = v.textColor;
     return {
@@ -614,7 +729,7 @@
       theme: "base",
       fontFamily: font,
       themeVariables: v,
-      flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 46, rankSpacing: 56, padding: 14, diagramPadding: 12 },
+      flowchart: { htmlLabels: true, curve: "basis", nodeSpacing: 50, rankSpacing: 62, padding: 16, diagramPadding: 14 },
       sequence: { mirrorActors: false, actorMargin: 60, messageMargin: 38, boxMargin: 10, noteMargin: 12, useMaxWidth: true },
       timeline: { padding: 8 },
       er: { useMaxWidth: true },

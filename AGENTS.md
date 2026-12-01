@@ -180,7 +180,45 @@ The chapter's `ul.takeaways` in §16 matters twice: the site also shows its firs
 
 ## 6. Diagrams, charts and visual design
 
-The book-wide design system lives in `assets/css/book.css` (section "EDITORIAL DESIGN SYSTEM v2") and `assets/js/book.js`. **Chapters contain content only:** no `<style>`, no inline `style=""`, no extra `<script>`.
+The book-wide design system lives in `assets/css/book.css` (section "EDITORIAL DESIGN SYSTEM v3 · Midnight Editorial") and `assets/js/book.js`. **Chapters contain content only:** no `<style>`, no inline `style=""`, no extra `<script>`.
+
+### The design system and how chapter markup drives it
+
+**Art direction:** a premium technical handbook crossed with an editorial magazine.
+
+| Element | Choice |
+|---|---|
+| Large headings | Fraunces (display serif) |
+| Body text | Inter (sans) |
+| Lede paragraph | Source Serif 4 |
+| Code | JetBrains Mono |
+| Palette | Midnight navy, charcoal, warm white, muted blue, teal and amber |
+| Layout | Asymmetric grid: a reading column plus a margin column on wide screens |
+
+All fonts are vendored in `assets/vendor/fonts/` (OFL licences included).
+
+`book.js` builds the page compositions **from ordinary chapter markup**, so you get them by writing the standard components correctly. Nothing is added to the source files.
+
+| You write (AUTHORING.md) | Reader sees |
+|---|---|
+| `.chapter-head` with `h1`, `.lede`, `.chapter-meta` | Chapter-opening spread: amber chapter numeral, display-serif title, serif lede, counts of figures, exercises, Q&As and quizzes, and a connected **chapter route** of all 17 sections coloured by stage |
+| §16 `ul.takeaways` | Its first five items become the **At a glance** band on the opening spread |
+| The first chapter of a part | A full-bleed midnight **part opener** listing the part's chapters |
+| `<h2>N. Title</h2>` in each section | Stage label, large serif numeral, display-serif title. A full-width **stage divider** (Understand → Build → Apply → Practice → Explore) opens each new stage. |
+| First `<p>` of §1 | Drop cap |
+| `.bridge` with its six `dt`/`dd` pairs | A two-panel spread. The first two pairs, "What you already know" and "Why that is not enough", form **Where you are**; the other four form **Where you are going**. Keep the six-pair order. |
+| `<figure class="diagram">` followed immediately by `<p><strong>Reading the diagram:</strong> …</p>` | A wide figure card with a type label (Architecture, Sequence, Decision, Lifecycle, Timeline, Chart, Interactive), a figure number, and the reading paragraph as its **How to read this figure** annotation panel. Keep the reading paragraph directly after the figure, and start it with `<strong>Reading the …:</strong>`. |
+| A figure whose Mermaid is `xychart-beta` or `pie` | **Chart + insight panel** layout: chart on the left; the caption and reading notes on the right |
+| A plain `<ol>` (no class) inside a section | A connected **numbered step sequence**. Use `<ol>` only for genuinely ordered steps; use `<ul>` for unordered points. |
+| `.callout.note` / `.callout.tip` under about 500 characters, with no code, table or list | A **side note** in the margin column on wide screens |
+| `.callout.insight` | An editorial **pull quote** with a large amber quotation mark. Keep insights to one or two strong sentences. |
+| `.exercise-title` like "Exercise 3 · Intermediate" | The difficulty becomes a colour-coded badge: Foundational / Intermediate / Advanced / Expert |
+| `.qa-kind` | A colour-coded chip per kind (Conceptual, Architecture, Scenario, Coding, Behavioral) |
+| `ul.refs` with `.ref-kind` | A **library-card grid**, colour-coded by kind |
+| Tables with three or more columns | Comparison-matrix style with a highlighted first column. Numeric cells are right-aligned automatically; `<strong>` marks the recommended cell. |
+| Code blocks | Dark charcoal "editor" panels in both themes; `data-file` adds a title bar |
+
+When you change `assets/css/book.css` or `assets/js/book.js`, render every page (`node tools/check_render.js`) and look at screenshots in light and dark mode, at desktop width (≥1420px shows the margin column) and phone width.
 
 ### Choose the right diagram type
 
@@ -299,7 +337,7 @@ To add a placeholder for a chapter that will be written later, add `planned: tru
 ```
 index.html                 cover, contents, reading conventions (home page)
 chapters/<id>.html         one file per chapter, plus roadmap.html and references.html
-assets/css/book.css        design system (base layer + EDITORIAL DESIGN SYSTEM v2)
+assets/css/book.css        design system (base layer + EDITORIAL DESIGN SYSTEM v3)
 assets/js/toc.js           table of contents, the single source of chapter order
 assets/js/book.js          shell: navigation, search, quizzes, chapter openers, Mermaid theme
 assets/js/widgets*.js      interactive simulations

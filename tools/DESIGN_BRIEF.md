@@ -7,7 +7,7 @@ Your job is the per-chapter layer. Make every chapter in your assignment visuall
 ## Read first
 
 - `AUTHORING.md`: components, escaping, and truth labels.
-- `assets/css/book.css`, the section titled "EDITORIAL DESIGN SYSTEM v2". This is the design system you work within.
+- `assets/css/book.css`, the section titled "EDITORIAL DESIGN SYSTEM v3". This is the design system you work within.
 - One finished example: open `chapters/p2-07-kafka-event-driven.html` and look at how its figures are built.
 
 ## What to do in each chapter

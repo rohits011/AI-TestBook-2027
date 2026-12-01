@@ -21,28 +21,38 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: Trained once, called in a loop
+  accDescr: Pretraining on next-token prediction, supervised fine-tuning with a chat template and preference tuning produce the weights once; per request, messages, tools and images are rendered by the chat template and tokenizer, prefill fills the KV cache, and a decode-and-sample loop appends one token at a time until a stop condition returns stop_reason and usage.
   subgraph TRAIN["Training, once"]
+    direction LR
     PT["Pretraining: next-token prediction ❶"]
     SFT["SFT with a chat template"]
     PREF["Preference tuning ❷"]
+    PT --&gt; SFT
+    SFT --&gt; PREF
   end
   subgraph REQ["Inference, per request"]
+    direction LR
     TXT["Messages, tools, images"]
     TOK["Chat template and tokenizer ❸"]
     PRE["Prefill: compute-bound ❹"]
     KV[("KV cache")]
-    DEC["Decode: bandwidth-bound ❺"]
-    SMP{"Sample next token ❻"}
-    OUT["stop_reason and usage"]
+    TXT --&gt; TOK
+    TOK --&gt; PRE
+    PRE --&gt;|"fills"| KV
   end
-  PT --> SFT --> PREF
-  PREF -->|"weights"| PRE
-  TXT --> TOK --> PRE
-  PRE -->|"fills"| KV
-  KV --> DEC --> SMP
-  SMP -->|"append token, loop"| DEC
-  SMP -->|"stop condition"| OUT
+  subgraph LOOP["Decode loop"]
+    direction LR
+    DEC["Decode: bandwidth-bound ❺"]
+    SMP{{"Sample next token ❻"}}
+    OUT["stop_reason and usage"]
+    DEC --&gt; SMP
+    SMP -.-&gt;|"append token, loop"| DEC
+    SMP --&gt;|"stop condition"| OUT
+  end
+  TRAIN --&gt;|"weights"| REQ
+  REQ --&gt;|"read the cache"| LOOP
   class PT,SFT,PREF infra
   class TXT client
   class TOK,PRE,DEC service
@@ -53,6 +63,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

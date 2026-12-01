@@ -22,52 +22,43 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph MK["Read the market"]
-    direction TB
-    M["Labour-market evidence ❶"]
-    H["Roles form at system gaps"]
-  end
-  subgraph SK["Invest in skills"]
-    direction TB
-    D["Durable skills ❷"]
-    T["T-shaped profile"]
-  end
-  subgraph CH["Choose a direction"]
-    direction TB
-    R["Direction by motivation ❸"]
-    S["Weighted, sensitivity-tested scores"]
-  end
-  subgraph EV["Produce evidence"]
-    direction TB
-    P["Portfolio with ADRs and evals ❹"]
-    W["Writing and brag document"]
-  end
-  subgraph GT["Get evaluated"]
-    direction TB
-    F["Hiring funnel ❺"]
-    PR["Promotion: scope and impact"]
-  end
+flowchart TB
+  accTitle: Career positioning as a loop
+  accDescr: Read the market and invest in durable skills, choose a direction, produce evidence, get evaluated by hiring and promotion processes, then run the career with SLOs and post-mortems that adjust the plan.
+  M["Labour-market evidence ❶"]
+  H["Roles form at system gaps"]
+  D["Durable skills ❷"]
+  T["T-shaped profile"]
+  S["Weighted, sensitivity-tested scores"]
+  R["Direction by motivation ❸"]
+  P["Portfolio with ADRs and evals ❹"]
+  W["Writing and brag document"]
+  F["Hiring funnel ❺"]
+  PR["Promotion: scope and impact"]
   O["Career SLOs and post-mortems ❻"]
-  M --> D
-  H --> D
-  D --> T
-  T --> R
-  S --> R
-  R --> P
-  P --> W
-  P --> F
-  W --> PR
-  F --> O
-  PR --> O
-  O -.->|"adjust the plan"| R
-  class M,H data
-  class D,T service
-  class R decision
+  M --&gt;|"read the market"| D
+  H --&gt; D
+  D --&gt;|"invest in skills"| T
+  T --&gt;|"choose a direction"| R
+  S --&gt; R
+  R --&gt;|"produce evidence"| P
+  P --&gt; W
+  P --&gt;|"get evaluated"| F
+  W --&gt; PR
+  F --&gt; O
+  PR --&gt; O
+  O -.-&gt;|"adjust the plan"| R
+  class M data
+  class H data
   class S data
-  class P,W client
-  class F,PR infra
+  class D service
+  class T service
   class O service
+  class R decision
+  class P client
+  class W client
+  class F infra
+  class PR infra
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e

@@ -21,46 +21,42 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph IN["Inputs"]
-    direction TB
-    U["User prompt (JWT)"]
-    X["Untrusted content ❶"]
-    SC["Models, adapters, MCP servers ❻"]
-  end
-  subgraph APP["Your application (deterministic)"]
-    direction TB
-    GW["LLM gateway: authn, quotas ❷"]
-    RET["Retriever: ACL-filtered, spotlighted"]
-    POL["Policy engine: tool authz ❹"]
-    OUT["Output handler: sanitise, render ❺"]
-  end
+flowchart TB
+  accTitle: An LLM application as a chain of trust boundaries
+  accDescr: The user prompt enters through the LLM gateway, untrusted content enters through the retriever and models enter from the supply chain; the model's output is untrusted, so deterministic code checks every proposed tool call in the policy engine before reaching tool services and the egress allow-list, and its output passes the output handler before the user sees a safe answer.
+  U["User prompt (JWT)"]
+  X["Untrusted content ❶"]
+  SC["Models and MCP servers ❻"]
+  GW["LLM gateway: quotas ❷"]
+  RET["ACL-filtered retriever"]
   M["Model: statistical hierarchy ❸"]
-  subgraph EX["Tools and egress"]
-    direction TB
-    T["Tool services, per-user tokens"]
-    EG["Egress allow-list"]
-  end
-  U --> GW
-  X -.->|"planted instructions"| RET
-  RET --> M
-  GW --> M
-  SC -.->|"load safely"| M
-  M -->|"proposed tool call"| POL
-  POL --> T
-  T --> EG
-  M --> OUT
-  OUT -->|"safe answer"| U
+  POL["Policy engine: tool authz ❹"]
+  OUT["Output handler: sanitise, render ❺"]
+  T["Tool services, per-user tokens"]
+  EG["Egress allow-list"]
+  U --&gt; GW
+  X -.-&gt;|"planted instructions"| RET
+  RET --&gt; M
+  GW --&gt; M
+  SC -.-&gt;|"load safely"| M
+  M --&gt;|"proposed tool call"| POL
+  POL --&gt; T
+  T --&gt; EG
+  M --&gt; OUT
+  OUT --&gt; ANS["Safe answer to the user"]
   class U client
-  class X,SC risk
+  class ANS client
+  class X risk
+  class SC risk
   class GW infra
-  class RET,POL,OUT service
+  class RET service
+  class POL service
+  class OUT service
   class M decision
   class T service
   class EG infra
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
-  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e

@@ -21,42 +21,38 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: A query's journey through the database
+  accDescr: A Spring repository call borrows a HikariCP connection, the database parses, analyses and rewrites the query, the planner costs access paths from statistics, and the executor pulls rows through a B+tree index scan or a sequential scan, checks MVCC visibility on pages, and logs every write to the write-ahead log before pages change, with LSM-trees as the alternative storage engine.
   subgraph APP["Spring application"]
-    direction TB
+    direction LR
     R["Repository call via Hibernate"]
     HP["HikariCP pool ❶"]
+    R --&gt; HP
   end
   subgraph QP["Query pipeline"]
-    direction TB
+    direction LR
     PA["Parse, analyse, rewrite"]
     PL["Planner: cost from statistics ❷"]
-    EX["Executor: pull rows"]
+    PA --&gt; PL
   end
-  subgraph AC["Access and visibility"]
-    direction TB
-    IX["B+tree index scan ❸"]
-    SQ["Sequential scan"]
-    MV["MVCC visibility check ❹"]
-  end
-  subgraph ST["Durability and storage"]
-    direction TB
-    WAL["Write-ahead log, checkpoints ❺"]
-    PG[("Pages: update in place")]
-    LSM[("LSM: memtable, SSTables ❻")]
-  end
-  R --> HP
-  HP --> PA
-  PA --> PL
-  PL --> EX
-  EX -->|"selective predicate"| IX
-  EX -->|"large fraction"| SQ
-  IX --> MV
-  SQ --> MV
-  MV --> PG
-  EX -->|"writes"| WAL
-  WAL --> PG
-  WAL -.->|"alternative engine"| LSM
+  EX["Executor: pull rows"]
+  IX["B+tree index scan ❸"]
+  SQ["Sequential scan"]
+  MV["MVCC visibility check ❹"]
+  WAL["Write-ahead log, checkpoints ❺"]
+  PG[("Pages: update in place")]
+  LSM[("LSM: memtable, SSTables ❻")]
+  APP --&gt; QP
+  QP --&gt; EX
+  EX --&gt;|"selective predicate"| IX
+  EX --&gt;|"large fraction"| SQ
+  IX --&gt; MV
+  SQ --&gt; MV
+  MV --&gt; PG
+  EX --&gt;|"writes"| WAL
+  WAL --&gt; PG
+  WAL -.-&gt;|"alternative engine"| LSM
   class R client
   class HP infra
   class PA,PL,EX service

@@ -21,36 +21,34 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph REP["Representation"]
-    direction TB
+flowchart TB
+  accTitle: Five branches of math as one pipeline
+  accDescr: Linear algebra turns raw data into a matrix X for the model, probability specifies the loss as a negative log-likelihood of the predictions, calculus supplies the gradient by the chain rule, optimisation steps against it to update theta in a loop, and statistics on held-out data decides whether to ship the trained model.
+  subgraph SPEC["Representation, specification"]
+    direction LR
     D["Raw data: rows, events, images"]
     X["Linear algebra: matrix X ❶"]
-  end
-  subgraph SPEC["Specification"]
-    direction TB
     P["Probability: y ~ distribution"]
-    L["Loss = negative log-likelihood ❷"]
+    D --&gt; X
   end
   subgraph LOOP["Training loop"]
     direction TB
     M["Model f(X; theta)"]
+    L["Loss = negative log-likelihood ❷"]
     G["Gradient via chain rule ❸"]
     O["Step against gradient ❹"]
+    M --&gt;|"predictions"| L
+    L --&gt; G
+    G --&gt; O
+    O -.-&gt;|"updated theta"| M
   end
-  S{"Statistics on held-out data ❺"}
+  S{{"Statistics on held-out data ❺"}}
   SH["Ship"]
   NO["Do not ship"]
-  D --> X
-  X --> M
-  P --> L
-  M -->|"predictions"| L
-  L --> G
-  G --> O
-  O -->|"updated theta"| M
-  M -->|"trained model"| S
-  S -->|"pass"| SH
-  S -->|"fail"| NO
+  SPEC --&gt;|"X and the likelihood"| LOOP
+  LOOP --&gt;|"trained model"| S
+  S --&gt;|"pass"| SH
+  S --&gt;|"fail"| NO
   class D,X data
   class P,L infra
   class M,G,O service

@@ -21,37 +21,36 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  CM["Word-RAM cost model ❶"]
-  subgraph ARR["Contiguous storage"]
-    direction TB
+flowchart TB
+  accTitle: From a cost model to arrays and hash maps
+  accDescr: The word-RAM cost model prices both workhorse structures: an array computes each element's address from the base, and a dynamic array grows multiplicatively; a HashMap put spreads the hash, masks it to a bin index, places a new node in an empty bin or walks the chain checking equals, treeifies long bins, and resizes past the load factor under the same amortized argument as the dynamic array.
+  subgraph ARR["Cost model and arrays"]
+    direction LR
+    CM["Word-RAM cost model ❶"]
     A["Array: base plus i times size ❷"]
     D["Dynamic array: grow multiplicatively ❸"]
+    CM --&gt; A
+    A --&gt; D
   end
   subgraph HM["HashMap put(key)"]
-    direction TB
-    H["Spread the hash"]
-    I["Mask hash to bin index ❹"]
+    direction LR
+    I["Spread, mask to bin ❹"]
     B{"Bin empty?"}
     P["Place new node"]
     W["Walk chain, check equals"]
     T["Treeify long bins ❺"]
+    R["Resize past load factor ❻"]
+    I --&gt; B
+    B --&gt;|"yes"| P
+    B --&gt;|"no"| W
+    W --&gt;|"reaches 8"| T
+    P --&gt; R
+    W --&gt; R
   end
-  R["Resize past load factor ❻"]
-  CM --> A
-  A --> D
-  CM --> H
-  H --> I
-  I --> B
-  B -->|"yes"| P
-  B -->|"no"| W
-  W -->|"chain reaches 8"| T
-  P --> R
-  W --> R
-  R -.->|"same amortized argument"| D
+  ARR -.-&gt;|"same amortized argument"| HM
   class CM decision
   class A,D data
-  class H,I,P,W service
+  class I,P,W service
   class B decision
   class T risk
   class R infra

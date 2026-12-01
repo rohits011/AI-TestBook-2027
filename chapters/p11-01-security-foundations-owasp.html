@@ -21,38 +21,34 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph OUT["Untrusted"]
-    U["Client or attacker"]
-  end
-  subgraph EDGE["Edge"]
-    GW["Gateway: TLS, rate limits ❶"]
-  end
-  subgraph APP["Spring service (trust boundary)"]
+flowchart TB
+  accTitle: One request crossing trust boundaries
+  accDescr: An untrusted client passes the gateway, the Spring Security filter chain, deny-by-default authorization, the service's ownership check and parameterised queries before reaching a database with row-level security, while threat modeling, audit logging and vulnerability management surround the service.
+  U["Client or attacker"]
+  GW["Gateway: TLS, rate limits ❶"]
+  subgraph APP["Spring trust boundary"]
     FC["Security filter chain ❷"]
     AZ["Deny-by-default authorization"]
     SVC["Ownership check in service ❸"]
     REPO["Parameterised queries"]
   end
-  subgraph DATA["Data"]
-    DB[("Database with RLS")]
-  end
-  subgraph OPS["Design and operations"]
-    TM["Threat model: DFD and STRIDE ❻"]
-    LOG["Audit log and alerts ❹"]
-    DEPS["Dependencies and build ❺"]
-    VM["Triage by CVSS, EPSS, KEV"]
-  end
-  U --> GW
-  GW --> FC
-  FC --> AZ
-  AZ --> SVC
-  SVC --> REPO
-  REPO --> DB
-  SVC -.->|"security events"| LOG
-  DEPS -->|"new CVE"| VM
-  VM -.->|"patch, redeploy"| APP
-  TM -.->|"controls placed"| APP
+  DB[("Database with RLS")]
+  TM["Threat model: DFD and STRIDE ❻"]
+  LOG["Audit log and alerts ❹"]
+  DEPS["Dependencies and build ❺"]
+  VM["Triage by CVSS, EPSS, KEV"]
+  U --&gt; GW
+  GW --&gt; FC
+  FC --&gt; AZ
+  AZ --&gt; SVC
+  SVC --&gt; REPO
+  REPO --&gt; DB
+  REPO ~~~ LOG
+  SVC -.-&gt;|"security events"| LOG
+  TM ~~~ DEPS
+  DEPS --&gt;|"new CVE"| VM
+  VM -.-&gt;|"patch, redeploy"| APP
+  TM -.-&gt;|"controls placed"| APP
   class U risk
   class GW infra
   class FC,AZ,SVC,REPO service

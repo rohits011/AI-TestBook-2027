@@ -21,53 +21,55 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph PREP["Data"]
-    D["Labelled data"]
-    SP["Split, test held out ❶"]
-  end
+flowchart TB
+  accTitle: An honest evaluation pipeline
+  accDescr: Labelled data is split with the test set held out; cross-validation and Optuna trials with pruning tune only on train plus validation data, then the chosen configuration is refit; the test set is evaluated once, with metrics at the operating threshold and a calibration check; explanations, fairness slices and a paired test against the champion follow, and only a model that passes the gates goes to a shadow, canary or A/B test, otherwise the team iterates.
   subgraph TUNE["Tune on train+val only"]
+    direction LR
+    SP["Split, test held out ❶"]
     CV["Cross-validation ❷"]
-    HP["Optuna trials and pruning"]
-    REFIT["Refit on all train+val"]
+    HP["Optuna trials, pruning"]
+    REFIT["Refit on train+val"]
+    SP --&gt; CV
+    CV --&gt; HP
+    HP -.-&gt;|"next trial"| CV
+    HP --&gt;|"best config"| REFIT
   end
   subgraph MEASURE["Measure once"]
-    TEST["Single test evaluation"]
-    MET["Metrics at operating threshold ❸"]
+    direction LR
+    TEST["Single test-set evaluation"]
+    MET["Metrics at threshold ❸"]
     CAL["Calibration check ❹"]
+    EXP["SHAP, importance ❺"]
+    TEST --&gt; MET
+    MET --&gt; CAL
+    CAL --&gt; EXP
   end
-  subgraph TRUST["Explain and compare"]
-    EXP["SHAP, permutation importance ❺"]
+  subgraph TRUST["Compare and gate"]
+    direction LR
     FAIR["Fairness slices"]
     CMP["Paired test vs champion ❻"]
+    GATE{"Passes gates?"}
+    ONLINE["Shadow, canary or A/B"]
+    FAIR --&gt; CMP
+    CMP --&gt; GATE
+    GATE --&gt;|"yes"| ONLINE
+    GATE --&gt;|"no, iterate"| IT["Back to the data"]
   end
-  GATE{"Passes gates?"}
-  ONLINE["Shadow, canary or A/B"]
-  D --> SP
-  SP -->|"train+val"| CV
-  CV -->|"fold scores"| HP
-  HP -->|"next trial"| CV
-  HP -->|"best config"| REFIT
-  REFIT --> TEST
-  SP -.->|"test set"| TEST
-  TEST --> MET
-  MET --> CAL
-  CAL --> EXP
-  EXP --> FAIR
-  FAIR --> CMP
-  CMP --> GATE
-  GATE -->|"yes"| ONLINE
-  GATE -->|"no, iterate"| D
-  class D,SP data
+  TUNE --&gt;|"refit model"| MEASURE
+  MEASURE --&gt; TRUST
+  class SP data
   class CV,HP,REFIT service
   class TEST,MET,CAL infra
   class EXP,FAIR,CMP client
   class GATE decision
   class ONLINE service
+  class IT data
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

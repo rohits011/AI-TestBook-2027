@@ -21,40 +21,38 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph EDGE["Global edge"]
-    U["Users"]
-    GR["Global routing ❹"]
-  end
+flowchart TB
+  accTitle: A request's path through regions and cells
+  accDescr: Users reach global routing, which sends traffic to the cell router in the primary region; cells across zones write to the primary database, which replicates asynchronously to the recovery region's replica; cell telemetry feeds a burn-rate alert and the failover runbook, which promotes the standby stack while global routing fails over to it.
+  U["Users"]
+  GR["Global routing ❹"]
   subgraph RA["Primary region"]
     CR["Cell router ❸"]
-    C1["Cell 1 across zones"]
-    C2["Cell 2 across zones"]
-    DBA["Primary database"]
+    C1["Cell 1"]
+    C2["Cell 2"]
+    DBA[("Primary database")]
   end
   subgraph RB["Recovery region"]
     SB["Standby stack ❺"]
-    DBB["Replica database"]
+    DBB[("Replica database")]
   end
-  subgraph OBS["Observability"]
-    TEL["Metrics, traces, logs ❶"]
-    AL["Burn-rate alert ❷"]
-    RUN["Failover runbook ❻"]
-  end
-  U --> GR
-  GR --> CR
-  CR --> C1
-  CR --> C2
-  C1 --> DBA
-  C2 --> DBA
-  DBA -->|"async replication"| DBB
-  GR -.->|"failover"| SB
-  SB --> DBB
-  C1 -.->|"telemetry"| TEL
-  C2 -.-> TEL
-  TEL --> AL
-  AL --> RUN
-  RUN -.->|"promote, shift traffic"| SB
+  TEL["Metrics, traces, logs ❶"]
+  AL["Burn-rate alert ❷"]
+  RUN["Failover runbook ❻"]
+  U --&gt; GR
+  GR --&gt; CR
+  CR --&gt; C1
+  CR --&gt; C2
+  C1 --&gt; DBA
+  C2 --&gt; DBA
+  DBA --&gt;|"async replication"| DBB
+  GR -.-&gt;|"failover"| SB
+  SB --&gt; DBB
+  C1 -.-&gt;|"telemetry"| TEL
+  C2 -.-&gt; TEL
+  TEL --&gt; AL
+  AL --&gt; RUN
+  RUN -.-&gt;|"promote, shift traffic"| SB
   class U client
   class GR,CR infra
   class C1,C2,SB service
@@ -66,6 +64,7 @@ flowchart LR
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>Correlated telemetry.</b> Metrics, traces, logs and profiles are worth most when correlated: exemplars link a metric data point to a trace, and logs carry the trace id (§3.2).</li>

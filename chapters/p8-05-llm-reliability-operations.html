@@ -21,37 +21,40 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: One request through a production LLM pipeline
+  accDescr: A user request passes admission and a token budget, input rails for PII, safety and topic, and a router or semantic cache that either answers from cache or picks a model; the prompt puts a cacheable prefix first, the model call runs with tools, output rails check schema, citations and groundedness with a regenerate or fallback path, and traces, token and cost metrics feed sampled judge scoring whose failures become test cases.
   U["User request"]
   subgraph IN["Before the model"]
-    AD["Admission and token budget ❶"]
+    direction LR
+    AD["Admission, token budget ❶"]
     IR["Input rails: PII, safety, topic ❷"]
-    RT{"Router or semantic cache ❸"}
-    PA["Prompt with cacheable prefix ❹"]
+    AD --&gt; IR
   end
-  subgraph MOD["Model"]
-    LLM["Model call with tools"]
-  end
-  subgraph OUTR["After the model"]
-    OR["Output rails: schema, citations, groundedness ❺"]
+  subgraph OPS["Answer and operate"]
+    direction LR
     RESP["Answer to the user"]
+    TEL["Traces, tokens, cost"]
+    EV["Sampled judge scoring ❻"]
+    RESP --&gt; TEL
+    TEL --&gt; EV
   end
-  subgraph OPS["Operate"]
-    TEL["Traces, tokens, cost metrics"]
-    EV["Sampled judge scoring, eval set ❻"]
+  subgraph MOD["Model call"]
+    direction LR
+    PA["Cacheable prompt prefix ❹"]
+    LLM["Model call with tools"]
+    OR["Output rails: schema, citations ❺"]
+    PA --&gt; LLM
+    LLM --&gt; OR
+    OR -.-&gt;|"fail: regenerate"| LLM
   end
-  U --> AD
-  AD --> IR
-  IR --> RT
-  RT -->|"cache hit"| RESP
-  RT -->|"chosen model"| PA
-  PA --> LLM
-  LLM --> OR
-  OR -->|"pass"| RESP
-  OR -.->|"fail: regenerate or fallback"| LLM
-  RESP --> TEL
-  TEL --> EV
-  EV -.->|"failures become test cases"| PA
+  RT{{"Router or semantic cache ❸"}}
+  U --&gt; IN
+  IN --&gt; RT
+  RT --&gt;|"chosen model"| MOD
+  MOD --&gt;|"pass"| OPS
+  RT --&gt;|"cache hit"| OPS
+  OPS -.-&gt;|"failures become tests"| MOD
   class U client
   class AD,IR,OR risk
   class RT decision

@@ -22,41 +22,40 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart LR
+  accTitle: From a problem to a graph algorithm
+  accDescr: Model a backend or interview problem as vertices and edges stored in an adjacency list, then let the question asked choose the algorithm: BFS for unweighted distance, DFS for structure and cycles, Kahn's topological sort for dependency order, union-find for incremental connectivity, Dijkstra or Bellman-Ford for weighted paths, and Kruskal or Prim for minimum total wiring, each giving its own shape of answer.
   subgraph MODEL["Model the problem"]
+    direction TB
     P["Backend or interview problem"]
     G["Vertices and edges ❶"]
     R["Adjacency list"]
+    P --&gt; G
+    G --&gt; R
   end
-  subgraph ALG["Pick the algorithm"]
-    Q{"What is asked?"}
-    BFS["BFS ❷"]
-    DFS["DFS with three colours ❸"]
-    TOPO["Kahn's topological sort ❹"]
-    UF["Union-find ❺"]
-    SP["Dijkstra or Bellman-Ford ❻"]
-    MST["Kruskal or Prim"]
-  end
-  subgraph OUT["Answer"]
-    O1["Fewest hops, reachability"]
-    O2["Cycle or valid order"]
-    O3["Connected components"]
-    O4["Cheapest path or wiring"]
-  end
-  P --> G
-  G --> R
-  R --> Q
-  Q -->|"unweighted distance"| BFS
-  Q -->|"structure, cycles"| DFS
-  Q -->|"dependency order"| TOPO
-  Q -->|"incremental connectivity"| UF
-  Q -->|"weighted paths"| SP
-  Q -->|"minimum total wiring"| MST
-  BFS --> O1
-  DFS --> O2
-  TOPO --> O2
-  UF --> O3
-  SP --> O4
-  MST --> O4
+  Q{"What is asked?"}
+  BFS["BFS ❷"]
+  DFS["DFS, three colours ❸"]
+  TOPO["Kahn's topological sort ❹"]
+  UF["Union-find ❺"]
+  SP["Dijkstra, Bellman-Ford ❻"]
+  MST["Kruskal or Prim"]
+  O1["Fewest hops, reachability"]
+  O2["Cycle or valid order"]
+  O3["Connected components"]
+  O4["Cheapest path or wiring"]
+  MODEL --&gt; Q
+  Q --&gt;|"unweighted distance"| BFS
+  Q --&gt;|"structure, cycles"| DFS
+  Q --&gt;|"dependency order"| TOPO
+  Q --&gt;|"connectivity"| UF
+  Q --&gt;|"weighted paths"| SP
+  Q --&gt;|"total wiring"| MST
+  BFS --&gt; O1
+  DFS --&gt; O2
+  TOPO --&gt; O2
+  UF --&gt; O3
+  SP --&gt; O4
+  MST --&gt; O4
   class P client
   class G,R data
   class Q decision
@@ -65,6 +64,8 @@ flowchart LR
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
+  classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

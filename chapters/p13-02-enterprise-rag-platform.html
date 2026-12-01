@@ -22,17 +22,23 @@
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
 flowchart LR
+  accTitle: Beacon end to end
+  accDescr: Go connectors read source change feeds into the docs.changes topic, an ingest worker chunks, diffs and embeds changed content into per-tenant Postgres partitions that identity-sync keeps current with memberships, and the retrieval API resolves the caller's principals, runs vector and lexical retrieval with the ACL inside the query, fuses and reranks, and answers with citations or abstains, behind an evaluation harness that gates releases.
   subgraph ING["Ingestion"]
     direction TB
     SRC["Confluence, SharePoint, Drive, Git"]
-    CON["Go connectors: change feed ❶"]
+    CON["Go connectors ❶"]
     Q["docs.changes topic"]
-    W["Ingest worker: chunk, diff, embed"]
+    W["Chunk, diff, embed"]
+    SRC --&gt; CON
+    CON --&gt; Q
+    Q --&gt; W
   end
   subgraph IDX["Multi-tenant index"]
     direction TB
     IDS["identity-sync: memberships"]
     PG[("Postgres partitions per tenant ❷")]
+    IDS --&gt; PG
   end
   subgraph QRY["Query path (retrieval-api)"]
     direction TB
@@ -40,20 +46,16 @@ flowchart LR
     PR["Resolve principals"]
     HY["Vector and lexical, ACL inside query ❸"]
     RR["RRF fusion, rerank"]
-    ANS["Answer with citations or abstain ❹"]
+    ANS["Answer or abstain ❹"]
+    U --&gt; PR
+    PR --&gt; HY
+    HY --&gt; RR
+    RR --&gt; ANS
   end
   EV["Eval harness: release gate ❺"]
-  SRC --> CON
-  CON --> Q
-  Q --> W
-  W --> PG
-  IDS --> PG
-  U --> PR
-  PR --> HY
-  PG --> HY
-  HY --> RR
-  RR --> ANS
-  EV -.->|"blocks regressions"| HY
+  ING --&gt; IDX
+  IDX --&gt; QRY
+  EV -.-&gt;|"blocks regressions"| QRY
   class SRC,U client
   class CON,W,PR,HY,RR service
   class Q infra

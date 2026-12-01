@@ -21,26 +21,36 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  Q["Business question ❶"]
-  subgraph DATA["Data: engineers and analytics engineers"]
-    COL["Collection: where bias gets in ❷"]
-    CLN["Clean with counted rules"]
-  end
-  subgraph DS["Analysis: data scientists"]
-    EDA["EDA: look before testing ❸"]
-    ENG["Vectorized NumPy and pandas ❹"]
-    TEST["Hypothesis test or A/B ❺"]
-    EV{"Meets business criterion?"}
-  end
+flowchart TB
+  accTitle: A data science project as a loop
+  accDescr: A business question leads to data collection, where bias gets in, and cleaning with counted rules by data and analytics engineers; data scientists explore the data before testing, powered by vectorized NumPy and pandas, run a hypothesis test or A/B test and check the business criterion; a project that meets it becomes a scheduled job owned by ML engineers that produces a decision, report or model, and one that does not goes back to reframe the question.
   subgraph PRD["Production: ML engineers"]
+    direction LR
     NB["Notebook to scheduled job ❻"]
     DEC["Decision, report or model"]
+    NB --&gt; DEC
   end
-  Q --> COL --> CLN --> EDA --> TEST --> EV
-  ENG -.->|"powers"| EDA
-  EV -->|"yes"| NB --> DEC
-  EV -->|"no, reframe"| Q
+  subgraph DS["Analysis: data scientists"]
+    direction LR
+    EDA["EDA: look before testing ❸"]
+    TEST["Hypothesis test or A/B ❺"]
+    EV{{"Meets business criterion?"}}
+    EDA --&gt; TEST
+    TEST --&gt; EV
+  end
+  subgraph DATA["Question, then data"]
+    direction LR
+    Q["Business question ❶"]
+    COL["Collection: where bias gets in ❷"]
+    CLN["Clean with counted rules"]
+    Q --&gt; COL
+    COL --&gt; CLN
+  end
+  ENG["Vectorized NumPy, pandas ❹"]
+  DATA --&gt; DS
+  ENG -.-&gt;|"powers"| DS
+  DS --&gt;|"yes"| PRD
+  DS -.-&gt;|"no, reframe"| DATA
   class Q client
   class COL,CLN data
   class EDA,TEST service
@@ -51,6 +61,7 @@ flowchart LR
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
   classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
+  classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
   classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">

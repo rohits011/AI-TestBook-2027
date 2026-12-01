@@ -21,52 +21,50 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph USERS["Users"]
-    DEV["Engineer"]
-    AG["Coding agent"]
-  end
-  subgraph KEEL["Keel platform"]
-    PORTAL["Backstage catalog ❶"]
-    GP["Golden path template ❷"]
-    BOT["AI review bot ❸"]
-    FB["Feedback and suppressions ❹"]
-    DRAFT["Postmortem drafter ❺"]
-    MCP["MCP server ❻"]
-    DORA["DORA metrics"]
-    EGR["Model egress gateway"]
-  end
-  subgraph SOR["Systems of record"]
-    REPO["Repo, CI and GitOps"]
-    PR["Pull request"]
-    PROD["Production"]
-    INC["Resolved incident"]
-  end
-  DEV --> PORTAL
-  PORTAL --> GP
-  GP -->|"scaffold"| REPO
-  REPO -->|"deploy"| PROD
-  DEV --> PR
-  PR --> BOT
-  BOT -->|"findings, neutral check"| PR
-  PR -.->|"thumbs-down, dismiss"| FB
-  FB -.-> BOT
-  PROD --> INC
-  INC --> DRAFT
-  AG -->|"user's token"| MCP
-  MCP -->|"read, request scaffold"| PORTAL
-  BOT --> EGR
-  DRAFT --> EGR
-  REPO -.-> DORA
-  INC -.-> DORA
+flowchart TB
+  accTitle: Keel platform at a glance
+  accDescr: Engineers start from the Backstage catalog and golden path templates that scaffold repositories deployed through CI and GitOps; the AI review bot comments on pull requests and learns from dismissals, the postmortem drafter works from resolved incidents, both reach models through one egress gateway, coding agents reach the platform through the MCP server with the user's token, and DORA metrics read the systems of record.
+  DEV["Engineer"]
+  AG["Coding agent"]
+  MCP["MCP server ❻"]
+  PORTAL["Backstage catalog ❶"]
+  GP["Golden path template ❷"]
+  REPO["Repo, CI and GitOps"]
+  PROD["Production"]
+  INC["Resolved incident"]
+  DRAFT["Postmortem drafter ❺"]
+  PR["Pull request"]
+  BOT["AI review bot ❸"]
+  FB["Feedback, suppressions ❹"]
+  EGR["Model egress gateway"]
+  DORA["DORA metrics"]
+  DEV --&gt; PORTAL
+  AG --&gt;|"user's token"| MCP
+  MCP --&gt;|"read, request scaffold"| PORTAL
+  PORTAL --&gt; GP
+  GP --&gt;|"scaffold"| REPO
+  REPO --&gt;|"deploy"| PROD
+  PROD --&gt; INC
+  INC --&gt; DRAFT
+  DEV --&gt; PR
+  PR --&gt; BOT
+  BOT --&gt;|"findings"| PR
+  PR -.-&gt;|"thumbs-down, dismiss"| FB
+  FB -.-&gt; BOT
+  BOT --&gt; EGR
+  DRAFT --&gt; EGR
+  REPO -.-&gt; DORA
+  INC -.-&gt; DORA
   class DEV,AG client
   class PORTAL,GP,BOT,FB,DRAFT,MCP,DORA service
   class EGR risk
   class REPO,PR,PROD,INC infra
   classDef client fill:#e8eef8,stroke:#2b5ba8,color:#0f1c2e
   classDef service fill:#e3f1f2,stroke:#0e7c86,color:#0f1c2e
+  classDef data fill:#fbf0dc,stroke:#a9690e,color:#0f1c2e
   classDef infra fill:#eeebf7,stroke:#5b4a9e,color:#0f1c2e
   classDef risk fill:#f8e6e3,stroke:#b03a32,color:#0f1c2e
+  classDef decision fill:#ffffff,stroke:#0f1c2e,color:#0f1c2e
 </pre>
   <ol class="annotations">
     <li><b>A catalog that knows owners.</b> Every deployable unit is a typed entity; owners are teams, never individuals, and <code>catalog-info.yaml</code> lives in the repository (§3.3).</li>

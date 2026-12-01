@@ -21,35 +21,37 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
+flowchart TB
+  accTitle: CPython's engine room
+  accDescr: On import CPython compiles module source through the tokenizer, PEG parser and AST into a code object holding bytecode; the specialising evaluation loop executes it over reference-counted PyObjects, with a cyclic garbage collector for reference cycles; and the GIL, which lets one thread run bytecode at a time, decides whether threads, processes or an asyncio event loop fit a workload.
   subgraph CMP["Compile on import"]
-    direction TB
+    direction LR
     SRC["Module source"]
     PEG["Tokenizer, PEG parser, AST"]
     CO["Code object: bytecode ❶"]
+    SRC --&gt; PEG
+    PEG --&gt; CO
   end
   subgraph RUN["Execute"]
-    direction TB
+    direction LR
     EV["Specialising eval loop ❷"]
     OBJ["PyObjects with refcounts ❸"]
     GC["Cyclic garbage collector ❹"]
+    EV --&gt; OBJ
+    OBJ --&gt;|"cycles"| GC
   end
   subgraph CON["Concurrency models"]
     direction TB
-    GIL{"GIL: one thread runs bytecode ❺"}
+    GIL{{"GIL: one thread runs bytecode ❺"}}
     TH["Threads for blocking I/O"]
     PR["Processes for CPU work"]
     AS["asyncio event loop ❻"]
+    GIL --&gt; TH
+    GIL --&gt; PR
+    GIL --&gt; AS
   end
-  SRC --> PEG
-  PEG --> CO
-  CO --> EV
-  EV --> OBJ
-  OBJ -->|"cycles"| GC
-  EV --> GIL
-  GIL --> TH
-  GIL --> PR
-  GIL --> AS
+  CMP --&gt; RUN
+  RUN --&gt; CON
   class SRC client
   class PEG,CO data
   class EV,OBJ service

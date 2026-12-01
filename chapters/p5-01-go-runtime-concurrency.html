@@ -21,33 +21,29 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph CODE["Your code"]
-    GO["go f() ❶"]
-    CTX["Context tree ❻"]
-  end
-  subgraph SCHED["Runtime scheduler"]
-    GQ["Global run queue"]
-    P["P with local run queue ❷"]
-    M["M: an OS thread"]
-    CPU["CPU core"]
-  end
-  subgraph PARK["Where a goroutine waits"]
-    CH["Channel wait queue ❸"]
-    NP["Netpoller ❹"]
-    SYS["Blocking system call ❺"]
-  end
-  GO -->|"newproc, runnext slot"| P
-  GQ -->|"fairness, overflow"| P
-  P -->|"held by"| M
-  M --> CPU
-  M -->|"gopark"| CH
-  M -->|"IO wait"| NP
-  CH -->|"made runnable"| P
-  NP -->|"descriptor ready"| P
-  M -->|"entersyscall"| SYS
-  SYS -.->|"sysmon hands P to another M"| P
-  CTX -.->|"Done channel closed"| CH
+flowchart TB
+  accTitle: How the Go runtime multiplexes goroutines
+  accDescr: A go statement puts a new goroutine on a P's local run queue, the global run queue feeds Ps for fairness and overflow, an M holding a P runs goroutines on a CPU core, and a goroutine that blocks parks on a channel wait queue, in the netpoller or in a blocking system call before it is made runnable again, while cancelling a context closes its Done channel.
+  GO["go f() ❶"]
+  GQ["Global run queue"]
+  CTX["Context tree ❻"]
+  P["P with local run queue ❷"]
+  M["M: an OS thread"]
+  CPU["CPU core"]
+  CH["Channel wait queue ❸"]
+  NP["Netpoller ❹"]
+  SYS["Blocking system call ❺"]
+  GO --&gt;|"newproc, runnext slot"| P
+  GQ --&gt;|"fairness, overflow"| P
+  P --&gt;|"held by"| M
+  M --&gt; CPU
+  M --&gt;|"gopark"| CH
+  M --&gt;|"IO wait"| NP
+  CH --&gt;|"made runnable"| P
+  NP --&gt;|"descriptor ready"| P
+  M --&gt;|"entersyscall"| SYS
+  SYS -.-&gt;|"sysmon hands off P"| P
+  CTX -.-&gt;|"Done channel closed"| CH
   class GO,CTX client
   class GQ,P,M service
   class CPU infra

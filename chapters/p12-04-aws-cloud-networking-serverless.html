@@ -21,44 +21,37 @@
   </ul>
   <figure class="diagram hero-figure annotated">
 <pre class="mermaid">
-flowchart LR
-  subgraph EDGE["Edge"]
+flowchart TB
+  accTitle: A Lumen request across AWS network tiers
+  accDescr: A user resolves Route 53, reaches CloudFront and WAF at the edge, then the ALB in public subnets, which targets the orders Pod in private subnets; the Pod reaches the RDS primary with its standby in data subnets, S3 through a gateway endpoint, the external LLM API through a NAT gateway, and a Lambda consumer through an SQS queue.
+  subgraph EDGE["Edge, then public subnets"]
+    direction LR
     U["User"]
     R53["Route 53 ALIAS"]
     CF["CloudFront and WAF ❶"]
+    ALB["ALB across three AZs ❷"]
+    U --&gt; R53
+    R53 --&gt; CF
+    CF --&gt;|"secret origin header"| ALB
   end
-  subgraph VPC["Lumen VPC, one Region"]
-    subgraph PUB["Public subnets"]
-      ALB["ALB across three AZs ❷"]
-      NAT["NAT gateway per AZ"]
-    end
-    subgraph PRIV["Private subnets"]
-      POD["orders Pod on EKS ❸"]
-      GWE["S3 gateway endpoint ❺"]
-    end
-    subgraph DATA["Data subnets"]
-      RDS[("RDS primary ❹")]
-      STBY[("Standby in another AZ")]
-    end
-  end
-  subgraph AWSSVC["Regional services"]
-    S3[("S3 documents")]
-    SQS["SQS queue"]
-    LAM["Lambda consumer ❻"]
-  end
+  POD["orders Pod on EKS, private subnet ❸"]
+  RDS[("RDS primary, data subnet ❹")]
+  STBY[("Standby in another AZ")]
+  GWE["S3 gateway endpoint ❺"]
+  S3[("S3 documents")]
+  NAT["NAT gateway per AZ"]
   EXT["External LLM API"]
-  U --> R53
-  R53 --> CF
-  CF -->|"secret origin header"| ALB
-  ALB -->|"pod IP target"| POD
-  POD -->|"5432 from pod SG only"| RDS
-  RDS -.->|"synchronous replica"| STBY
-  POD -->|"prefix-list route"| GWE
-  GWE --> S3
-  POD -->|"0.0.0.0/0"| NAT
-  NAT --> EXT
-  POD -->|"order events"| SQS
-  SQS -->|"event source mapping"| LAM
+  SQS["SQS queue"]
+  LAM["Lambda consumer ❻"]
+  EDGE --&gt;|"pod IP target"| POD
+  POD --&gt;|"5432, pod SG"| RDS
+  RDS -.-&gt;|"synchronous replica"| STBY
+  POD --&gt;|"prefix-list route"| GWE
+  GWE --&gt; S3
+  POD --&gt;|"0.0.0.0/0"| NAT
+  NAT --&gt; EXT
+  POD --&gt;|"order events"| SQS
+  SQS --&gt;|"event source mapping"| LAM
   class U client
   class R53,CF,ALB,NAT,GWE infra
   class POD,LAM service

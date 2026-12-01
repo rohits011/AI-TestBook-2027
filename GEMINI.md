@@ -13,3 +13,5 @@ python3 tools/build.py
 python3 tools/quality_guard.py
 node tools/check_render.js <changed-chapter-ids>
 ```
+
+The GitHub Action "Book quality checks" runs the same checks on every push and pull request. A change that loses content fails unless the commit message carries an explained `Quality-Allow: <chapter-id>` exception (see AGENTS.md section 1).

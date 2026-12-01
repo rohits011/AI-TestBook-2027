@@ -80,6 +80,8 @@ node tools/check_render.js <chapter-ids>     # every diagram, widget and formula
 
 The render check needs Playwright once: `npm install --no-save playwright && npx playwright install chromium`.
 
+The GitHub Action **Book quality checks** (`.github/workflows/quality.yml`) runs the same three checks on every push to `main` and every pull request.
+
 ## Content policy
 
 Explanations, diagrams, code and exercises are original. Established textbooks are cited as further reading, not reproduced. Claims are labelled **Verified**, **Illustrative**, **Opinion** or **Version-sensitive**; see `chapters/references.html`. Security content is defensive and intended for authorised lab environments.

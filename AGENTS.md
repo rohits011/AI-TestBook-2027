@@ -63,7 +63,26 @@ This file is the **entry point for any AI tool** (Claude Code, Codex, Cursor, Co
 - truth labels
 - callouts
 
-You must run it before committing (section 7). Use `--allow <chapter-id>` only for a genuine, explained exception, such as removing a factually wrong paragraph that is replaced elsewhere, and state the reason in the commit message.
+You must run it before committing (section 7).
+
+**CI enforces it too.** The GitHub Action `.github/workflows/quality.yml` runs all three checks on every push to `main` and on every pull request:
+
+- structure, and whether the search index is up to date;
+- the quality ratchet;
+- browser rendering.
+
+A change that loses content fails the build.
+
+**Exceptions.** For a genuine, explained exception, such as removing a factually wrong paragraph that is replaced elsewhere:
+
+- Locally, run the guard with `--allow <chapter-id>`.
+- For CI, add this line to the commit message, together with the reason:
+
+  ```
+  Quality-Allow: <chapter-id>
+  ```
+
+  Several chapters can be listed, separated by commas. The exception covers only the chapters named; any other chapter that loses content still fails. Never use it to shorten or simplify content.
 
 ---
 
@@ -253,7 +272,8 @@ When someone asks you to update a topic:
    ```
    It must end with `0 with problems`. It catches Mermaid diagrams that fail to render, widget failures, KaTeX errors and layout overflow, none of which `build.py` can see.
 8. **Look at it.** Open the page (`python3 -m http.server 8000`, then <http://localhost:8000>) in light and dark mode, at desktop and phone width.
-9. **Commit** with a message that says what was added or corrected, in which chapters, and which sources were used. Mention any `--allow` exception and why.
+9. **Commit** with a message that says what was added or corrected, in which chapters, and which sources were used. Add a `Quality-Allow: <chapter-id>` line, with the reason, only for a justified exception (section 1).
+10. **Push and check CI.** The "Book quality checks" workflow must pass. If it fails, fix the cause. Never weaken a check, edit the guard, or add `Quality-Allow` to get a green build.
 
 ### Adding a new chapter
 
@@ -288,6 +308,7 @@ assets/vendor/             highlight.js, Mermaid, KaTeX, fonts (vendored; works 
 tools/build.py             validator + search-index generator (Python 3, no dependencies)
 tools/quality_guard.py     quality ratchet: fails if a chapter lost content
 tools/check_render.js      headless-browser render check (Playwright)
+.github/workflows/quality.yml  CI: runs all three checks on every push to main and every PR
 tools/REVIEW_BRIEF.md      interview-coverage review procedure
 tools/DESIGN_BRIEF.md      per-chapter visual design procedure
 reviews/                   coverage review reports
@@ -295,7 +316,7 @@ AUTHORING.md               exact HTML markup contract for chapters
 DEPLOY_FIREBASE.md         deployment guide (firebase.json is ready)
 ```
 
-Do not edit `assets/vendor/`. Change `assets/css`, `assets/js` and `index.html` only when a request is about the platform or design itself, and then re-check every page with `node tools/check_render.js`.
+Do not edit `assets/vendor/`, and do not weaken `tools/quality_guard.py`, `tools/build.py`, `tools/check_render.js` or the CI workflow to make a change pass. Change `assets/css`, `assets/js` and `index.html` only when a request is about the platform or design itself, and then re-check every page with `node tools/check_render.js`.
 
 ---
 
@@ -309,3 +330,4 @@ Do not edit `assets/vendor/`. Change `assets/css`, `assets/js` and `index.html` 
 - [ ] `python3 tools/build.py`: no errors; search index regenerated.
 - [ ] `node tools/check_render.js <chapters>`: 0 with problems.
 - [ ] Looked at in light and dark mode, desktop and phone.
+- [ ] The "Book quality checks" GitHub Action passes.

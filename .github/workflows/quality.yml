@@ -1,0 +1,111 @@
+name: Book quality checks
+
+# Runs on every push to main and every pull request.
+# 1. Structure:      tools/build.py validates every chapter and checks the search index is up to date.
+# 2. Quality ratchet: tools/quality_guard.py fails if any changed chapter lost content.
+# 3. Rendering:       tools/check_render.js renders changed chapters (all chapters if the platform changed)
+#                     in headless Chromium and fails on broken diagrams, widgets or formulas.
+#
+# A justified content decrease (e.g. removing a factually wrong paragraph) needs an explicit
+# commit-message line:   Quality-Allow: <chapter-id>
+# See AGENTS.md, section 1.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out (full history for the content comparison)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Work out the comparison base
+        id: base
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE="origin/${{ github.base_ref }}"
+          elif [ -n "${{ github.event.before }}" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            BASE="${{ github.event.before }}"
+          else
+            BASE="HEAD~1"
+          fi
+          if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
+            echo "No usable base commit; comparing with the empty tree."
+            BASE="$(git hash-object -t tree /dev/null)"
+          fi
+          echo "ref=$BASE" >> "$GITHUB_OUTPUT"
+          echo "Comparing against: $BASE"
+
+      - name: "1. Structure: validate chapters"
+        run: python3 tools/build.py
+
+      - name: "1b. Search index is up to date"
+        run: |
+          if ! git diff --quiet -- assets/js/search-index.js; then
+            echo "::error file=assets/js/search-index.js::The search index is out of date. Run 'python3 tools/build.py' and commit assets/js/search-index.js."
+            exit 1
+          fi
+          echo "Search index matches the chapters."
+
+      - name: "2. Quality ratchet: no chapter may lose content"
+        run: |
+          ALLOW_ARGS=""
+          for id in $(git log --format=%B "${{ steps.base.outputs.ref }}..HEAD" 2>/dev/null | sed -n 's/^Quality-Allow:[[:space:]]*//Ip' | tr ',' ' '); do
+            echo "Explicit exception from commit message: $id"
+            ALLOW_ARGS="$ALLOW_ARGS --allow $id"
+          done
+          python3 tools/quality_guard.py "${{ steps.base.outputs.ref }}" $ALLOW_ARGS
+
+      - name: Decide which pages to render
+        id: pages
+        run: |
+          CHANGED=$(git diff --name-only "${{ steps.base.outputs.ref }}" HEAD)
+          if echo "$CHANGED" | grep -qE '^(assets/|index\.html)'; then
+            echo "Platform files changed: rendering every page."
+            echo "list=" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            IDS=$(echo "$CHANGED" | sed -n 's#^chapters/\(.*\)\.html$#\1#p' | tr '\n' ' ')
+            if [ -z "$IDS" ]; then
+              echo "No chapters or platform files changed: skipping the render check."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Rendering changed chapters: $IDS"
+              echo "list=$IDS" >> "$GITHUB_OUTPUT"
+              echo "run=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Install Playwright and Chromium
+        if: steps.pages.outputs.run == 'true'
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install --with-deps chromium
+
+      - name: "3. Rendering: diagrams, widgets and formulas"
+        if: steps.pages.outputs.run == 'true'
+        run: node tools/check_render.js ${{ steps.pages.outputs.list }}
